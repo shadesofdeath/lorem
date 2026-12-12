@@ -11,6 +11,8 @@ pub mod app;
 pub mod build_info;
 pub mod config;
 pub mod geom;
+pub mod library;
+pub mod playlist;
 pub mod ui;
 pub mod util;
 

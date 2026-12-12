@@ -1,0 +1,60 @@
+//! Hit targets of the main window (hover, press, clicks).
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Hit {
+    #[default]
+    None,
+    MenuBar(usize),
+    /// Toolbar button 0..6: Stop, Play, Pause, Previous, Next, Random.
+    Button(usize),
+    Combo,
+    Seek,
+    VolumeIcon,
+    Volume,
+    Tab(usize),
+    TabStrip,
+    HeaderCell(usize),
+    HeaderDivider(usize),
+    /// Playlist item index.
+    Row(usize),
+    /// Group index of the active playlist.
+    GroupHeader(usize),
+    ListEmpty,
+    ScrollThumb,
+    ScrollTrack,
+    VSplit,
+    HSplit,
+    /// B: splitter between the playlist and the right pane.
+    RightSplit,
+    Art,
+    Props,
+    StatusLeft,
+    StatusRight,
+    Grip,
+    Tree(usize),
+    TreeArrow(usize),
+    TreeEmpty,
+    Search,
+    Lyrics,
+    LyricsLine(usize),
+}
+
+/// Toolbar button identities in drawing order.
+pub const BUTTONS: [Button; 6] = [
+    Button::Stop,
+    Button::Play,
+    Button::Pause,
+    Button::Previous,
+    Button::Next,
+    Button::Random,
+];
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Button {
+    Stop,
+    Play,
+    Pause,
+    Previous,
+    Next,
+    Random,
+}

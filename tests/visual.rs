@@ -1,0 +1,134 @@
+//! Layout and pixel tests (§20.3).
+
+use lorem::app::args::SnapshotOpts;
+use lorem::app::model::PlayStatus;
+use lorem::geom::Rect;
+use lorem::sys::com::ComGuard;
+use lorem::sys::d2d::Gfx;
+use lorem::ui::layout_a::{self, State};
+use lorem::ui::state::LayoutKind;
+use lorem::ui::theme::ThemeMode;
+
+fn st() -> State {
+    State::default()
+}
+
+#[test]
+fn layout_a_default_window() {
+    // 1280×800 window − 31 px caption = 1280×769 client.
+    let r = layout_a::compute(1280, 769, &st());
+    assert_eq!(r.chrome.menubar, Rect::new(0, 0, 1280, 20));
+    assert_eq!(r.chrome.toolbar, Rect::new(0, 20, 1280, 30));
+    assert_eq!(r.chrome.body, Rect::new(0, 50, 1280, 697));
+    assert_eq!(r.chrome.status, Some(Rect::new(0, 747, 1280, 22)));
+    assert_eq!(r.side, Rect::new(0, 50, 260, 697));
+    assert_eq!(r.art, Rect::new(4, 54, 256, 256));
+    assert_eq!(r.art_image, Rect::new(5, 55, 254, 254));
+    assert_eq!(r.hsplit, Rect::new(4, 310, 256, 4));
+    assert_eq!(r.props, Rect::new(4, 314, 256, 429));
+    assert_eq!(r.vsplit, Rect::new(260, 50, 4, 697));
+    assert_eq!(r.playlist_area, Rect::new(264, 50, 1016, 697));
+    assert_eq!(r.tabs, Rect::new(264, 54, 1012, 24));
+    assert_eq!(r.list_frame, Rect::new(264, 78, 1012, 665));
+    assert_eq!(r.header, Rect::new(265, 78, 993, 20));
+    assert_eq!(r.rows, Rect::new(265, 98, 993, 644));
+    assert_eq!(r.scrollbar, Rect::new(1258, 78, 17, 664));
+}
+
+#[test]
+fn layout_a_min_window() {
+    // 800×500 window → 800×469 client; body 397.
+    let r = layout_a::compute(800, 469, &st());
+    assert_eq!(r.chrome.body, Rect::new(0, 50, 800, 397));
+    assert_eq!(r.side.w, 260);
+    assert_eq!(r.art, Rect::new(4, 54, 256, 256));
+    assert_eq!(r.props, Rect::new(4, 314, 256, 129));
+    assert!(r.props.h >= layout_a::PROPS_MIN);
+    assert_eq!(r.playlist_area, Rect::new(264, 50, 536, 397));
+    assert!(r.playlist_area.w >= layout_a::PLAYLIST_MIN);
+    assert_eq!(r.chrome.status, Some(Rect::new(0, 447, 800, 22)));
+}
+
+#[test]
+fn layout_a_side_limits() {
+    let mut s = st();
+    s.side_w = 400;
+    let r = layout_a::compute(1280, 769, &s);
+    assert_eq!(r.side.w, 400);
+    assert_eq!(r.vsplit.x, 400);
+    // At the minimum width the side panel gives way so the playlist keeps 400 px.
+    let r = layout_a::compute(800, 469, &s);
+    assert_eq!(r.side.w, 396);
+    assert_eq!(r.playlist_area.w, 400);
+    s.side_w = 120;
+    assert_eq!(layout_a::compute(1280, 769, &s).side.w, 200);
+    // Album art: 96–480 and ≤ body − 128.
+    s.side_w = 260;
+    s.art_h = 600;
+    assert_eq!(layout_a::compute(1280, 769, &s).art.h, 480);
+    assert_eq!(layout_a::compute(800, 469, &s).art.h, 397 - 128);
+    s.art_h = 10;
+    assert_eq!(layout_a::compute(1280, 769, &s).art.h, 96);
+}
+
+#[test]
+fn layout_a_scaled() {
+    let mut s = st();
+    s.scale = 2.0;
+    let r = layout_a::compute(2560, 1538, &s);
+    assert_eq!(r.chrome.menubar.h, 40);
+    // Borders stay one physical pixel: toolbar = 58 + 1, status = 42 + 1.
+    assert_eq!(r.chrome.toolbar.h, 59);
+    assert_eq!(r.chrome.status.map(|s| s.h), Some(43));
+    assert_eq!(r.side.w, 520);
+    assert_eq!(r.art.w, 512);
+}
+
+fn render(o: &SnapshotOpts) -> (u32, Vec<u32>) {
+    let _com = ComGuard::mta();
+    let gfx = Gfx::new().expect("gfx");
+    let t = lorem::ui::snapshot::render(&gfx, o).expect("render");
+    (t.w, t.pixels().expect("pixels"))
+}
+
+fn at(px: &(u32, Vec<u32>), x: u32, y: u32) -> u32 {
+    px.1[(y * px.0 + x) as usize] & 0x00FF_FFFF
+}
+
+#[test]
+fn pixels_a_light_playing() {
+    let o = SnapshotOpts {
+        layout: LayoutKind::Classic,
+        theme: ThemeMode::Light,
+        state: PlayStatus::Playing,
+        ..Default::default()
+    };
+    let p = render(&o);
+    // Toolbar bottom border and status bar top border.
+    assert_eq!(at(&p, 600, 49), 0xD9D9D9);
+    assert_eq!(at(&p, 600, 747), 0xD9D9D9);
+    // Paper Boats (selected) row: y 158..177; Harbour Lights (playing): y 120..139.
+    assert_eq!(at(&p, 700, 167), 0x0078D7);
+    assert_eq!(at(&p, 700, 129), 0xFFFFE1);
+    // Active tab covers the strip line; inactive tabs keep it.
+    assert_eq!(at(&p, 290, 77), 0xFFFFFF);
+    assert_eq!(at(&p, 600, 77), 0xD9D9D9);
+    // Side panel and splitters use chrome.bg.
+    assert_eq!(at(&p, 262, 300), 0xF0F0F0);
+    assert_eq!(at(&p, 100, 312), 0xF0F0F0);
+}
+
+#[test]
+fn pixels_a_dark_and_stopped() {
+    let o = SnapshotOpts {
+        theme: ThemeMode::Dark,
+        state: PlayStatus::Stopped,
+        ..Default::default()
+    };
+    let p = render(&o);
+    assert_eq!(at(&p, 600, 49), 0x33353A);
+    assert_eq!(at(&p, 600, 747), 0x33353A);
+    // Stopped: no playing row; the selected row uses the dark selection.
+    assert_eq!(at(&p, 700, 129), 0x1A1B1E);
+    assert_eq!(at(&p, 700, 167), 0x264040);
+}

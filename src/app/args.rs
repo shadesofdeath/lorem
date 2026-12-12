@@ -1,0 +1,321 @@
+//! Command line parsing (§16 commands, §20.2 snapshot mode).
+
+use super::model::PlayStatus;
+use crate::ui::state::{LayoutKind, Pane};
+use crate::ui::theme::ThemeMode;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuSpec {
+    Context(i32, i32),
+    MenuBar(String),
+    Combo(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnapshotOpts {
+    pub out: PathBuf,
+    pub layout: LayoutKind,
+    pub theme: ThemeMode,
+    pub scale: f32,
+    pub size: (i32, i32),
+    pub fixture: bool,
+    pub state: PlayStatus,
+    pub tab: Option<usize>,
+    pub select: Option<Vec<usize>>,
+    pub focus: Option<usize>,
+    pub pane: Option<Pane>,
+    pub hover: Option<(i32, i32)>,
+    pub press: Option<(i32, i32)>,
+    pub menu: Option<MenuSpec>,
+    pub dialog: Option<String>,
+    pub lang: Option<String>,
+    /// Splitter overrides for the §20.4 limit snapshots (96-DPI units).
+    pub side_w: Option<i32>,
+    pub art_h: Option<i32>,
+    pub lib_w: Option<i32>,
+    pub right_w: Option<i32>,
+    pub alt: bool,
+}
+
+impl Default for SnapshotOpts {
+    fn default() -> SnapshotOpts {
+        SnapshotOpts {
+            out: PathBuf::from("snapshot.png"),
+            layout: LayoutKind::Classic,
+            theme: ThemeMode::Light,
+            scale: 1.0,
+            size: (1280, 769),
+            fixture: true,
+            state: PlayStatus::Playing,
+            tab: None,
+            select: None,
+            focus: None,
+            pane: None,
+            hover: None,
+            press: None,
+            menu: None,
+            dialog: None,
+            lang: None,
+            side_w: None,
+            art_h: None,
+            lib_w: None,
+            right_w: None,
+            alt: false,
+        }
+    }
+}
+
+/// Remote/one-shot commands forwarded to the running instance (§16).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Play,
+    Pause,
+    PlayPause,
+    Stop,
+    Next,
+    Prev,
+    /// Add files to the active playlist.
+    Add(Vec<String>),
+    /// Add to the queue.
+    Enqueue(Vec<String>),
+    /// Plain files: add and play the first one.
+    Open(Vec<String>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Args {
+    pub snapshot: Option<SnapshotOpts>,
+    pub fixture_demo: bool,
+    pub render: Option<String>,
+    pub commands: Vec<Command>,
+    pub errors: Vec<String>,
+}
+
+fn parse_pair(s: &str, sep: char) -> Option<(i32, i32)> {
+    let (a, b) = s.split_once(sep)?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+/// `2,5-7` → [2, 5, 6, 7].
+pub fn parse_index_list(s: &str) -> Option<Vec<usize>> {
+    let mut out = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.split_once('-') {
+            Some((a, b)) => {
+                let a: usize = a.trim().parse().ok()?;
+                let b: usize = b.trim().parse().ok()?;
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                if hi - lo > 1_000_000 {
+                    return None;
+                }
+                out.extend(lo..=hi);
+            }
+            None => out.push(part.parse().ok()?),
+        }
+    }
+    Some(out)
+}
+
+fn parse_menu(s: &str) -> Option<MenuSpec> {
+    if let Some(rest) = s.strip_prefix("context@") {
+        let (x, y) = parse_pair(rest, ',')?;
+        return Some(MenuSpec::Context(x, y));
+    }
+    if let Some(rest) = s.strip_prefix("menubar:") {
+        return Some(MenuSpec::MenuBar(rest.to_string()));
+    }
+    if let Some(rest) = s.strip_prefix("combo:") {
+        return Some(MenuSpec::Combo(rest.to_string()));
+    }
+    None
+}
+
+pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Args {
+    let argv: Vec<String> = argv.into_iter().collect();
+    let mut a = Args::default();
+    let mut snap: Option<SnapshotOpts> = None;
+    let mut i = 0;
+    let mut files: Vec<String> = Vec::new();
+    let mut mode: Option<&str> = None;
+    while i < argv.len() {
+        let arg = argv.get(i).cloned().unwrap_or_default();
+        let (key, inline) = match arg.split_once('=') {
+            Some((k, v)) if k.starts_with("--") => (k.to_string(), Some(v.to_string())),
+            _ => (arg.clone(), None),
+        };
+        let value = |i: &mut usize| -> Option<String> {
+            if let Some(v) = &inline {
+                return Some(v.clone());
+            }
+            *i += 1;
+            argv.get(*i).cloned()
+        };
+        let lower = key.to_ascii_lowercase();
+        match lower.as_str() {
+            "--snapshot" => {
+                let out = value(&mut i).unwrap_or_else(|| "snapshot.png".into());
+                let s = snap.get_or_insert_with(SnapshotOpts::default);
+                s.out = PathBuf::from(out);
+            }
+            "--fixture" => {
+                let v = value(&mut i).unwrap_or_default();
+                let demo = v.eq_ignore_ascii_case("demo");
+                a.fixture_demo = demo;
+                if let Some(s) = snap.as_mut() {
+                    s.fixture = demo;
+                }
+                if !demo && !v.eq_ignore_ascii_case("none") {
+                    a.errors.push(format!("unknown fixture: {v}"));
+                }
+            }
+            "--render" => a.render = value(&mut i),
+            "--layout" | "--theme" | "--scale" | "--size" | "--state" | "--tab" | "--select"
+            | "--focus" | "--pane" | "--hover" | "--press" | "--menu" | "--dialog" | "--lang"
+            | "--side-width" | "--art-height" | "--lib-width" | "--right-width" => {
+                let v = value(&mut i).unwrap_or_default();
+                let s = snap.get_or_insert_with(SnapshotOpts::default);
+                let ok = match lower.as_str() {
+                    "--layout" => LayoutKind::parse(&v).map(|l| s.layout = l).is_some(),
+                    "--theme" => ThemeMode::parse(&v).map(|t| s.theme = t).is_some(),
+                    "--scale" => v
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|x| (0.5..=4.0).contains(x))
+                        .map(|x| s.scale = x)
+                        .is_some(),
+                    "--size" => parse_pair(&v.to_ascii_lowercase(), 'x')
+                        .filter(|&(w, h)| w > 0 && h > 0 && w <= 8192 && h <= 8192)
+                        .map(|p| s.size = p)
+                        .is_some(),
+                    "--state" => match v.as_str() {
+                        "playing" => {
+                            s.state = PlayStatus::Playing;
+                            true
+                        }
+                        "paused" => {
+                            s.state = PlayStatus::Paused;
+                            true
+                        }
+                        "stopped" => {
+                            s.state = PlayStatus::Stopped;
+                            true
+                        }
+                        _ => false,
+                    },
+                    "--tab" => v.parse().ok().map(|t| s.tab = Some(t)).is_some(),
+                    "--select" => parse_index_list(&v).map(|l| s.select = Some(l)).is_some(),
+                    "--focus" => v.parse().ok().map(|f| s.focus = Some(f)).is_some(),
+                    "--pane" => match v.as_str() {
+                        "list" => {
+                            s.pane = Some(Pane::List);
+                            true
+                        }
+                        "tree" => {
+                            s.pane = Some(Pane::Tree);
+                            true
+                        }
+                        "side" => {
+                            s.pane = Some(Pane::Side);
+                            true
+                        }
+                        _ => false,
+                    },
+                    "--hover" => parse_pair(&v, ',').map(|p| s.hover = Some(p)).is_some(),
+                    "--press" => parse_pair(&v, ',').map(|p| s.press = Some(p)).is_some(),
+                    "--menu" => parse_menu(&v).map(|m| s.menu = Some(m)).is_some(),
+                    "--dialog" => {
+                        s.dialog = Some(v.clone());
+                        true
+                    }
+                    "--lang" => {
+                        s.lang = Some(v.clone());
+                        true
+                    }
+                    "--side-width" => v.parse().ok().map(|x| s.side_w = Some(x)).is_some(),
+                    "--art-height" => v.parse().ok().map(|x| s.art_h = Some(x)).is_some(),
+                    "--lib-width" => v.parse().ok().map(|x| s.lib_w = Some(x)).is_some(),
+                    "--right-width" => v.parse().ok().map(|x| s.right_w = Some(x)).is_some(),
+                    _ => false,
+                };
+                if !ok {
+                    a.errors.push(format!("invalid value for {key}: {v}"));
+                }
+            }
+            "--alt" => {
+                snap.get_or_insert_with(SnapshotOpts::default).alt = true;
+            }
+            "/play" => a.commands.push(Command::Play),
+            "/pause" => a.commands.push(Command::Pause),
+            "/playpause" => a.commands.push(Command::PlayPause),
+            "/stop" => a.commands.push(Command::Stop),
+            "/next" => a.commands.push(Command::Next),
+            "/prev" => a.commands.push(Command::Prev),
+            "/add" => mode = Some("add"),
+            "/enqueue" => mode = Some("enqueue"),
+            _ => {
+                if arg.starts_with("--") {
+                    a.errors.push(format!("unknown option: {arg}"));
+                } else {
+                    match mode {
+                        Some("add") | Some("enqueue") => files.push(arg.clone()),
+                        _ => files.push(arg.clone()),
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if !files.is_empty() {
+        a.commands.push(match mode {
+            Some("add") => Command::Add(files),
+            Some("enqueue") => Command::Enqueue(files),
+            _ => Command::Open(files),
+        });
+    }
+    a.snapshot = snap;
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> Args {
+        parse(s.split_whitespace().map(String::from))
+    }
+
+    #[test]
+    fn snapshot_options() {
+        let a = p("--snapshot out.png --layout b --theme dark --scale 1.5 --size 800x469 --fixture demo --state paused --tab 2 --select 2,5-7 --focus 3 --pane tree --hover 10,20 --menu context@100,200");
+        let s = a.snapshot.clone().unwrap_or_default();
+        assert_eq!(s.out, PathBuf::from("out.png"));
+        assert_eq!(s.layout, LayoutKind::Advanced);
+        assert_eq!(s.theme, ThemeMode::Dark);
+        assert_eq!(s.scale, 1.5);
+        assert_eq!(s.size, (800, 469));
+        assert_eq!(s.state, PlayStatus::Paused);
+        assert_eq!(s.tab, Some(2));
+        assert_eq!(s.select, Some(vec![2, 5, 6, 7]));
+        assert_eq!(s.focus, Some(3));
+        assert_eq!(s.pane, Some(Pane::Tree));
+        assert_eq!(s.hover, Some((10, 20)));
+        assert_eq!(s.menu, Some(MenuSpec::Context(100, 200)));
+        assert!(a.errors.is_empty(), "{:?}", a.errors);
+    }
+
+    #[test]
+    fn commands() {
+        let a = p("/playpause");
+        assert_eq!(a.commands, vec![Command::PlayPause]);
+        let a = p("/enqueue a.flac b.flac");
+        assert_eq!(
+            a.commands,
+            vec![Command::Enqueue(vec!["a.flac".into(), "b.flac".into()])]
+        );
+        let a = p("x.mp3");
+        assert_eq!(a.commands, vec![Command::Open(vec!["x.mp3".into()])]);
+        assert!(p("--bogus").errors.len() == 1);
+        assert!(p("--size 0x5").errors.len() == 1);
+    }
+}

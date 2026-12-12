@@ -1,0 +1,211 @@
+//! UI state: layout, theme, scale, splitters, hover/press/focus and view caches.
+
+use super::hit::Hit;
+use super::layout_a;
+use super::theme::{self, SystemTheme, ThemeMode};
+use super::tokens::Tokens;
+use crate::app::model::Model;
+use crate::playlist::groups::Groups;
+use crate::sys::d2d::PixelImage;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum LayoutKind {
+    #[default]
+    Classic,
+    Advanced,
+}
+
+impl LayoutKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            LayoutKind::Classic => "classic",
+            LayoutKind::Advanced => "advanced",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<LayoutKind> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "classic" | "a" => Some(LayoutKind::Classic),
+            "advanced" | "b" => Some(LayoutKind::Advanced),
+            _ => None,
+        }
+    }
+}
+
+/// The pane that was clicked last (§7.6: the list is "focused" when it was).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum Pane {
+    #[default]
+    List,
+    Tree,
+    Side,
+}
+
+/// Cached group layout of one playlist.
+#[derive(Clone, Debug, Default)]
+pub struct ListCache {
+    pub rev: u64,
+    pub valid: bool,
+    pub groups: Groups,
+    /// Per-group header text.
+    pub titles: Vec<String>,
+}
+
+pub struct UiState {
+    pub layout: LayoutKind,
+    pub theme_mode: ThemeMode,
+    pub system: SystemTheme,
+    pub t: Tokens,
+    pub scale: f32,
+    pub a: layout_a::State,
+    pub pane: Pane,
+    /// Main window has keyboard focus (snapshots: true).
+    pub window_focused: bool,
+    pub status_visible: bool,
+    pub maximized: bool,
+    pub group_format: String,
+    pub lists: Vec<ListCache>,
+    /// Image shown in the album art panel.
+    pub art: Option<PixelImage>,
+    pub art_key: u64,
+    /// Transient status bar message (text, expiry tick ms).
+    pub message: Option<(String, u64)>,
+    pub hover: Hit,
+    pub pressed: Hit,
+    /// Open top-level menu (menu bar index).
+    pub menu_open: Option<usize>,
+    /// Menu bar in keyboard mode (Alt / F10): mnemonics underlined.
+    pub mnemonics: bool,
+    pub combo_open: bool,
+    /// Toolbar button with keyboard focus.
+    pub focused_button: Option<usize>,
+    pub seek_drag: Option<f32>,
+    pub volume_drag: bool,
+    pub scroll_drag: bool,
+    pub props_scroll: i32,
+    /// Drag-and-drop insertion mark in the playlist.
+    pub insert_mark: Option<usize>,
+    /// Progress text in the status bar (library scan, ReplayGain).
+    pub progress: Option<String>,
+    /// Right status text override (update notice).
+    pub update_notice: Option<String>,
+}
+
+impl UiState {
+    pub fn new(mode: ThemeMode, system: SystemTheme) -> UiState {
+        UiState {
+            layout: LayoutKind::Classic,
+            theme_mode: mode,
+            system,
+            t: theme::resolve(mode, system),
+            scale: 1.0,
+            a: layout_a::State::default(),
+            pane: Pane::List,
+            window_focused: true,
+            status_visible: true,
+            maximized: false,
+            group_format: "%album artist% \u{2013} %album%[ (%date%)]".to_string(),
+            lists: Vec::new(),
+            art: None,
+            art_key: 0,
+            message: None,
+            hover: Hit::None,
+            pressed: Hit::None,
+            menu_open: None,
+            mnemonics: false,
+            combo_open: false,
+            focused_button: None,
+            seek_drag: None,
+            volume_drag: false,
+            scroll_drag: false,
+            props_scroll: 0,
+            insert_mark: None,
+            progress: None,
+            update_notice: None,
+        }
+    }
+
+    pub fn set_theme(&mut self, mode: ThemeMode) {
+        self.theme_mode = mode;
+        self.t = theme::resolve(mode, self.system);
+    }
+
+    pub fn set_scale(&mut self, s: f32) {
+        self.scale = s;
+        self.a.scale = s;
+        self.a.status_visible = self.status_visible;
+    }
+
+    /// The playlist rows use the active colours only while the list pane has focus.
+    pub fn list_active(&self) -> bool {
+        self.window_focused && self.pane == Pane::List
+    }
+
+    pub fn row_h(&self) -> u32 {
+        match self.layout {
+            LayoutKind::Classic => layout_a::ROW_H as u32,
+            LayoutKind::Advanced => 20,
+        }
+    }
+
+    pub fn group_h(&self) -> u32 {
+        match self.layout {
+            LayoutKind::Classic => layout_a::GROUP_H as u32,
+            LayoutKind::Advanced => 40,
+        }
+    }
+
+    /// Rebuilds stale group caches (call before painting / hit testing).
+    pub fn prepare(&mut self, m: &Model) {
+        let s = self.scale;
+        let row_h = crate::geom::px(self.row_h() as i32, s) as u32;
+        let group_h = crate::geom::px(self.group_h() as i32, s) as u32;
+        if self.lists.len() != m.playlists.len() {
+            self.lists.resize(m.playlists.len(), ListCache::default());
+        }
+        let fmt = self.group_format.clone();
+        for (p, cache) in m.playlists.iter().zip(self.lists.iter_mut()) {
+            let fresh = cache.valid
+                && cache.rev == p.rev()
+                && cache.groups.row_h == row_h
+                && (cache.groups.header_h == group_h || cache.groups.header_h == 0);
+            if fresh {
+                continue;
+            }
+            let (keys, titles) = group_keys(m, &p.items, &fmt);
+            cache.groups = if fmt.trim().is_empty() {
+                Groups::build(None, p.items.len(), group_h, row_h)
+            } else {
+                Groups::build(Some(&keys), p.items.len(), group_h, row_h)
+            };
+            cache.titles = titles;
+            cache.rev = p.rev();
+            cache.valid = true;
+        }
+    }
+
+    pub fn invalidate_lists(&mut self) {
+        for l in &mut self.lists {
+            l.valid = false;
+        }
+    }
+}
+
+/// Per-item group ids (consecutive equal header texts share an id) and the texts.
+fn group_keys(m: &Model, items: &[u32], fmt: &str) -> (Vec<u32>, Vec<String>) {
+    let mut keys = Vec::with_capacity(items.len());
+    let mut titles: Vec<String> = Vec::new();
+    let mut last: Option<String> = None;
+    for id in items {
+        let text = match m.track(*id) {
+            Some(t) => super::fmt::group_title(fmt, t),
+            None => String::new(),
+        };
+        if last.as_deref() != Some(text.as_str()) {
+            titles.push(text.clone());
+            last = Some(text);
+        }
+        keys.push(titles.len().saturating_sub(1) as u32);
+    }
+    (keys, titles)
+}

@@ -1,4 +1,5 @@
 /target
+/target-arm64
 /dist
 /tools
 **/*.rs.bk

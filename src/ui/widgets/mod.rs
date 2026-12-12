@@ -1,0 +1,8 @@
+//! Self-drawn widgets of the main window.
+
+pub mod listview;
+pub mod menubar;
+pub mod props;
+pub mod statusbar;
+pub mod tabs;
+pub mod toolbar;
