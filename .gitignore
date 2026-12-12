@@ -1,0 +1,8 @@
+/target
+/dist
+/tools
+**/*.rs.bk
+*.pdb
+/.claude/settings.local.json
+/tests/fixtures/generated
+/scratch
