@@ -20,3 +20,6 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 1] Demo fixture'daki kütüphane-dışı ek albümlere (Ek A yalnızca albüm listeler) 6'şar genel adlı parça ("Track N") verildi; dosya yolları sanal (`C:\Music\<Sanatçı>\<Albüm>\NN Başlık.ext`), boyut = bitrate × süre.
 - [Faz 1] Yeni (fixture'sız) model `volume_db = -2.9` ile başlar (§17.1 örnek şemasındaki varsayılan).
 - [Faz 1] Snapshot modu ek test bayrakları alır: `--fixture none`, `--side-width/--art-height/--lib-width/--right-width` (§20.4 splitter sınırları), `--lang`, `--alt` (mnemonic alt çizgileri).
+- [Faz 2] Dar pencerede sütunların toplamı genişliği aşarsa (800×469'da) sağdaki sütunlar kırpılır; yatay kaydırma yok (README sabit genişlik veriyor, kullanıcı sütunları daraltabilir — Faz 5).
+- [Faz 2] Properties ad sütunu 88 px (dolgu 0 6) sabit; "Bits per sample" üç noktayla kırpılır (§20.4 kontrol listesi kırpılan yerde üç nokta ister).
+- [Faz 2] Altın görüntü karşılaştırması: kanal farkı > 2 olan piksel oranı ≤ %0.05 (yazılım WIC hedefi deterministik; tolerans sürücü/yuvarlama farkları için).

@@ -132,3 +132,143 @@ pub fn run(o: &SnapshotOpts) -> i32 {
         }
     }
 }
+
+/// (file name, snapshot arguments). Coordinates are client-area pixels at 1280×769.
+pub const MATRIX: &[(&str, &str)] = &[
+    // Layout × theme × state.
+    (
+        "a-light-playing",
+        "--layout a --theme light --state playing",
+    ),
+    ("a-light-paused", "--layout a --theme light --state paused"),
+    (
+        "a-light-stopped",
+        "--layout a --theme light --state stopped",
+    ),
+    ("a-dark-playing", "--layout a --theme dark --state playing"),
+    ("a-dark-paused", "--layout a --theme dark --state paused"),
+    ("a-dark-stopped", "--layout a --theme dark --state stopped"),
+    // Empty playlist (tab 3 = New Playlist).
+    (
+        "a-light-empty",
+        "--layout a --theme light --state stopped --tab 3",
+    ),
+    (
+        "a-dark-empty",
+        "--layout a --theme dark --state stopped --tab 3",
+    ),
+    // Row states.
+    (
+        "a-light-row-hover",
+        "--layout a --theme light --hover 700,224",
+    ),
+    (
+        "a-dark-row-hover",
+        "--layout a --theme dark --hover 700,224",
+    ),
+    (
+        "a-light-multi-select",
+        "--layout a --theme light --select 2,4-6 --focus 6",
+    ),
+    (
+        "a-dark-multi-select",
+        "--layout a --theme dark --select 2,4-6 --focus 6",
+    ),
+    (
+        "a-light-focus-unselected",
+        "--layout a --theme light --select 2 --focus 4",
+    ),
+    (
+        "a-dark-focus-unselected",
+        "--layout a --theme dark --select 2 --focus 4",
+    ),
+    (
+        "a-light-list-inactive",
+        "--layout a --theme light --select 0,2 --pane side",
+    ),
+    (
+        "a-dark-list-inactive",
+        "--layout a --theme dark --select 0,2 --pane side",
+    ),
+    // Toolbar buttons.
+    (
+        "a-light-btn-hover",
+        "--layout a --theme light --hover 41,34",
+    ),
+    (
+        "a-light-btn-press",
+        "--layout a --theme light --press 41,34",
+    ),
+    ("a-dark-btn-hover", "--layout a --theme dark --hover 41,34"),
+    ("a-dark-btn-press", "--layout a --theme dark --press 41,34"),
+    (
+        "a-light-combo-hover",
+        "--layout a --theme light --hover 230,34",
+    ),
+    (
+        "a-light-seek-hover",
+        "--layout a --theme light --hover 545,34",
+    ),
+    (
+        "a-light-menubar-hover",
+        "--layout a --theme light --hover 50,10",
+    ),
+    (
+        "a-light-tab-hover",
+        "--layout a --theme light --hover 365,67",
+    ),
+    (
+        "a-light-header-hover",
+        "--layout a --theme light --hover 500,88",
+    ),
+    // Splitter limits and minimum window.
+    (
+        "a-light-side-200",
+        "--layout a --theme light --side-width 200",
+    ),
+    (
+        "a-light-side-400",
+        "--layout a --theme light --side-width 400",
+    ),
+    ("a-light-800x469", "--layout a --theme light --size 800x469"),
+    ("a-dark-800x469", "--layout a --theme dark --size 800x469"),
+    // Scales.
+    (
+        "a-light-playing-125",
+        "--layout a --theme light --scale 1.25 --size 1600x961",
+    ),
+    (
+        "a-light-playing-150",
+        "--layout a --theme light --scale 1.5 --size 1920x1154",
+    ),
+    (
+        "a-light-playing-200",
+        "--layout a --theme light --scale 2.0 --size 2560x1538",
+    ),
+    // Keyboard mode of the menu bar.
+    ("a-light-mnemonics", "--layout a --theme light --alt"),
+];
+
+/// Snapshots kept as golden images in `tests/golden/` (§20.3).
+pub const GOLDEN: &[&str] = &[
+    "a-light-playing",
+    "a-light-paused",
+    "a-dark-playing",
+    "a-dark-stopped",
+    "a-light-empty",
+    "a-dark-800x469",
+];
+
+/// Snapshot options of a matrix entry (fixture demo).
+pub fn matrix_opts(name: &str, out: &std::path::Path) -> Option<SnapshotOpts> {
+    let (_, argline) = MATRIX.iter().find(|(n, _)| *n == name)?;
+    let mut argv: Vec<String> = vec!["--snapshot".into(), out.display().to_string()];
+    argv.extend(argline.split_whitespace().map(String::from));
+    argv.extend(["--fixture".into(), "demo".into()]);
+    let parsed = crate::app::args::parse(argv);
+    if parsed.errors.is_empty() {
+        parsed.snapshot
+    } else {
+        None
+    }
+}
