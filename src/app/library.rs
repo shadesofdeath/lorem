@@ -78,6 +78,23 @@ enum WriteCmd {
     },
     /// Fresh information of files whose tags were written.
     Tagged(Vec<TrackInfo>),
+    /// The organizer is about to move files (Faz 22): stop watching (changes
+    /// already seen are applied first), then say so.
+    PauseWatch(Sender<()>),
+    /// Watch again (the organizer moved nothing).
+    ResumeWatch,
+    /// The organizer moved files: the database renames, then the journal is
+    /// marked done; `add_root` becomes a library folder when rows moved there;
+    /// `rescan` reads copies made into library folders. Watching resumes.
+    Organized {
+        steps: Vec<(String, String)>,
+        journal: Option<PathBuf>,
+        add_root: Option<String>,
+        rescan: bool,
+    },
+    /// The organizer window closed: keep the run of this journal
+    /// (`organize::settle`), after its renames were applied.
+    Settle(PathBuf),
     Quit,
 }
 
@@ -340,6 +357,47 @@ impl Library {
         let _ = self.write.send(WriteCmd::SetWatch(on));
     }
 
+    /// Stops watching the folders until [`Self::organized`] or
+    /// [`Self::resume_watch`] (Faz 22: the organizer moves files, which the
+    /// watcher would take for removals and additions). The receiver hears once
+    /// the watcher stopped; `None` when the library is not running.
+    pub fn pause_watch(&self) -> Option<Receiver<()>> {
+        let (tx, rx) = mpsc::channel();
+        self.write.send(WriteCmd::PauseWatch(tx)).ok()?;
+        Some(rx)
+    }
+
+    pub fn resume_watch(&self) {
+        let _ = self.write.send(WriteCmd::ResumeWatch);
+    }
+
+    /// The organizer's renames ([`crate::library::db::Db::rename_files`], in
+    /// order), then its `journal` is marked done
+    /// ([`crate::library::organize::library_updated`]) and watching resumes.
+    /// `add_root` (a Move into a folder outside the library) becomes a library
+    /// folder when library tracks moved there; `rescan` reads the library
+    /// folders again (copies made into one).
+    pub fn organized(
+        &self,
+        steps: Vec<(String, String)>,
+        journal: Option<PathBuf>,
+        add_root: Option<String>,
+        rescan: bool,
+    ) {
+        let _ = self.write.send(WriteCmd::Organized {
+            steps,
+            journal,
+            add_root,
+            rescan,
+        });
+    }
+
+    /// Keeps an organizer run (its window closed): after the renames already
+    /// sent, so the journal knows they were applied.
+    pub fn settle(&self, journal: PathBuf) {
+        let _ = self.write.send(WriteCmd::Settle(journal));
+    }
+
     pub fn record_play(&self, key: String, when: i64) {
         self.stats_sent.fetch_add(1, Ordering::AcqRel);
         let _ = self.write.send(WriteCmd::RecordPlay { key, when });
@@ -439,11 +497,18 @@ fn roots_of(folders: &[Folder]) -> Vec<PathBuf> {
 }
 
 /// Restarts the folder watcher on the watched folders and reports the list.
-fn restart_watch(db: &Db, watcher: &mut Option<LibraryWatcher>, tx: &Sender<WriteCmd>, out: &Out) {
+fn restart_watch(
+    db: &Db,
+    watcher: &mut Option<LibraryWatcher>,
+    tx: &Sender<WriteCmd>,
+    out: &Out,
+    paused: bool,
+) {
     let folders = db.folders().unwrap_or_default();
+    // Paused (the organizer is moving files): no watcher at all.
     let roots: Vec<PathBuf> = folders
         .iter()
-        .filter(|f| f.watch)
+        .filter(|f| f.watch && !paused)
         .map(|f| PathBuf::from(&f.path))
         .collect();
     if watcher
@@ -497,7 +562,8 @@ fn writer(
         crate::log_error!("library purge: {e}");
     }
     let mut watcher: Option<LibraryWatcher> = None;
-    restart_watch(&db, &mut watcher, &tx, &out);
+    let mut paused = false;
+    restart_watch(&db, &mut watcher, &tx, &out, paused);
     // Startup: bring the database up to date with changes made while closed.
     let mut pending_scan = true;
     loop {
@@ -514,7 +580,7 @@ fn writer(
             WriteCmd::Rescan => pending_scan = true,
             WriteCmd::AddFolder(p) => {
                 let added = db.add_folder(&p, true);
-                restart_watch(&db, &mut watcher, &tx, &out);
+                restart_watch(&db, &mut watcher, &tx, &out, paused);
                 match added {
                     // Only the new folder needs reading.
                     Ok(_) => run_scan(&mut db, &[PathBuf::from(&p)], &out, &cancel),
@@ -531,7 +597,7 @@ fn writer(
                         error = e
                     )));
                 }
-                restart_watch(&db, &mut watcher, &tx, &out);
+                restart_watch(&db, &mut watcher, &tx, &out, paused);
                 out.send(LibEvent::Changed);
             }
             WriteCmd::SetWatch(on) => {
@@ -540,8 +606,75 @@ fn writer(
                         crate::log_error!("library watch flag: {e}");
                     }
                 }
-                restart_watch(&db, &mut watcher, &tx, &out);
+                restart_watch(&db, &mut watcher, &tx, &out, paused);
             }
+            WriteCmd::PauseWatch(ack) => {
+                paused = true;
+                // Changes still waiting for their quiet time reach the queue first
+                // (in front of the organizer's renames).
+                restart_watch(&db, &mut watcher, &tx, &out, paused);
+                let _ = ack.send(());
+            }
+            WriteCmd::ResumeWatch => {
+                paused = false;
+                restart_watch(&db, &mut watcher, &tx, &out, paused);
+            }
+            WriteCmd::Organized {
+                steps,
+                journal,
+                add_root,
+                rescan,
+            } => {
+                let moved = if steps.is_empty() {
+                    Ok(0)
+                } else {
+                    db.rename_files(&steps)
+                };
+                match moved {
+                    Ok(n) => {
+                        if let Some(j) = &journal {
+                            if let Err(e) = crate::library::organize::library_updated(j) {
+                                crate::log_error!("organize journal: {e:?}");
+                            }
+                        }
+                        crate::log_info!("organizer: {n} library rows follow their files");
+                        if n > 0 {
+                            out.send(LibEvent::Changed);
+                        }
+                        paused = false;
+                        match add_root {
+                            Some(root) if n > 0 => {
+                                let added = db.add_folder(&root, true);
+                                restart_watch(&db, &mut watcher, &tx, &out, paused);
+                                if added.is_ok() {
+                                    run_scan(&mut db, &[PathBuf::from(&root)], &out, &cancel);
+                                }
+                            }
+                            _ => restart_watch(&db, &mut watcher, &tx, &out, paused),
+                        }
+                        if rescan {
+                            pending_scan = true;
+                        }
+                    }
+                    Err(e) => {
+                        // The journal keeps the steps: the next start applies them.
+                        crate::log_error!("organizer database update: {e}");
+                        paused = false;
+                        restart_watch(&db, &mut watcher, &tx, &out, paused);
+                    }
+                }
+            }
+            WriteCmd::Settle(journal) => match crate::library::organize::settle(&journal) {
+                Ok(r) => {
+                    if !r.steps.is_empty() {
+                        match db.rename_files(&r.steps) {
+                            Ok(_) => out.send(LibEvent::Changed),
+                            Err(e) => crate::log_error!("organizer database update: {e}"),
+                        }
+                    }
+                }
+                Err(e) => crate::log_error!("organize settle: {e:?}"),
+            },
             WriteCmd::Batch(c) => {
                 // Lost events / recovered roots first; `update_paths` then applies
                 // renames, removals and changes (see the watcher's contract).

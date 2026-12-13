@@ -38,6 +38,39 @@ pub struct State {
     /// `[converter]`: the converter window's choices (Faz 21); left out while unset.
     #[serde(skip_serializing_if = "ConverterState::is_empty")]
     pub converter: ConverterState,
+    /// `[organizer]`: the file organizer window's choices (Faz 22); left out
+    /// while unset.
+    #[serde(skip_serializing_if = "OrganizerState::is_empty")]
+    pub organizer: OrganizerState,
+}
+
+/// `[organizer]`: what the file organizer does (`move`, `copy`, `rename`), the
+/// folder, the pattern, what to do with existing files (`skip`, `overwrite`,
+/// `keep_both`), whether side files and folder files go along and whether
+/// emptied folders are removed (Faz 22).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrganizerState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side_files: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_files: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remove_empty: Option<bool>,
+}
+
+impl OrganizerState {
+    fn is_empty(&self) -> bool {
+        *self == OrganizerState::default()
+    }
 }
 
 /// `[converter]`: the output format (`flac`, `wav`, `alac`, `wavpack`, `ape`,
@@ -511,6 +544,31 @@ mod tests {
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("[converter]"), "{text}");
         assert!(text.contains("[converter.quality]"), "{text}");
+    }
+
+    #[test]
+    fn organizer_section_round_trips() {
+        let dir = TempDir::new("state-organizer");
+        let path = dir.path("state.toml");
+        State::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("organizer"), "{text}");
+        let s = State {
+            organizer: OrganizerState {
+                mode: Some("copy".into()),
+                folder: Some(r"D:\Music".into()),
+                template: Some(r"%album artist%\%album%\%title%".into()),
+                existing: Some("keep_both".into()),
+                side_files: Some(false),
+                folder_files: Some(true),
+                remove_empty: Some(false),
+            },
+            ..State::default()
+        };
+        s.save(&path).expect("save");
+        assert_eq!(State::load(&path), s);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("[organizer]"), "{text}");
     }
 
     #[test]

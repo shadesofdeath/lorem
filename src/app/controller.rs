@@ -284,6 +284,8 @@ pub struct Controller {
     pub env: Env,
     /// The converter window's choices (Faz 21, `state.toml` `[converter]`).
     pub converter: crate::transcode::convert::Settings,
+    /// The file organizer window's choices (Faz 22, `state.toml` `[organizer]`).
+    pub organizer: crate::app::dialogs::organize::Settings,
     pub menu_delay_ms: u32,
     /// Wheel lines per notch (`u32::MAX` = page).
     pub wheel_lines: u32,
@@ -352,6 +354,7 @@ impl Controller {
             menu_bounds: None,
             env: Env::default(),
             converter: crate::transcode::convert::Settings::default(),
+            organizer: crate::app::dialogs::organize::Settings::default(),
             menu_delay_ms: 400,
             wheel_lines: 3,
             fx: Effects::default(),
@@ -2854,6 +2857,39 @@ mod tests {
                 &[("reason", &tr("player.shared_mode"))]
             ),
             "Bit-perfect: hayır (paylaşılan mod)"
+        );
+    }
+
+    #[test]
+    fn moved_files_keep_their_ids_in_playlists_and_playback() {
+        let _com = ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        let mut c = controller(&gfx);
+        let id = c.m.now.as_ref().expect("playing").track;
+        let old = c.m.track(id).expect("track").path.clone();
+        let new = r"E:\Sorted\Northern Static\Harbour Lights.flac".to_string();
+        let holding: Vec<usize> = (0..c.m.playlists.len())
+            .filter(|&i| c.m.playlists[i].items.contains(&id))
+            .collect();
+        assert!(!holding.is_empty());
+        for &i in &holding {
+            c.m.playlists[i].dirty = false;
+        }
+        // Windows compares paths without case: the organizer's old path may differ.
+        assert_eq!(c.files_moved(&[(old.to_uppercase(), new.clone())]), 1);
+        assert_eq!(c.m.track(id).expect("track").path, new);
+        assert_eq!(c.m.store.find(&new, 0), Some(id));
+        assert_eq!(c.m.store.find(&old, 0), None);
+        for &i in &holding {
+            assert!(c.m.playlists[i].items.contains(&id));
+            assert!(c.m.playlists[i].dirty, "saved again");
+        }
+        let now = c.m.now.as_ref().expect("playing");
+        assert_eq!((now.track, now.info.path.as_str()), (id, new.as_str()));
+        // Paths nobody shows change nothing.
+        assert_eq!(
+            c.files_moved(&[(r"Z:\gone.flac".into(), r"Z:\new.flac".into())]),
+            0
         );
     }
 }

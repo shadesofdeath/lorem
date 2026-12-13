@@ -76,6 +76,8 @@ pub enum Cmd {
     ConfigureFolders,
     /// Library › Health center… (Faz 23).
     HealthCenter,
+    /// Library › Organize library files… (Faz 22).
+    OrganizeLibrary,
     RgScanTracks,
     RgScanAlbums,
     RgRemove,
@@ -123,6 +125,8 @@ pub enum Cmd {
     Properties,
     /// Convert the selection to another format (Faz 21).
     Convert,
+    /// Move, copy or rename the selection's files by their tags (Faz 22).
+    Organize,
     // Tabs
     RenamePlaylist,
     ClosePlaylist,
@@ -237,6 +241,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::Rescan, "library.rescan"),
     (Cmd::ConfigureFolders, "library.configure"),
     (Cmd::HealthCenter, "library.health_center"),
+    (Cmd::OrganizeLibrary, "library.organize"),
     (Cmd::RgScanTracks, "library.rg_scan_tracks"),
     (Cmd::RgScanAlbums, "library.rg_scan_albums"),
     (Cmd::RgRemove, "library.rg_remove"),
@@ -253,6 +258,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::Properties, "list.properties"),
     (Cmd::ShowInExplorer, "list.show_in_explorer"),
     (Cmd::Convert, "list.convert"),
+    (Cmd::Organize, "list.organize"),
     (Cmd::RenamePlaylist, "playlist.rename"),
     (Cmd::ClosePlaylist, "playlist.close"),
     (Cmd::NextTab, "playlist.next_tab"),

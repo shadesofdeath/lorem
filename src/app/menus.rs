@@ -396,6 +396,7 @@ fn library(e: &MenuEnv) -> Menu {
         e.item(tx("menu.library.rescan"), Cmd::Rescan),
         e.item(tx("menu.library.configure"), Cmd::ConfigureFolders),
         e.item(tx("menu.library.health_center"), Cmd::HealthCenter),
+        e.item(tx("menu.library.organize"), Cmd::OrganizeLibrary),
         Item::sep(),
         Item::sub(tx("menu.replaygain.title"), rg_menu(e, sel)),
         Item::sub(tx("menu.tagging.title"), tagging_menu(e, sel)),
@@ -454,6 +455,8 @@ pub fn row_context(e: &MenuEnv) -> Menu {
         )
         .enabled(sel),
         e.item(tx("menu.context.convert"), Cmd::Convert)
+            .enabled(sel),
+        e.item(tx("menu.context.organize"), Cmd::Organize)
             .enabled(sel),
         Item::sep(),
         e.item(tx("menu.context.properties"), Cmd::Properties)

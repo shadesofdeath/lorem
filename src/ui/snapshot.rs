@@ -423,7 +423,8 @@ const DEMO_EQ_FOCUS: usize = 2;
 const DEMO_EQ_NAME: &str = "Late night 2";
 
 /// `--dialog library-search | new-autoplaylist | custom-column | customize-layout |
-/// convert[:opus|running|done] | preferences[:Page[:variant]] |
+/// convert[:opus|running|done] | organize[:rename|nofolder|running|done|undone] |
+/// preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed | add-location |
 /// radio | about[:licenses]`: the dialog's client area at its default size
@@ -488,6 +489,21 @@ fn render_dialog(
                 })
                 .unwrap_or_default();
             crate::app::dialogs::convert::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
+        }
+        "organize" => {
+            // The demo playlist's tracks (the window's selection).
+            let tracks: Vec<crate::library::track::TrackInfo> = m
+                .active_playlist()
+                .map(|p| {
+                    p.items
+                        .iter()
+                        .filter_map(|&id| m.store.get(id))
+                        .take(19)
+                        .map(|t| crate::library::track::TrackInfo::clone(t))
+                        .collect()
+                })
+                .unwrap_or_default();
+            crate::app::dialogs::organize::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
         }
         "health" => {
             // The whole demo library (the window reads every track).
@@ -1160,6 +1176,36 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-convert-scale-1.5",
         "--theme light --scale 1.5 --dialog convert:opus",
+    ),
+    ("dialog-organize-light", "--theme light --dialog organize"),
+    ("dialog-organize-dark", "--theme dark --dialog organize"),
+    (
+        "dialog-organize-rename-light",
+        "--theme light --dialog organize:rename",
+    ),
+    (
+        "dialog-organize-nofolder-dark",
+        "--theme dark --dialog organize:nofolder",
+    ),
+    (
+        "dialog-organize-running-light",
+        "--theme light --dialog organize:running",
+    ),
+    (
+        "dialog-organize-done-dark",
+        "--theme dark --dialog organize:done",
+    ),
+    (
+        "dialog-organize-undone-light",
+        "--theme light --dialog organize:undone",
+    ),
+    (
+        "dialog-organize-tr-light",
+        "--theme light --lang tr --dialog organize",
+    ),
+    (
+        "dialog-organize-scale-1.5",
+        "--theme light --scale 1.5 --dialog organize",
     ),
     (
         "dialog-preferences-library-light",

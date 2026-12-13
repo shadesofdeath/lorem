@@ -200,6 +200,7 @@ const NAMES: &[(&str, &[&str])] = &[
         "library.health_center",
         &[LIBRARY, "menu.library.health_center"],
     ),
+    ("library.organize", &[LIBRARY, "menu.library.organize"]),
     (
         "library.rg_scan_tracks",
         &[LIBRARY, RG, "menu.replaygain.scan_tracks"],
@@ -249,6 +250,7 @@ const NAMES: &[(&str, &[&str])] = &[
         &[PLAYLIST, "menu.context.show_in_explorer"],
     ),
     ("list.convert", &[PLAYLIST, "menu.context.convert"]),
+    ("list.organize", &[PLAYLIST, "menu.context.organize"]),
     ("playlist.rename", &[TAB, "menu.context.rename"]),
     ("playlist.close", &[TAB, "menu.context.close_playlist"]),
     ("playlist.next_tab", &[TAB, "shortcuts.next_tab"]),

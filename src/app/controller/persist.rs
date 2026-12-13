@@ -414,6 +414,7 @@ impl Controller {
         }
         self.apply_custom_layout_state(&st.custom_layout);
         self.converter = converter_from_state(&st.converter);
+        self.organizer = organizer_from_state(&st.organizer);
         self.u.status_visible = st.view.status_bar;
         self.u.a.status_visible = st.view.status_bar;
         self.u.b.status_visible = st.view.status_bar;
@@ -493,6 +494,7 @@ impl Controller {
             }
         };
         st.converter = converter_to_state(&self.converter);
+        st.organizer = organizer_to_state(&self.organizer);
         st.view.status_bar = self.u.status_visible;
         st.view.always_on_top = self.env.always_on_top;
         st.view.lyrics_visible = self.env.lyrics_visible;
@@ -580,6 +582,53 @@ pub(crate) fn converter_from_state(cs: &ConverterState) -> crate::transcode::con
     s.sanitized()
 }
 
+/// The organizer settings of `[organizer]` (Faz 22): unknown or missing values
+/// take their defaults.
+pub(crate) fn organizer_from_state(
+    os: &crate::config::state::OrganizerState,
+) -> crate::app::dialogs::organize::Settings {
+    use crate::app::dialogs::organize::{parse_existing, parse_mode, Settings};
+    let d = Settings::default();
+    Settings {
+        mode: os.mode.as_deref().and_then(parse_mode).unwrap_or(d.mode),
+        folder: os
+            .folder
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string(),
+        template: os
+            .template
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(d.template),
+        existing: os
+            .existing
+            .as_deref()
+            .and_then(parse_existing)
+            .unwrap_or(d.existing),
+        side_files: os.side_files.unwrap_or(d.side_files),
+        folder_files: os.folder_files.unwrap_or(d.folder_files),
+        remove_empty: os.remove_empty.unwrap_or(d.remove_empty),
+    }
+}
+
+/// `[organizer]` for the organizer settings (every value written).
+pub(crate) fn organizer_to_state(
+    s: &crate::app::dialogs::organize::Settings,
+) -> crate::config::state::OrganizerState {
+    use crate::app::dialogs::organize::{existing_key, mode_key};
+    crate::config::state::OrganizerState {
+        mode: Some(mode_key(s.mode).to_string()),
+        folder: Some(s.folder.clone()),
+        template: Some(s.template.clone()),
+        existing: Some(existing_key(s.existing).to_string()),
+        side_files: Some(s.side_files),
+        folder_files: Some(s.folder_files),
+        remove_empty: Some(s.remove_empty),
+    }
+}
+
 /// `[converter]` for the converter settings (every value written).
 pub(crate) fn converter_to_state(s: &crate::transcode::convert::Settings) -> ConverterState {
     use crate::transcode::convert::Codec;
@@ -595,5 +644,35 @@ pub(crate) fn converter_to_state(s: &crate::transcode::convert::Settings) -> Con
                 (c.key().to_string(), c.valid_quality(q))
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod organizer_state_tests {
+    use super::{organizer_from_state, organizer_to_state};
+    use crate::app::dialogs::organize::Settings;
+    use crate::config::state::OrganizerState;
+    use crate::library::organize::{Existing, Mode};
+
+    #[test]
+    fn organizer_settings_survive_state_toml() {
+        let s = Settings {
+            mode: Mode::Rename,
+            folder: r"D:\Music".into(),
+            template: r"%artist% - %title%".into(),
+            existing: Existing::KeepBoth,
+            side_files: false,
+            folder_files: true,
+            remove_empty: false,
+        };
+        assert_eq!(organizer_from_state(&organizer_to_state(&s)), s);
+        // Unknown or missing values take the defaults; a blank pattern too.
+        let odd = OrganizerState {
+            mode: Some("teleport".into()),
+            template: Some("  ".into()),
+            existing: Some("maybe".into()),
+            ..OrganizerState::default()
+        };
+        assert_eq!(organizer_from_state(&odd), Settings::default());
     }
 }

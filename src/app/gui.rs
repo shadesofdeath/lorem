@@ -18,6 +18,7 @@ use super::dialogs::layout::LayoutDialog;
 use super::dialogs::location::LocationDialog;
 use super::dialogs::lyrics_editor::LyricsEditorDialog;
 use super::dialogs::lyrics_search::{LyricsSearchDialog, SearchInit};
+use super::dialogs::organize::{self as organize_dlg, OrganizeDialog};
 use super::dialogs::prefs::PrefsWindow;
 use super::dialogs::properties::{self as props_dlg, PropertiesWindow};
 use super::dialogs::radio::RadioBrowser;
@@ -30,6 +31,7 @@ use super::loader::{AddMode, Loader};
 use super::lyricist::{LyricsEvent, LyricsLoader, APP_LYRICS};
 use super::lyrics_window::LyricsWindow;
 use super::model::{Model, PlayStatus};
+use super::organizer::{APP_ORGANIZE, ORGANIZE_SEQ};
 use super::player::Player;
 use super::presence::Presence;
 use super::radio::{RadioEvent, RadioService, APP_RADIO};
@@ -94,6 +96,8 @@ enum DialogResult {
     LibraryFolder(PathBuf),
     /// Convert › Browse…: the output folder.
     ConvertFolder(PathBuf),
+    /// Organize files › Browse…: the destination folder.
+    OrganizeFolder(PathBuf),
     /// Save cover as…: the picture's bytes to `path`.
     SaveCover { path: PathBuf, data: Vec<u8> },
     /// A deferred shell action failed: the status bar message.
@@ -253,6 +257,13 @@ pub struct Gui {
     /// The health center (Faz 23) and its library request number.
     health_dlg: Option<HealthDialog>,
     health_seq: u64,
+    /// The Organize files window (Faz 22) and the request number of Library ›
+    /// Organize library files….
+    organize_dlg: Option<OrganizeDialog>,
+    organize_seq: u64,
+    /// The library folders (for the organizer: never removed, and whether a
+    /// destination is in the library).
+    lib_folders: Vec<String>,
     prefs: Option<PrefsWindow>,
     props: Option<PropertiesWindow>,
     format: Option<FormatDialog>,
@@ -334,6 +345,8 @@ enum DialogKind {
     Convert,
     /// The health center (Faz 23).
     Health,
+    /// The Organize files window (Faz 22).
+    Organize,
     Prefs,
     /// The Preferences window's combo lists.
     PrefsPopup,
@@ -1028,6 +1041,9 @@ impl Gui {
         if let Some(w) = self.health_dlg.as_mut() {
             w.retheme(&env);
         }
+        if let Some(w) = self.organize_dlg.as_mut() {
+            w.retheme(&env);
+        }
         if let Some(w) = self.prefs.as_mut() {
             w.retheme(&env);
         }
@@ -1451,6 +1467,33 @@ impl Gui {
             Cmd::Properties => self.open_properties(),
             Cmd::Convert => self.open_convert(),
             Cmd::HealthCenter => self.open_health(),
+            Cmd::Organize => {
+                let tracks = self
+                    .ctl
+                    .tag_selection()
+                    .iter()
+                    .filter(|t| !t.is_stream())
+                    .map(|t| (**t).clone())
+                    .collect();
+                self.open_organize(tracks);
+            }
+            Cmd::OrganizeLibrary => match &self.library {
+                Some(lib) => {
+                    self.organize_seq += 1;
+                    lib.tree_tracks(self.organize_seq, crate::library::tree::Pick::All);
+                }
+                None => {
+                    let tracks = self
+                        .ctl
+                        .m
+                        .store
+                        .iter()
+                        .filter(|t| !t.is_stream())
+                        .map(|t| (**t).clone())
+                        .collect();
+                    self.open_organize(tracks);
+                }
+            },
             Cmd::SaveCover => self.save_cover(),
             Cmd::CopyCover => self.copy_cover(),
             Cmd::EmbedCover => self.embed_cover(),
@@ -1608,6 +1651,127 @@ impl Gui {
         }
     }
 
+    /// Organize files… (Faz 22): the window for `tracks`. A window that is
+    /// moving files comes to the front; another one is replaced (its result
+    /// kept).
+    fn open_organize(&mut self, tracks: Vec<crate::library::track::TrackInfo>) {
+        if let Some(w) = &self.organize_dlg {
+            if w.busy() {
+                w.activate();
+                return;
+            }
+        }
+        if tracks.is_empty() {
+            return;
+        }
+        if let Some(w) = self.organize_dlg.take() {
+            self.organize_closed(&w);
+            w.win().destroy();
+        }
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let poster = (!self.closing).then(|| self.main.poster());
+        let journal_dir = self
+            .paths
+            .as_ref()
+            .map(Paths::organize_dir)
+            .unwrap_or_else(|| std::env::temp_dir().join("lorem-organize"));
+        self.organize_dlg = OrganizeDialog::open(
+            self.main,
+            &env,
+            tracks,
+            self.ctl.organizer.clone(),
+            journal_dir,
+            &self.lib_folders,
+            poster,
+        );
+    }
+
+    /// The Organize files window goes: the result of its run is kept
+    /// (`organize::settle`, after the library applied the run's renames).
+    fn organize_closed(&self, w: &OrganizeDialog) {
+        let Some(journal) = w.journal() else {
+            return;
+        };
+        match &self.library {
+            Some(lib) => lib.settle(journal),
+            None => {
+                let _ = std::thread::Builder::new()
+                    .name("organize-settle".into())
+                    .spawn(move || {
+                        if let Err(e) = crate::library::organize::settle(&journal) {
+                            log_error!("organize settle: {e:?}");
+                        }
+                    });
+            }
+        }
+    }
+
+    /// `path` is a library folder or inside one.
+    fn in_library_folder(&self, path: &std::path::Path) -> bool {
+        use crate::library::organize::fs_key;
+        let key = fs_key(&path.to_string_lossy());
+        self.lib_folders.iter().any(|f| {
+            let folder = fs_key(f.trim_end_matches(['\\', '/']));
+            key == folder
+                || key
+                    .strip_prefix(folder.as_str())
+                    .is_some_and(|rest| rest.starts_with(['\\', '/']))
+        })
+    }
+
+    /// A run or an undo of the Organize files window ended: playlists and the
+    /// queue take the new paths, the library its renames (and watches again).
+    fn organize_finished(&mut self, f: organize_dlg::Finished) {
+        use crate::library::organize::Mode;
+        match f {
+            organize_dlg::Finished::Ran {
+                mode,
+                root,
+                steps,
+                moved,
+                journal,
+            } => {
+                if mode != Mode::Copy {
+                    self.ctl.files_moved(&moved);
+                }
+                let inside = self.in_library_folder(&root);
+                match &self.library {
+                    Some(lib) => {
+                        // Library tracks moved out of the library: their new folder
+                        // joins it (the writer adds it only when rows moved there).
+                        let add_root = (mode == Mode::Move && !inside && !moved.is_empty())
+                            .then(|| root.to_string_lossy().into_owned());
+                        let rescan = mode == Mode::Copy && inside && !moved.is_empty();
+                        lib.organized(steps, journal, add_root, rescan);
+                    }
+                    None => {
+                        if let Some(j) = journal {
+                            if let Err(e) = crate::library::organize::library_updated(&j) {
+                                log_error!("organize journal: {e:?}");
+                            }
+                        }
+                    }
+                }
+            }
+            organize_dlg::Finished::Undone { steps, moved } => {
+                self.ctl.files_moved(&moved);
+                if let Some(lib) = &self.library {
+                    lib.organized(steps, None, None, false);
+                }
+            }
+            organize_dlg::Finished::Nothing => {
+                if let Some(lib) = &self.library {
+                    lib.resume_watch();
+                }
+            }
+        }
+        self.apply();
+    }
+
     /// Playlist context menu › Convert… (Faz 21): the selected local files. A
     /// window that is converting comes to the front; another one is replaced.
     fn open_convert(&mut self) {
@@ -1747,6 +1911,11 @@ impl Gui {
                 }
                 DialogResult::ConvertFolder(dir) => {
                     if let Some(w) = self.convert_dlg.as_mut() {
+                        w.set_folder(&dir);
+                    }
+                }
+                DialogResult::OrganizeFolder(dir) => {
+                    if let Some(w) = self.organize_dlg.as_mut() {
                         w.set_folder(&dir);
                     }
                 }
@@ -2626,6 +2795,8 @@ impl Gui {
             Some(DialogKind::Convert)
         } else if self.health_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Health)
+        } else if self.organize_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Organize)
         } else if self.prefs.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Prefs)
         } else if self.prefs.as_ref().is_some_and(|w| w.popup() == Some(id)) {
@@ -2728,6 +2899,13 @@ impl Gui {
                 DialogKind::Convert => self.convert_dlg = None,
                 // Dropping the window stops a running file check.
                 DialogKind::Health => self.health_dlg = None,
+                // Dropping the window stops a run (its journal keeps the result
+                // for the next start); a finished run's result is kept.
+                DialogKind::Organize => {
+                    if let Some(w) = self.organize_dlg.take() {
+                        self.organize_closed(&w);
+                    }
+                }
                 DialogKind::Prefs => self.prefs = None,
                 DialogKind::Props => self.props = None,
                 DialogKind::Format => self.format = None,
@@ -2779,6 +2957,10 @@ impl Gui {
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Health => self
                 .health_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Organize => self
+                .organize_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Prefs => self
@@ -2900,6 +3082,61 @@ impl Gui {
             Action::ConvertSettings(settings) => {
                 self.ctl.converter = settings;
                 self.save_state();
+            }
+            Action::OrganizeBrowse => {
+                let tx = self.dialog_tx.clone();
+                let main = self.main;
+                let title = t!("dialog.organize.browse_title");
+                window::defer(Box::new(move || {
+                    let dir = dialogs::pick_folder(Some(from), title).ok().flatten()?;
+                    tx.send(DialogResult::OrganizeFolder(dir)).ok()?;
+                    Some((
+                        main,
+                        Event::App {
+                            msg: APP_DIALOG,
+                            wparam: 0,
+                            lparam: 0,
+                        },
+                    ))
+                }));
+            }
+            Action::OrganizeStart(settings) => {
+                self.ctl.organizer = settings;
+                self.save_state();
+                let wait = self.library.as_ref().and_then(|l| l.pause_watch());
+                let paused = wait.is_some();
+                let env = dlg::Env {
+                    gfx: &self.gfx,
+                    t: &self.ctl.u.t,
+                    software: self.software,
+                };
+                let started = self
+                    .organize_dlg
+                    .as_mut()
+                    .is_some_and(|w| w.begin(&env, wait));
+                if paused && !started {
+                    if let Some(lib) = &self.library {
+                        lib.resume_watch();
+                    }
+                }
+            }
+            Action::OrganizeUndo => {
+                let wait = self.library.as_ref().and_then(|l| l.pause_watch());
+                let paused = wait.is_some();
+                let env = dlg::Env {
+                    gfx: &self.gfx,
+                    t: &self.ctl.u.t,
+                    software: self.software,
+                };
+                let started = self
+                    .organize_dlg
+                    .as_mut()
+                    .is_some_and(|w| w.begin_undo(&env, wait));
+                if paused && !started {
+                    if let Some(lib) = &self.library {
+                        lib.resume_watch();
+                    }
+                }
             }
             Action::OpenFolder(path) => {
                 // From the message loop: Explorer may take a moment to start.
@@ -3041,6 +3278,7 @@ impl Gui {
                     }
                 }
                 LibEvent::Folders(f) => {
+                    self.lib_folders = f.iter().map(|x| x.path.clone()).collect();
                     if let Some(w) = self.prefs.as_mut() {
                         w.set_folders(f);
                     }
@@ -3073,6 +3311,12 @@ impl Gui {
                         if let Some(w) = self.health_dlg.as_mut() {
                             w.set_tracks(tracks);
                         }
+                    }
+                }
+                LibEvent::TreeTracks { seq, tracks } if seq >= ORGANIZE_SEQ => {
+                    if seq == self.organize_seq {
+                        let tracks = tracks.into_iter().filter(|t| !t.is_stream()).collect();
+                        self.open_organize(tracks);
                     }
                 }
                 LibEvent::TreeTracks { seq, tracks } => {
@@ -3249,6 +3493,24 @@ impl Gui {
                 msg: APP_LYRICS, ..
             } => {
                 self.lyrics_events();
+                Some(0)
+            }
+            Event::App {
+                msg: APP_ORGANIZE, ..
+            } => {
+                let env = dlg::Env {
+                    gfx: &self.gfx,
+                    t: &self.ctl.u.t,
+                    software: self.software,
+                };
+                if let Some(f) = self.organize_dlg.as_mut().and_then(|w| w.poll(&env)) {
+                    self.organize_finished(f);
+                }
+                if self.organize_dlg.as_ref().is_some_and(|w| w.wants_close()) {
+                    if let Some(w) = &self.organize_dlg {
+                        w.win().destroy();
+                    }
+                }
                 Some(0)
             }
             Event::App {
@@ -3465,6 +3727,7 @@ impl Gui {
                     self.layout_dlg.as_ref().map(|w| w.win()),
                     self.convert_dlg.as_ref().map(|w| w.win()),
                     self.health_dlg.as_ref().map(|w| w.win()),
+                    self.organize_dlg.as_ref().map(|w| w.win()),
                     self.prefs.as_ref().map(|w| w.win()),
                     self.format.as_ref().map(|w| w.win()),
                     self.props.as_ref().map(|w| w.win()),
@@ -3646,6 +3909,9 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         convert_dlg: None,
         health_dlg: None,
         health_seq: HEALTH_SEQ,
+        organize_dlg: None,
+        organize_seq: ORGANIZE_SEQ,
+        lib_folders: Vec::new(),
         prefs: None,
         props: None,
         format: None,
@@ -3741,6 +4007,22 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     }
     gui.init_integrations(saving.then(|| paths.library_db()));
     if saving {
+        // Organizer runs a crash interrupted (Faz 22): their results are kept and
+        // the library gets the renames it still owes before it starts.
+        let owed = crate::app::organizer::settle_all(&paths.organize_dir());
+        if !owed.steps.is_empty() {
+            match crate::library::db::Db::open(&paths.library_db()) {
+                Ok(mut db) => {
+                    if let Err(e) = db.rename_files(&owed.steps) {
+                        log_error!("organizer database update: {e}");
+                    }
+                }
+                Err(e) => log_error!("organizer database update: {e}"),
+            }
+        }
+        if !owed.moved.is_empty() {
+            gui.ctl.files_moved(&owed.moved);
+        }
         gui.library = Some(Library::start(&paths.library_db(), Some(main.poster())));
         gui.ctl.library_backed = true;
         if let Some(lib) = &gui.library {

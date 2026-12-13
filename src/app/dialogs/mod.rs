@@ -25,6 +25,7 @@ pub mod layout;
 pub mod location;
 pub mod lyrics_editor;
 pub mod lyrics_search;
+pub mod organize;
 pub mod prefs;
 pub mod prefs_form;
 pub mod prefs_integrations;
@@ -74,6 +75,15 @@ pub enum Action {
     ConvertSettings(crate::transcode::convert::Settings),
     /// Convert › Open folder: show the output folder in Explorer.
     OpenFolder(std::path::PathBuf),
+    /// Organize files › Browse…: the folder picker for
+    /// `OrganizeDialog::set_folder` (Faz 22).
+    OrganizeBrowse,
+    /// Organize files › Move files (Copy, Rename): pause the library watcher,
+    /// keep the choices, then `OrganizeDialog::begin`.
+    OrganizeStart(organize::Settings),
+    /// Organize files › Undo: pause the library watcher, then
+    /// `OrganizeDialog::begin_undo`.
+    OrganizeUndo,
     /// Preferences › Library: show the folder picker and add the folder.
     PickFolder,
     RemoveFolder(String),

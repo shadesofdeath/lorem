@@ -407,3 +407,123 @@ fn written_tags_update_library_records() {
         other => panic!("unexpected {other:?}"),
     }
 }
+
+#[test]
+fn organizer_moves_keep_rows_statistics_and_watching() {
+    use lorem::library::organize::{self, ExecOptions, Mode, Options};
+    use std::sync::atomic::AtomicBool;
+    let home = TempDir::new("liborg-home");
+    let music = TempDir::new("liborg-music");
+    let a = wav(
+        &music.0,
+        "Northern Static",
+        "Low Tide Radio",
+        "Indie Rock",
+        2019,
+        1,
+        "Harbour Lights",
+    );
+    let b = wav(
+        &music.0,
+        "Mara Velden",
+        "Glass Orchard",
+        "Jazz",
+        2021,
+        1,
+        "Cold Fruit",
+    );
+    let db = home.0.join("library.db");
+    let mut lib = Events::new(Library::start(&db, None));
+    lib.wait("startup", |e| matches!(e, LibEvent::Changed));
+    lib.lib.add_folder(&music.0);
+    lib.wait("first scan", |e| matches!(e, LibEvent::Scanned(_)));
+    lib.lib
+        .record_play(format!("{}#0", a.to_string_lossy()), 1_700_000_000);
+
+    // The window pauses the watcher before it moves anything.
+    let ack = lib.lib.pause_watch().expect("library running");
+    ack.recv_timeout(Duration::from_secs(20))
+        .expect("watcher paused");
+    let tracks: Vec<_> = [&a, &b]
+        .iter()
+        .map(|p| lorem::tags::read::read(p).expect("read"))
+        .collect();
+    let plan = organize::plan(
+        &tracks,
+        &Options {
+            mode: Mode::Move,
+            root: music.0.join("Sorted"),
+            template: r"%artist%\%title%".into(),
+            ..Options::default()
+        },
+    )
+    .expect("plan");
+    assert_eq!(plan.ready(), 2);
+    let journals = home.0.join("organize");
+    let report = organize::execute(
+        &plan,
+        &journals,
+        &ExecOptions {
+            remove_empty_folders: true,
+            keep: vec![music.0.clone()],
+        },
+        &AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .expect("execute");
+    assert_eq!(report.done(), 2, "{report:?}");
+    let moved_a = music
+        .0
+        .join("Sorted")
+        .join("Northern Static")
+        .join("Harbour Lights.wav");
+    assert!(moved_a.exists());
+    lib.lib.organized(
+        report.steps.clone(),
+        Some(report.journal.clone()),
+        None,
+        false,
+    );
+    // Same rows at the new paths (an earlier Changed may still be queued, so the
+    // search is asked until the writer got there); the play count went along.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seq = 100;
+    loop {
+        seq += 1;
+        let found = search(&mut lib, seq, "path HAS sorted");
+        if found == ["Cold Fruit", "Harbour Lights"] {
+            break;
+        }
+        assert!(Instant::now() < deadline, "rows did not move: {found:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lib.lib
+        .request_stats(vec![format!("{}#0", moved_a.to_string_lossy())]);
+    let ev = lib.wait("stats", |e| matches!(e, LibEvent::Stats(_)));
+    match ev.into_iter().last() {
+        Some(LibEvent::Stats(m)) => {
+            let s = m.values().next().expect("stats row");
+            assert_eq!(s.play_count, 1);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    // Closing the window keeps the result: the journal goes.
+    lib.lib.settle(report.journal.clone());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while report.journal.exists() {
+        assert!(Instant::now() < deadline, "journal kept");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Watching resumed: a new file is picked up.
+    wav(
+        &music.0,
+        "Northern Static",
+        "Low Tide Radio",
+        "Indie Rock",
+        2019,
+        2,
+        "Static Bloom",
+    );
+    lib.wait("watcher batch", |e| matches!(e, LibEvent::Scanned(_)));
+    assert_eq!(search(&mut lib, 2, "static bloom"), ["Static Bloom"]);
+}

@@ -104,6 +104,12 @@ impl Paths {
         self.cache.join("art")
     }
 
+    /// Undo journals of the file organizer (Faz 22): a run's journal stays
+    /// until its window closes; startup keeps the result of any left over.
+    pub fn organize_dir(&self) -> PathBuf {
+        self.data.join("organize")
+    }
+
     /// Results of the health center's file checks (Faz 23).
     pub fn health_cache_file(&self) -> PathBuf {
         self.cache.join("health.tsv")

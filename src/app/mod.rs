@@ -20,6 +20,7 @@ pub mod lyricist;
 pub mod lyrics_window;
 pub mod menus;
 pub mod model;
+pub mod organizer;
 pub mod playback;
 pub mod player;
 pub mod presence;

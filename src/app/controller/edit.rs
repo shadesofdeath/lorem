@@ -301,6 +301,69 @@ impl Controller {
         self.redraw_all();
     }
 
+    /// Files the organizer moved or renamed (Faz 22), as (old path, new path):
+    /// the tracks take their new paths and keep their ids, so playlists, the play
+    /// queue and the playing track follow; the playlists holding them are saved
+    /// again. Returns how many tracks changed.
+    pub fn files_moved(&mut self, moved: &[(String, String)]) -> usize {
+        let renames = crate::library::organize::Renames::new(moved);
+        if renames.is_empty() {
+            return 0;
+        }
+        let hits: Vec<u32> = self
+            .m
+            .store
+            .iter()
+            .filter(|t| !t.is_stream() && renames.get(&t.path).is_some())
+            .map(|t| t.id)
+            .collect();
+        if hits.is_empty() {
+            return 0;
+        }
+        let playing = self.m.now.as_ref().map(|n| n.track);
+        // A destination already shown (an overwritten file) keeps its own id: the
+        // moved track's playlist entries take that id.
+        let mut merged: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        for &id in &hits {
+            let Some(old) = self.m.store.remove(id) else {
+                continue;
+            };
+            let mut t = (*old).clone();
+            if let Some(new) = renames.get(&t.path) {
+                t.path = new.to_string();
+            }
+            let now_id = self.m.store.upsert(t);
+            if now_id != id {
+                merged.insert(id, now_id);
+            }
+            if Some(id) == playing {
+                if let (Some(n), Some(info)) = (self.m.now.as_mut(), self.m.store.get(now_id)) {
+                    n.track = now_id;
+                    n.info = info.clone();
+                }
+                self.fx.title = true;
+            }
+        }
+        let hit: std::collections::HashSet<u32> = hits.iter().copied().collect();
+        for p in &mut self.m.playlists {
+            if !p.items.iter().any(|i| hit.contains(i)) {
+                continue;
+            }
+            if !merged.is_empty() {
+                for i in &mut p.items {
+                    if let Some(&to) = merged.get(i) {
+                        *i = to;
+                    }
+                }
+            }
+            p.touch();
+        }
+        self.u.invalidate_lists();
+        self.u.prepare(&self.m);
+        self.redraw_all();
+        hits.len()
+    }
+
     /// Applies a new playlist order (`order[new] = old`, a subset when tabs closed)
     /// to the model, the view caches and every stored playlist index.
     fn permute_playlists(&mut self, order: &[usize]) {
