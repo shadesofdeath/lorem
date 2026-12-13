@@ -1687,12 +1687,14 @@ mod tests {
         assert!(two.iter().all(Vec::is_empty));
     }
 
+    /// A file in its own temporary folder (one per file name, so tests running
+    /// in parallel never share one), removed with the folder on drop.
     struct TempFile(std::path::PathBuf);
 
     impl TempFile {
         fn new(name: &str, bytes: &[u8]) -> TempFile {
-            let dir =
-                std::env::temp_dir().join(format!("lorem-dsd-decoder-{}", std::process::id()));
+            let dir = std::env::temp_dir()
+                .join(format!("lorem-dsd-decoder-{}-{name}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join(name);
             std::fs::write(&path, bytes).unwrap();
@@ -1702,7 +1704,9 @@ mod tests {
 
     impl Drop for TempFile {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            if let Some(dir) = self.0.parent() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
     }
 
