@@ -19,13 +19,16 @@ pub mod menus;
 pub mod model;
 pub mod playback;
 pub mod player;
+pub mod presence;
 pub mod radio;
 pub mod rgscan;
 pub mod saver;
+pub mod scrobbler;
 pub mod shell_media;
 pub mod tagedit;
 pub mod tagger;
 pub mod tray;
+pub mod updater;
 
 use crate::config::Paths;
 use crate::util::log::{self, Level};

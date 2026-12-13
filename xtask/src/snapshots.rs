@@ -208,6 +208,19 @@ fn sorted_by_title_desc(c: &mut Controller, g: &Gfx) {
     click_header(c, g, lorem::ui::widgets::listview::Col::Title, 2);
 }
 
+/// Phase 14: a newer release found by the update check (§16).
+fn update_notice(c: &mut Controller, g: &Gfx) {
+    c.set_update_notice(g, Some("Update available: v0.2.0".into()));
+}
+
+/// Phase 14: the pointer over the update notice (`accent.hover`, hand cursor).
+fn update_notice_hover(c: &mut Controller, g: &Gfx) {
+    update_notice(c, g);
+    if let Some(n) = c.f.status.as_ref().map(|s| s.notice) {
+        c.mouse_move(g, n.x + n.w / 2, n.y + n.h / 2, Mods::NONE);
+    }
+}
+
 /// (file name, matrix entry it starts from, script).
 pub const SCRIPTS: &[(&str, &str, Script)] = &[
     (
@@ -251,6 +264,19 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
         "a-dark-playing",
         sorted_by_title_desc,
     ),
+    ("a-light-script-update", "a-light-playing", update_notice),
+    ("a-dark-script-update", "a-dark-playing", update_notice),
+    (
+        "a-light-script-update-hover",
+        "a-light-playing",
+        update_notice_hover,
+    ),
+    (
+        "a-dark-script-update-hover",
+        "a-dark-playing",
+        update_notice_hover,
+    ),
+    ("b-light-script-update", "b-light-playing", update_notice),
 ];
 
 pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {

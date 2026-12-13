@@ -23,6 +23,40 @@ pub struct State {
     pub resume: ResumeState,
     /// `[lyrics_window]`: layout A's Lyrics window (§7.7), restored rect.
     pub lyrics_window: WindowState,
+    /// `[update]`: the update check (README §16).
+    pub update: UpdateState,
+    /// `[lastfm]`: the connected Last.fm account (§16); left out while empty.
+    #[serde(skip_serializing_if = "LastFmState::is_empty")]
+    pub lastfm: LastFmState,
+}
+
+/// `[update]`: when GitHub was last asked for the latest release, and the
+/// newest release seen that was newer than the build that saw it (shown again
+/// at start-up until this build is at least that new).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateState {
+    /// Unix time (s) of the last successful check; 0 = never.
+    pub last_check: i64,
+    /// `tag_name` of that release (`v0.2.0`); empty when none is known.
+    pub tag: String,
+    /// Its release page.
+    pub url: String,
+}
+
+/// `[lastfm]`: the name of the connected Last.fm account, shown in Preferences
+/// as "Connected as <user>" (the session key is in `config.toml`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastFmState {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub user: String,
+}
+
+impl LastFmState {
+    fn is_empty(&self) -> bool {
+        self.user.is_empty()
+    }
 }
 
 /// `[window]`: the restored (not maximized) window rect in physical pixels,
@@ -214,6 +248,12 @@ mod tests {
             position_ms: 83_000,
             status: ResumeStatus::Paused,
         };
+        s.update = UpdateState {
+            last_check: 1_765_000_000,
+            tag: "v0.2.0".to_owned(),
+            url: "https://github.com/shadesofdeath/lorem/releases/tag/v0.2.0".to_owned(),
+        };
+        s.lastfm.user = "test-user".to_owned();
         s
     }
 
@@ -235,7 +275,32 @@ mod tests {
         assert!(doc["resume"].get("item").is_none());
         assert_eq!(doc["resume"]["status"].as_str(), Some("stopped"));
         assert_eq!(doc["view"]["status_bar"].as_bool(), Some(true));
+        assert_eq!(doc["update"]["last_check"].as_integer(), Some(0));
+        assert!(doc.get("lastfm").is_none());
         assert_eq!(State::load(&path), State::default());
+    }
+
+    #[test]
+    fn update_section_falls_back_alone() {
+        let dir = TempDir::new("state-update");
+        let path = dir.path("state.toml");
+        std::fs::write(
+            &path,
+            "[update]\nlast_check = \"yesterday\"\ntag = \"v0.3.0\"\nurl = 5\n",
+        )
+        .expect("write");
+        let s = State::load(&path);
+        assert_eq!(
+            s.update,
+            UpdateState {
+                last_check: 0,
+                tag: "v0.3.0".to_owned(),
+                url: String::new(),
+            }
+        );
+        // Files written before the section existed read as "never checked".
+        std::fs::write(&path, "[view]\nstatus_bar = false\n").expect("write");
+        assert_eq!(State::load(&path).update, UpdateState::default());
     }
 
     #[test]

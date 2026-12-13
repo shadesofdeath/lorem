@@ -265,6 +265,8 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
                 right: &right,
                 progress: u.progress.as_deref(),
                 grip: !u.maximized,
+                notice: u.update_notice.as_deref(),
+                notice_hot: u.hover == Hit::UpdateNotice,
             },
         );
     }

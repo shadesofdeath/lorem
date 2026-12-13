@@ -86,14 +86,25 @@ pub fn compute(m: &Model, u: &UiState, w: i32, h: i32, measure: Measure) -> Fram
     if let Some(sr) = f.chrome.status {
         let right = right_status_text(m, u);
         let rw = measure(&right, 400).ceil() as i32;
-        f.status = Some(layout::status(sr, s, rw));
+        let nw = u
+            .update_notice
+            .as_deref()
+            .map_or(0, |n| measure(n, 400).ceil() as i32);
+        f.status = Some(layout::status(sr, s, rw, nw));
     }
     f
 }
 
+/// Between the update notice and the playlist summary.
+pub const NOTICE_SEPARATOR: &str = " | ";
+
+/// The right part of the status bar: the update notice (§16, when there is
+/// one) before the playlist summary.
 pub fn right_status_text(m: &Model, u: &UiState) -> String {
+    let summary = super::fmt::status_right(m);
     match &u.update_notice {
-        Some(n) => n.clone(),
-        None => super::fmt::status_right(m),
+        Some(n) if summary.is_empty() => n.clone(),
+        Some(n) => format!("{n}{NOTICE_SEPARATOR}{summary}"),
+        None => summary,
     }
 }

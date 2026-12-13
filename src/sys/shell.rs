@@ -1,9 +1,10 @@
-//! Shell helpers: Show in Explorer (§6.4, §15), opening web pages (§14.2).
+//! Shell helpers: Show in Explorer (§6.4, §15), opening web pages (§14.2, §16).
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteW,
@@ -12,38 +13,56 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::{wide, wide_os, SysError, SysResult};
 
-/// Opens an `http://` / `https://` address in the default browser (Radio browser ›
-/// Open homepage). Other schemes are refused, so a station's data can never start a
-/// program.
+/// Opens a web page in the default browser (`ShellExecuteW` "open"). Only
+/// `http://` and `https://` addresses are accepted, so nothing else (files,
+/// programs, other protocols) can be started through it. Call it on a thread
+/// with COM initialised (the UI thread), e.g. from a deferred task.
 pub fn open_url(url: &str) -> SysResult<()> {
-    let url = url.trim();
-    let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return Err(SysError::msg("not a web address"));
+    if !is_web_url(url) {
+        return Err(SysError::msg(format!("not a web address: {url}")));
     }
-    let target = wide(url);
     let verb = wide("open");
-    // SAFETY: both strings are NUL-terminated and outlive the call; no window owns
-    // the operation (NULL HWND) and the remaining parameters are optional.
+    let file = wide(url);
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner
+    // window, parameters or working folder.
     let r = unsafe {
         ShellExecuteW(
-            None,
+            HWND::default(),
             PCWSTR(verb.as_ptr()),
-            PCWSTR(target.as_ptr()),
+            PCWSTR(file.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )
     };
-    // ShellExecute returns a value greater than 32 on success.
-    if r.0 as isize > 32 {
+    // ShellExecuteW returns a value greater than 32 on success, an error code otherwise.
+    let code = r.0 as isize;
+    if code > 32 {
         Ok(())
     } else {
-        Err(SysError::msg(format!(
-            "cannot open the page (error {})",
-            r.0 as isize
-        )))
+        Err(SysError::new(code as i32, format!("cannot open {url}")))
     }
+}
+
+/// `http://` or `https://` (any case) followed by a host, with no whitespace or
+/// control characters anywhere.
+fn is_web_url(url: &str) -> bool {
+    let scheme_len = if starts_with_ignore_case(url, "https://") {
+        8
+    } else if starts_with_ignore_case(url, "http://") {
+        7
+    } else {
+        return false;
+    };
+    let rest = url.get(scheme_len..).unwrap_or_default();
+    !rest.is_empty()
+        && !rest.starts_with('/')
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
+    s.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
 /// Opens Explorer on the folder containing `path` (a file or a folder) and selects
@@ -125,6 +144,40 @@ mod tests {
     fn plain_paths_are_kept() {
         for s in [r"C:\Music\a.flac", r"\\nas\music\a.flac", r"C:\"] {
             assert_eq!(shell_path(Path::new(s)), PathBuf::from(s));
+        }
+    }
+
+    #[test]
+    fn only_web_addresses_are_opened() {
+        for ok in [
+            "https://github.com/shadesofdeath/lorem/releases/tag/v0.2.0",
+            "http://example.org",
+            "HTTPS://Example.org/a?b=c#d",
+            "https://www.last.fm/api/auth/?api_key=k&token=t",
+            "http://example.com",
+            "HTTPS://EXAMPLE.COM/x",
+        ] {
+            assert!(is_web_url(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "https://",
+            "http:///etc/passwd",
+            "file:///C:/Windows/notepad.exe",
+            r"C:\Windows\notepad.exe",
+            "javascript:alert(1)",
+            "ftp://example.org",
+            "https://exa mple.org",
+            "https://example.org/\n",
+            "httpx://example.org",
+            " https://example.org",
+            "ş",
+            "ms-settings:privacy",
+            "https://example.com/\nsecond",
+        ] {
+            assert!(!is_web_url(bad), "{bad:?}");
+            // Rejected before anything is started.
+            assert!(open_url(bad).is_err(), "{bad:?}");
         }
     }
 

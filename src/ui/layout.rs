@@ -187,10 +187,13 @@ pub struct StatusLayout {
     pub left: Rect,
     pub right: Rect,
     pub grip: Rect,
+    /// The update notice at the start of the right part (§16; empty without one).
+    pub notice: Rect,
 }
 
-/// Status bar internals. `right_w` is the measured width of the right text.
-pub fn status(r: Rect, scale: f32, right_w: i32) -> StatusLayout {
+/// Status bar internals. `right_w` is the measured width of the right text,
+/// `notice_w` that of the update notice it starts with (0 without one).
+pub fn status(r: Rect, scale: f32, right_w: i32, notice_w: i32) -> StatusLayout {
     let border = Rect::new(r.x, r.y, r.w, 1);
     let content = Rect::new(r.x, r.y + 1, r.w, r.h - 1);
     let grip_sz = px(m::GRIP, scale);
@@ -205,11 +208,17 @@ pub fn status(r: Rect, scale: f32, right_w: i32) -> StatusLayout {
     let left_x = content.x + px(m::STATUS_PAD_LEFT, scale);
     let left_end = right.x - px(m::STATUS_MIN_GAP, scale);
     let left = Rect::new(left_x, content.y, (left_end - left_x).max(0), content.h);
+    let notice = if notice_w > 0 {
+        Rect::new(right.x, content.y, notice_w.min(right_w), content.h)
+    } else {
+        Rect::default()
+    };
     StatusLayout {
         border,
         left,
         right,
         grip,
+        notice,
     }
 }
 
@@ -239,6 +248,23 @@ mod tests {
         assert_eq!(t.volume_icon.x, 1158);
         assert_eq!(t.sep3.x, 1149);
         assert_eq!(t.seek.right(), 1141);
+    }
+
+    #[test]
+    fn status_notice_starts_the_right_part() {
+        let r = Rect::new(0, 747, 1280, 22);
+        let plain = status(r, 1.0, 120, 0);
+        assert_eq!(plain.notice, Rect::default());
+        assert_eq!(plain.grip, Rect::new(1266, 757, 12, 12));
+        assert_eq!(plain.right, Rect::new(1140, 748, 120, 21));
+        assert_eq!(plain.left.right(), plain.right.x - 16);
+
+        let with = status(r, 1.0, 270, 140);
+        assert_eq!(with.right, Rect::new(990, 748, 270, 21));
+        assert_eq!(with.notice, Rect::new(990, 748, 140, 21));
+        assert_eq!(with.left.right(), with.notice.x - 16);
+        // Never wider than the right part.
+        assert_eq!(status(r, 1.0, 50, 80).notice.w, 50);
     }
 
     #[test]

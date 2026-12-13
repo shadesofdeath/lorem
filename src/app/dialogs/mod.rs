@@ -21,6 +21,7 @@ pub mod location;
 pub mod lyrics_editor;
 pub mod lyrics_search;
 pub mod prefs;
+pub mod prefs_integrations;
 pub mod properties;
 pub mod radio;
 pub mod search;
@@ -111,6 +112,8 @@ pub enum Action {
     RadioHomepage(String),
     /// Station menu › Copy stream URL: the URL for the clipboard.
     RadioCopyUrl(String),
+    /// Preferences › Integrations: settings to keep or an account step (§16).
+    Integrations(prefs_integrations::IntegrationAction),
 }
 
 /// The Radio browser's left list (§14.2).

@@ -30,6 +30,8 @@ pub enum Hit {
     Props,
     StatusLeft,
     StatusRight,
+    /// The update notice in the status bar (§16): opens the release page.
+    UpdateNotice,
     Grip,
     Tree(usize),
     TreeArrow(usize),

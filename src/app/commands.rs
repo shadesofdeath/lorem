@@ -100,6 +100,8 @@ pub enum Cmd {
     // Help
     CheckUpdates,
     About,
+    /// Opens the release page of the update in the status bar (§16; not bindable).
+    UpdatePage,
     // Playlist rows / context menu
     PlayFocused,
     AddToQueue,

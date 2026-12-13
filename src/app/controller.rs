@@ -32,6 +32,7 @@ mod library;
 mod lyrics;
 mod persist;
 mod radio;
+mod scrobble;
 mod tags;
 mod transfer;
 mod tree;
@@ -166,6 +167,8 @@ pub struct Effects {
     pub save_state: bool,
     /// Plays to count in the library: (`path#subsong`, Unix time).
     pub played: Vec<(String, i64)>,
+    /// "Now playing" / scrobble events for the scrobbler thread (§16).
+    pub scrobble: Vec<crate::integrations::scrobble::ScrobbleEvent>,
     /// Ratings to store in the library: (keys, rating 0–5).
     pub rated: Vec<(Vec<String>, u8)>,
     /// Tracks whose play statistics should be read from the library.
@@ -301,6 +304,8 @@ pub struct Controller {
     persist: Option<Persist>,
     /// Listening progress of the playing track (play counts).
     listen: library::Listen,
+    /// Listening time of the playing track for Last.fm / ListenBrainz.
+    scrobbling: crate::integrations::scrobble::PlayTracker,
     /// A library service answers tree requests (otherwise the track store does).
     pub library_backed: bool,
     tree_seq: u64,
@@ -355,6 +360,7 @@ impl Controller {
             histories: std::collections::HashMap::new(),
             persist: None,
             listen: library::Listen::default(),
+            scrobbling: Default::default(),
             library_backed: false,
             tree_seq: 0,
             tree_pending: None,
@@ -468,6 +474,7 @@ impl Controller {
             Hit::Row(i) => self.row_rect(i),
             Hit::ScrollThumb | Hit::ScrollTrack => Some(self.f.scrollbar),
             Hit::Tree(_) | Hit::TreeArrow(_) => self.f.b.as_ref().map(|b| b.tree),
+            Hit::UpdateNotice => self.f.status.as_ref().map(|s| s.notice),
             _ => None,
         }
     }
@@ -561,6 +568,7 @@ impl Controller {
         match h {
             Hit::VSplit | Hit::RightSplit | Hit::HeaderDivider(_) => CursorKind::SizeWE,
             Hit::HSplit => CursorKind::SizeNS,
+            Hit::UpdateNotice => CursorKind::Hand,
             _ => CursorKind::Arrow,
         }
     }
@@ -943,6 +951,7 @@ impl Controller {
                 }
                 self.selection_changed();
             }
+            Hit::UpdateNotice => self.fx.platform.push(Cmd::UpdatePage),
             _ => {}
         }
     }
@@ -1233,6 +1242,20 @@ impl Controller {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Shows (`Some("Update available: v0.2.0")`) or removes the update notice
+    /// at the start of the status bar's right part (§16).
+    pub fn set_update_notice(&mut self, gfx: &Gfx, notice: Option<String>) {
+        if self.u.update_notice == notice {
+            return;
+        }
+        self.u.update_notice = notice;
+        self.relayout(gfx);
+        self.dirty_status();
+        if self.u.hover == Hit::UpdateNotice && self.u.update_notice.is_none() {
+            self.set_hover(Hit::None);
         }
     }
 
@@ -2210,6 +2233,7 @@ impl Controller {
             self.dirty_status();
         }
         self.check_play();
+        self.track_scrobble();
         let playing = self.player.has_backend() && self.m.status == PlayStatus::Playing;
         match (playing, self.m.now.as_ref()) {
             (true, Some(n)) => {

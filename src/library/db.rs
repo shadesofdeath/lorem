@@ -35,6 +35,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod scrobble_queue;
+pub use scrobble_queue::QueuedScrobble;
+
 /// Schema version stored in `PRAGMA user_version`.
 pub const SCHEMA_VERSION: i32 = 2;
 

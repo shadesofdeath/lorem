@@ -23,10 +23,13 @@ use super::lyricist::{LyricsEvent, LyricsLoader, APP_LYRICS};
 use super::lyrics_window::LyricsWindow;
 use super::model::{Model, PlayStatus};
 use super::player::Player;
+use super::presence::Presence;
 use super::radio::{RadioEvent, RadioService, APP_RADIO};
 use super::rgscan::{RgEvent, RgScan, ScanFile, APP_RGSCAN};
+use super::scrobbler::APP_SCROBBLE;
 use super::shell_media::{ShellMedia, APP_SMTC};
 use super::tagger::{TagEvent, Tagger, APP_TAGS};
+use super::updater::{Updater, APP_UPDATE};
 use crate::art::cache::Cache;
 use crate::art::lookup::{self as art_lookup, ArtOptions, ArtRequest, RateLimiter};
 use crate::audio::engine::{Engine, Notifier};
@@ -53,6 +56,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 mod desktop;
+mod scrobble;
 
 /// `WM_APP` messages from background threads.
 pub const APP_AUDIO: u32 = 1;
@@ -78,6 +82,8 @@ enum DialogResult {
     LibraryFolder(PathBuf),
     /// Save cover as…: the picture's bytes to `path`.
     SaveCover { path: PathBuf, data: Vec<u8> },
+    /// A deferred shell action failed: the status bar message.
+    Failed(String),
 }
 
 /// "Audio files" / "Playlists" / "All files" filters of the open dialogs.
@@ -278,6 +284,11 @@ pub struct Gui {
     shell: ShellMedia,
     /// The main window is closing: owned windows are not opened again.
     closing: bool,
+    /// Discord Rich Presence and the update check (§16; not in the demo fixture).
+    presence: Option<Presence>,
+    updater: Option<Updater>,
+    /// Last.fm / ListenBrainz: the scrobbler thread and what Preferences shows.
+    integrations: scrobble::Integrations,
 }
 
 /// Which dialog window an event belongs to.
@@ -1307,6 +1318,7 @@ impl Gui {
                         software: self.software,
                     };
                     self.prefs = PrefsWindow::open(self.main, &env);
+                    self.init_prefs_integrations();
                     if let Some(lib) = &self.library {
                         lib.request_folders();
                         lib.request_counts();
@@ -1413,6 +1425,21 @@ impl Gui {
                 }
                 Err(e) => log_error!("clipboard: {e}"),
             },
+            Cmd::CheckUpdates => {
+                if let Some(u) = &mut self.updater {
+                    u.check_now();
+                    self.ctl.message("Checking for updates\u{2026}");
+                    self.apply();
+                }
+            }
+            Cmd::UpdatePage => {
+                if let Some(url) = self.updater.as_ref().map(Updater::page) {
+                    window::defer(Box::new(move || {
+                        super::updater::open_page(&url);
+                        None
+                    }));
+                }
+            }
             // Later phases: preferences, tagging, lyrics …
             _ => {}
         }
@@ -1529,12 +1556,16 @@ impl Gui {
                         self.ctl.message(format!("Could not save cover: {e}"));
                     }
                 }
+                DialogResult::Failed(text) => self.ctl.message(text),
             }
         }
     }
 
     fn apply(&mut self) {
         self.sync_lyrics_window();
+        if let Some(p) = &mut self.presence {
+            p.update(&self.ctl.m);
+        }
         let fx: Effects = self.ctl.take_effects();
         if fx.relayout {
             self.update_grip();
@@ -1633,6 +1664,7 @@ impl Gui {
                 lib.tree_tracks(seq, pick);
             }
         }
+        self.forward_scrobbles(fx.scrobble);
         if let Some(c) = fx.clipboard {
             if let Err(e) = clipboard::set(self.main, &c.files, &c.text, Some(&c.private)) {
                 log_error!("clipboard: {e}");
@@ -1935,10 +1967,14 @@ impl Gui {
                 }
             }
             Action::RadioHomepage(url) => {
-                if let Err(e) = crate::sys::shell::open_url(&url) {
+                // From the message loop, not inside this handler (ShellExecute
+                // may pump messages and start a browser).
+                self.run_dialog(move |_| {
+                    let url = url.trim();
+                    let e = crate::sys::shell::open_url(url).err()?;
                     log_error!("open homepage {url}: {e}");
-                    self.ctl.message("Cannot open the homepage");
-                }
+                    Some(DialogResult::Failed("Cannot open the homepage".into()))
+                });
             }
             Action::RadioCopyUrl(url) => {
                 if let Err(e) = clipboard::set(self.main, &[], &url, None) {
@@ -2193,6 +2229,25 @@ impl Gui {
         }
     }
 
+    /// Update check results (§16): the status bar notice, and the answer to
+    /// Help › Check for updates….
+    fn update_events(&mut self) {
+        let Some(u) = &mut self.updater else {
+            return;
+        };
+        for done in u.take(crate::sys::time::unix_now()) {
+            self.ctl.set_update_notice(&self.gfx, done.notice);
+            if let Some(report) = done.report {
+                let owner = self.main;
+                window::defer(Box::new(move || {
+                    report.show(owner);
+                    None
+                }));
+            }
+        }
+        self.save_state();
+    }
+
     /// Library › Lyrics › Save as .lrc (§13.4): next to the audio file, else in
     /// the global lyrics folder.
     fn save_lrc(&mut self) {
@@ -2255,6 +2310,9 @@ impl Gui {
         if let Some(p) = self.lyrics_rect {
             st.lyrics_window = p;
         }
+        if let Some(u) = &self.updater {
+            st.update = u.state().clone();
+        }
         if st != self.state {
             match st.save(&paths.state_file()) {
                 Ok(()) => self.state = st,
@@ -2277,6 +2335,9 @@ impl Gui {
                 }
                 Err(e) => log_error!("saving settings: {e}"),
             }
+        }
+        if let Some(p) = &mut self.presence {
+            p.apply(&self.settings.discord);
         }
     }
 
@@ -2618,6 +2679,7 @@ impl Gui {
             | Action::RadioFavorite(..)
             | Action::RadioHomepage(_)
             | Action::RadioCopyUrl(_) => self.radio_action(a),
+            Action::Integrations(a) => self.integrations_action(a),
         }
     }
 
@@ -2882,6 +2944,18 @@ impl Gui {
                 self.shell.thumb_clicked(&self.gfx, &mut self.ctl, id);
                 Some(0)
             }
+            Event::App {
+                msg: APP_UPDATE, ..
+            } => {
+                self.update_events();
+                Some(0)
+            }
+            Event::App {
+                msg: APP_SCROBBLE, ..
+            } => {
+                self.scrobbler_events();
+                Some(0)
+            }
             Event::EditKey { ctl, vk, .. }
                 if self.rename_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
             {
@@ -3044,6 +3118,10 @@ impl Gui {
                 // The art and lyrics threads end after their current lookup, unwaited.
                 self.art = None;
                 self.lyrics = None;
+                // Clears the Discord presence; the update thread ends unwaited.
+                self.presence = None;
+                self.updater = None;
+                self.end_integrations();
                 // Stops the library threads (and the folder watcher).
                 self.library = None;
                 self.drop_target = None;
@@ -3216,6 +3294,9 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
             ShellMedia::start(main)
         },
         closing: false,
+        presence: None,
+        updater: None,
+        integrations: Default::default(),
     };
     gui.ctl.lyrics_enabled = true;
     gui.push_dsp();
@@ -3251,7 +3332,20 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
             gui.http.clone(),
             Some(paths.radio_cache_dir()),
         ));
+        gui.presence = Some(Presence::new(&gui.settings.discord));
+        let mut updater = Updater::new(
+            gui.http.clone(),
+            Some(main.poster()),
+            gui.state.update.clone(),
+        );
+        updater.startup(
+            gui.settings.general.check_updates,
+            crate::sys::time::unix_now(),
+        );
+        gui.ctl.u.update_notice = updater.notice();
+        gui.updater = Some(updater);
     }
+    gui.init_integrations(saving.then(|| paths.library_db()));
     if saving {
         gui.library = Some(Library::start(&paths.library_db(), Some(main.poster())));
         gui.ctl.library_backed = true;

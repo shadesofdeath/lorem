@@ -12,6 +12,10 @@ pub struct StatusView<'a> {
     /// Progress text shown left of the right part (`text.secondary`).
     pub progress: Option<&'a str>,
     pub grip: bool,
+    /// The update notice `right` starts with (§16), drawn in `accent`.
+    pub notice: Option<&'a str>,
+    /// The pointer is over the notice: `accent.hover`.
+    pub notice_hot: bool,
 }
 
 pub fn draw(cx: &Ctx, r: Rect, l: &StatusLayout, v: &StatusView) {
@@ -29,11 +33,19 @@ pub fn draw(cx: &Ctx, r: Rect, l: &StatusLayout, v: &StatusView) {
         }
     }
     cx.c.text(v.left, left, &cx.style(t.text).tnum(true));
-    cx.c.text(
-        v.right,
-        l.right,
-        &cx.style(t.text).tnum(true).align(Align::Right),
-    );
+    let right = cx.style(t.text).tnum(true).align(Align::Right);
+    match v.notice.filter(|n| !n.is_empty() && v.right.starts_with(n)) {
+        Some(n) => {
+            let len = n.encode_utf16().count() as u32;
+            let c = if v.notice_hot {
+                t.accent_hover
+            } else {
+                t.accent
+            };
+            cx.c.text_runs(v.right, l.right, &right, &[(0, len, c)]);
+        }
+        None => cx.c.text(v.right, l.right, &right),
+    }
     if v.grip {
         cx.icon_at(icons::SIZE_GRIP, l.grip.x, l.grip.y, t.icon_disabled);
     }

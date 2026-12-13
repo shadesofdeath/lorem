@@ -42,6 +42,9 @@ pub fn hit_test(m: &Model, u: &UiState, f: &Frame, x: i32, y: i32) -> Hit {
             if !u.maximized && sl.grip.contains(x, y) {
                 return Hit::Grip;
             }
+            if u.update_notice.is_some() && sl.notice.contains(x, y) {
+                return Hit::UpdateNotice;
+            }
             if sl.right.contains(x, y) {
                 return Hit::StatusRight;
             }

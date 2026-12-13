@@ -17,6 +17,7 @@ use windows::Win32::UI::Shell::{
     FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
     FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONINFORMATION, MB_YESNO};
 
 use super::window::WindowId;
 use super::{path_from_wide, wide, SysError, SysResult};
@@ -90,6 +91,25 @@ pub fn save_file(
     // SAFETY: live dialog after a successful Show.
     let index = unsafe { dlg.GetFileTypeIndex() }.unwrap_or(1);
     Ok(Some((path, filter_index(index, filters.len()))))
+}
+
+/// Modal Yes / No question box (information icon); `true` when the user picks
+/// Yes. Like the file dialogs, run it from a deferred task.
+pub fn ask(owner: Option<WindowId>, title: &str, text: &str) -> bool {
+    let t = wide(title);
+    let x = wide(text);
+    let hwnd = owner.map(|w| w.hwnd()).unwrap_or_default();
+    // SAFETY: both strings are NUL-terminated and outlive the call; a NULL owner
+    // is allowed.
+    let answer = unsafe {
+        MessageBoxW(
+            hwnd,
+            PCWSTR(x.as_ptr()),
+            PCWSTR(t.as_ptr()),
+            MB_YESNO | MB_ICONINFORMATION,
+        )
+    };
+    answer == IDYES
 }
 
 /// UTF-16 copies of everything handed to a dialog, plus the filter specs pointing

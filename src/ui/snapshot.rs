@@ -424,7 +424,7 @@ const DEMO_RADIO_SELECTED: usize = 2;
 const DEMO_EQ_FOCUS: usize = 2;
 const DEMO_EQ_NAME: &str = "Late night 2";
 
-/// `--dialog library-search | new-autoplaylist | preferences[:Page] |
+/// `--dialog library-search | new-autoplaylist | preferences[:Page[:nokey]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed | add-location |
 /// radio`: the dialog's client area at its default size (`lyrics`: layout A's Lyrics
@@ -1006,6 +1006,22 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-preferences-library-dark",
         "--theme dark --dialog preferences:Library",
+    ),
+    (
+        "dialog-preferences-integrations-light",
+        "--theme light --dialog preferences:Integrations",
+    ),
+    (
+        "dialog-preferences-integrations-dark",
+        "--theme dark --dialog preferences:Integrations",
+    ),
+    (
+        "dialog-preferences-integrations-nokey-light",
+        "--theme light --dialog preferences:Integrations:nokey",
+    ),
+    (
+        "dialog-preferences-integrations-150",
+        "--theme dark --scale 1.5 --dialog preferences:Integrations",
     ),
     (
         "dialog-properties-light",
