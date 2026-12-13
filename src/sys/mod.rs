@@ -15,6 +15,7 @@ pub mod dragdrop;
 pub mod edit;
 pub mod hash;
 pub mod hotkey;
+pub mod job;
 pub mod jumplist;
 pub mod mf;
 pub mod mmdevice;
