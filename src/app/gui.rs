@@ -1,10 +1,14 @@
 //! The windowed application: owns the render targets and the popup windows,
 //! forwards window events to the [`Controller`] and applies its effects.
 
-use super::args::Args;
+use super::args::{Args, Command};
 use super::commands::Cmd;
 use super::controller::{Controller, Effects, Tooltip};
+use super::loader::{AddMode, Loader};
 use super::model::{Model, PlayStatus};
+use super::player::Player;
+use crate::audio::engine::{Engine, Notifier};
+use crate::audio::output::OutputKind;
 use crate::config::Paths;
 use crate::geom::{px, Rect};
 use crate::log_error;
@@ -14,6 +18,13 @@ use crate::ui::draw::{font, Ctx, W_REGULAR};
 use crate::ui::menu;
 use crate::ui::state::UiState;
 use crate::ui::theme::{SystemTheme, ThemeMode};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// `WM_APP` messages from background threads.
+pub const APP_AUDIO: u32 = 1;
+pub const APP_LOADED: u32 = 2;
 
 /// A borderless popup window (menu level or tooltip).
 struct Popup {
@@ -73,6 +84,9 @@ pub struct Gui {
     popups: Vec<Popup>,
     tip: Option<Popup>,
     tip_text: Option<Tooltip>,
+    /// Set while an `APP_AUDIO` message is queued (coalesces engine wake-ups).
+    audio_posted: Arc<AtomicBool>,
+    loader: Loader,
 }
 
 impl Gui {
@@ -356,6 +370,32 @@ impl Gui {
         for cmd in fx.platform {
             self.platform(cmd);
         }
+        if let Some(text) = fx.alert {
+            let owner = self.main;
+            window::defer(Box::new(move || {
+                window::message_box(Some(owner), "Lorem", &text, window::MessageKind::Error);
+                None
+            }));
+        }
+    }
+
+    /// Command-line commands (§16): files are loaded in the background.
+    fn run_commands(&mut self, commands: &[Command]) {
+        let paths = |f: &[String]| f.iter().map(PathBuf::from).collect::<Vec<_>>();
+        for c in commands {
+            match c {
+                Command::Open(f) => self.loader.load(paths(f), AddMode::Open),
+                Command::Add(f) => self.loader.load(paths(f), AddMode::Add),
+                Command::Enqueue(f) => self.loader.load(paths(f), AddMode::Enqueue),
+                Command::Play => self.ctl.exec(&self.gfx, Cmd::Play),
+                Command::Pause => self.ctl.exec(&self.gfx, Cmd::Pause),
+                Command::PlayPause => self.ctl.exec(&self.gfx, Cmd::PlayPause),
+                Command::Stop => self.ctl.exec(&self.gfx, Cmd::Stop),
+                Command::Next => self.ctl.exec(&self.gfx, Cmd::Next),
+                Command::Prev => self.ctl.exec(&self.gfx, Cmd::Previous),
+            }
+        }
+        self.apply();
     }
 
     fn on_event(&mut self, id: WindowId, ev: Event) -> Option<isize> {
@@ -466,6 +506,19 @@ impl Gui {
                 self.ctl.timer(&self.gfx, t);
                 Some(0)
             }
+            Event::App { msg: APP_AUDIO, .. } => {
+                self.audio_posted.store(false, Ordering::Release);
+                self.ctl.audio_wake(&self.gfx);
+                Some(0)
+            }
+            Event::App {
+                msg: APP_LOADED, ..
+            } => {
+                for l in self.loader.take() {
+                    self.ctl.add_loaded(&self.gfx, l);
+                }
+                Some(0)
+            }
             Event::SettingChange(s) => {
                 if s == "ImmersiveColorSet" || s.is_empty() {
                     self.apply_theme();
@@ -523,6 +576,23 @@ pub fn run(args: &Args, _paths: &Paths) -> i32 {
     let mut ctl = Controller::new(m, u);
     ctl.menu_delay_ms = window::menu_show_delay_ms();
     ctl.wheel_lines = window::wheel_scroll_lines();
+    // Audio engine: WASAPI, or the silent null output with LOREM_NULL_OUTPUT=1.
+    let audio_posted = Arc::new(AtomicBool::new(false));
+    let poster = main.poster();
+    let notify: Notifier = {
+        let flag = Arc::clone(&audio_posted);
+        Arc::new(move || {
+            if !flag.swap(true, Ordering::AcqRel) {
+                poster.post(APP_AUDIO, 0, 0);
+            }
+        })
+    };
+    if !args.fixture_demo {
+        match Engine::new(OutputKind::from_env(), notify) {
+            Ok(e) => ctl.player = Player::new(Some(Box::new(e))),
+            Err(e) => log_error!("audio engine: {e}"),
+        }
+    }
     let mut gui = Gui {
         gfx,
         main,
@@ -532,12 +602,15 @@ pub fn run(args: &Args, _paths: &Paths) -> i32 {
         popups: Vec::new(),
         tip: None,
         tip_text: None,
+        audio_posted,
+        loader: Loader::new(Some((poster, APP_LOADED))),
     };
     gui.apply_theme();
     let (w, h) = main.client_size();
     gui.update_menu_bounds();
     gui.relayout(w, h);
     gui.update_title();
+    gui.run_commands(&args.commands);
     window::set_dispatcher(Box::new(move |id, ev| gui.on_event(id, ev)));
     main.show(Show::Normal);
     let code = window::run_message_loop();

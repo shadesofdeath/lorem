@@ -9,7 +9,9 @@ pub mod d2d;
 pub mod edit;
 pub mod process;
 pub mod registry;
+pub mod sync;
 pub mod time;
+pub mod wasapi;
 pub mod wic;
 pub mod window;
 

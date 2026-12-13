@@ -4,9 +4,11 @@
 //! the very same code paths.
 
 use super::commands::{Chord, Cmd, KeyMap};
+use super::loader::{AddMode, Loaded};
 use super::menus::{self, MenuEnv};
 use super::model::{Model, PlayStatus};
 use super::playback::{self, Rng};
+use super::player::{self, Player};
 use crate::audio::dsp::gain;
 use crate::geom::{px, Rect};
 use crate::playlist::groups::RowAt;
@@ -28,6 +30,8 @@ pub const TIMER_MENU: usize = 1;
 pub const TIMER_TOOLTIP: usize = 2;
 pub const TIMER_REPEAT: usize = 3;
 pub const TIMER_MESSAGE: usize = 4;
+/// Seekbar / status bar refresh while playing: at most once per second (§5.3).
+pub const TIMER_POSITION: usize = 5;
 
 /// Tooltip delay (§7.3).
 pub const TOOLTIP_DELAY_MS: u32 = 500;
@@ -112,6 +116,8 @@ pub struct Effects {
     pub platform: Vec<Cmd>,
     /// Show (`Some(Some)`) or hide (`Some(None)`) the tooltip.
     pub tooltip: Option<Option<Tooltip>>,
+    /// Critical error for a message box (§23.7: no audio device).
+    pub alert: Option<String>,
 }
 
 /// State the menus show that lives outside the model.
@@ -177,6 +183,10 @@ pub struct Controller {
     context_tab: Option<usize>,
     rng: Rng,
     tooltip_on: bool,
+    /// Audio engine bridge (no backend in snapshots and window-logic tests).
+    pub player: Player,
+    /// The position timer runs (playing).
+    position_timer: bool,
 }
 
 fn default_clock() -> u64 {
@@ -207,6 +217,8 @@ impl Controller {
             context_tab: None,
             rng: Rng::new(seed),
             tooltip_on: false,
+            player: Player::new(None),
+            position_timer: false,
         }
     }
 
@@ -489,6 +501,7 @@ impl Controller {
     fn set_volume_frac(&mut self, frac: f32) {
         let db = gain::slider_to_db(frac);
         if playback::set_volume_db(&mut self.m, db) {
+            self.player.set_volume(self.m.volume_db);
             self.dirty(self.f.toolbar.volume);
             if self.tooltip_on || self.drag == Drag::Volume {
                 self.show_tooltip(Hit::Volume);
@@ -832,6 +845,7 @@ impl Controller {
             Drag::Seek => {
                 if let Some(frac) = self.u.seek_drag.take() {
                     if playback::seek_frac(&mut self.m, frac) {
+                        self.player.seek(&self.m, (self.clock)());
                         self.dirty_status();
                     }
                 }
@@ -969,6 +983,7 @@ impl Controller {
                     self.fx.timers.push((TIMER_REPEAT, None));
                 }
             }
+            TIMER_POSITION => self.tick_position(),
             TIMER_MESSAGE => {
                 let now = (self.clock)();
                 if matches!(&self.u.message, Some((_, until)) if *until <= now) {
@@ -1762,11 +1777,122 @@ impl Controller {
     fn play_row(&mut self, gfx: &Gfx, i: usize) {
         let pl = self.m.active;
         if playback::play_item(&mut self.m, pl, i) {
+            self.engine_follow(true);
             self.after_playback(gfx);
         }
     }
 
+    /// Brings the engine in line with the model after a transport command: a new
+    /// track starts, playing ⇄ paused follows, or playback stops.
+    fn engine_follow(&mut self, started: bool) {
+        if self.m.now.is_none() || self.m.status == PlayStatus::Stopped {
+            self.player.stop();
+        } else if started {
+            self.player.start(&self.m, &mut self.rng);
+        } else {
+            self.player.pause(&self.m, &mut self.rng);
+        }
+    }
+
+    /// Runs a transport command on the model and the engine.
+    fn transport(&mut self, gfx: &Gfx, f: fn(&mut Model, &mut Rng) -> bool) {
+        let starts = self.m.starts;
+        if f(&mut self.m, &mut self.rng) {
+            self.engine_follow(self.m.starts != starts);
+            self.after_playback(gfx);
+        }
+    }
+
+    /// The engine reported something (track change, error, end, device loss).
+    pub fn audio_wake(&mut self, gfx: &Gfx) {
+        let out = self.player.poll(&mut self.m, &mut self.rng);
+        for msg in out.messages {
+            self.message(msg);
+        }
+        if let Some(reason) = out.device_error {
+            self.fx.alert = Some(format!("Audio device error: {reason}"));
+        }
+        if out.info_changed {
+            self.u.invalidate_lists();
+            self.dirty(self.f.rows);
+        }
+        if out.track_changed {
+            self.after_playback(gfx);
+        } else if out.status_changed {
+            self.dirty(self.f.toolbar.seek);
+            self.dirty_status();
+            self.fx.title = true;
+        }
+        self.tick_position();
+    }
+
+    /// Applies the engine position and (re)arms the position timer for the next
+    /// whole second while playing.
+    fn tick_position(&mut self) {
+        let now = (self.clock)();
+        if self.player.tick(&mut self.m, now) {
+            self.dirty(self.f.toolbar.seek);
+            self.dirty_status();
+        }
+        let playing = self.player.has_backend() && self.m.status == PlayStatus::Playing;
+        match (playing, self.m.now.as_ref()) {
+            (true, Some(n)) => {
+                let wait = 1000 - (n.position_ms % 1000) as u32 + 15;
+                self.fx
+                    .timers
+                    .push((TIMER_POSITION, Some(wait.clamp(50, 1015))));
+                self.position_timer = true;
+            }
+            _ if self.position_timer => {
+                self.fx.timers.push((TIMER_POSITION, None));
+                self.position_timer = false;
+            }
+            _ => {}
+        }
+    }
+
+    /// Files loaded in the background: append to the active playlist; Open plays the
+    /// first one, Enqueue queues them (§16).
+    pub fn add_loaded(&mut self, gfx: &Gfx, loaded: Loaded) {
+        if let Some((path, reason)) = loaded.errors.first() {
+            self.message(player::cannot_play(path, reason));
+        }
+        if loaded.tracks.is_empty() {
+            return;
+        }
+        let ids: Vec<u32> = loaded
+            .tracks
+            .into_iter()
+            .map(|t| self.m.store.upsert(t))
+            .collect();
+        let pl = self.m.active;
+        let Some(p) = self.m.playlists.get_mut(pl) else {
+            return;
+        };
+        let at = p.insert(p.len(), &ids);
+        match loaded.mode {
+            AddMode::Open => {
+                if let Some(p) = self.m.playlists.get_mut(pl) {
+                    p.click(at);
+                }
+                self.play_row(gfx, at);
+            }
+            AddMode::Enqueue => {
+                for i in at..at + ids.len() {
+                    if self.m.queue_position(pl, i).is_none() {
+                        self.m.queue.push((pl, i));
+                    }
+                }
+            }
+            AddMode::Add => {}
+        }
+        self.player.refresh_next(&self.m, &mut self.rng);
+        self.relayout(gfx);
+        self.redraw_all();
+    }
+
     fn after_playback(&mut self, gfx: &Gfx) {
+        self.tick_position();
         self.fx.title = true;
         self.fx.art = true;
         // Cursor follows playback: keep the new row visible.
@@ -1792,41 +1918,13 @@ impl Controller {
     /// Executes a command; platform commands are passed to the window layer.
     pub fn exec(&mut self, gfx: &Gfx, cmd: Cmd) {
         match cmd {
-            Cmd::Play => {
-                if playback::play(&mut self.m) {
-                    self.after_playback(gfx);
-                }
-            }
-            Cmd::Pause => {
-                if playback::pause(&mut self.m) {
-                    self.after_playback(gfx);
-                }
-            }
-            Cmd::PlayPause => {
-                if playback::play_pause(&mut self.m) {
-                    self.after_playback(gfx);
-                }
-            }
-            Cmd::Stop => {
-                if playback::stop(&mut self.m) {
-                    self.after_playback(gfx);
-                }
-            }
-            Cmd::Next => {
-                if playback::next(&mut self.m, &mut self.rng) {
-                    self.after_playback(gfx);
-                }
-            }
-            Cmd::Previous => {
-                if playback::previous(&mut self.m, &mut self.rng) {
-                    self.after_playback(gfx);
-                }
-            }
-            Cmd::Random => {
-                if playback::random(&mut self.m, &mut self.rng) {
-                    self.after_playback(gfx);
-                }
-            }
+            Cmd::Play => self.transport(gfx, |m, _| playback::play(m)),
+            Cmd::Pause => self.transport(gfx, |m, _| playback::pause(m)),
+            Cmd::PlayPause => self.transport(gfx, |m, _| playback::play_pause(m)),
+            Cmd::Stop => self.transport(gfx, |m, _| playback::stop(m)),
+            Cmd::Next => self.transport(gfx, playback::next),
+            Cmd::Previous => self.transport(gfx, playback::previous),
+            Cmd::Random => self.transport(gfx, playback::random),
             Cmd::PlayFocused => {
                 let focus = self
                     .m
@@ -1839,6 +1937,7 @@ impl Controller {
             Cmd::SeekBack | Cmd::SeekForward => {
                 let d = if cmd == Cmd::SeekBack { -5000 } else { 5000 };
                 if playback::seek_by(&mut self.m, d) {
+                    self.player.seek(&self.m, (self.clock)());
                     self.dirty(self.f.toolbar.seek);
                     self.dirty_status();
                 }
@@ -1846,14 +1945,19 @@ impl Controller {
             Cmd::VolumeUp | Cmd::VolumeDown => {
                 let d = if cmd == Cmd::VolumeUp { 1.0 } else { -1.0 };
                 if playback::volume_step(&mut self.m, d) {
+                    self.player.set_volume(self.m.volume_db);
                     self.dirty(self.f.toolbar.volume);
                 }
             }
             Cmd::SetOrder(o) => {
                 self.m.order = o;
+                self.player.refresh_next(&self.m, &mut self.rng);
                 self.dirty(self.f.toolbar.combo);
             }
-            Cmd::StopAfterCurrent => self.m.stop_after_current = !self.m.stop_after_current,
+            Cmd::StopAfterCurrent => {
+                self.m.stop_after_current = !self.m.stop_after_current;
+                self.player.refresh_next(&self.m, &mut self.rng);
+            }
             Cmd::CursorFollowsPlayback => {
                 self.m.cursor_follows_playback = !self.m.cursor_follows_playback
             }
@@ -1884,6 +1988,7 @@ impl Controller {
                         self.m.queue.push((pl, i));
                     }
                 }
+                self.player.refresh_next(&self.m, &mut self.rng);
                 self.dirty(self.f.rows);
             }
             Cmd::ThemeSystem | Cmd::ThemeLight | Cmd::ThemeDark => {

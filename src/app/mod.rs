@@ -5,9 +5,11 @@ pub mod commands;
 pub mod controller;
 pub mod fixture;
 pub mod gui;
+pub mod loader;
 pub mod menus;
 pub mod model;
 pub mod playback;
+pub mod player;
 
 use crate::config::Paths;
 use crate::util::log::{self, Level};

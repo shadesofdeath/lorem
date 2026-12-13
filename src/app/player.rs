@@ -1,0 +1,743 @@
+//! Connects the model's playback state with the audio engine (§8.1): starts tracks,
+//! keeps the engine's gapless follow-up in step with the queue, the order mode and
+//! "Stop after current", and turns engine events into model changes (gapless
+//! transitions, decoder errors, end of playback, device loss).
+//!
+//! Without a backend (snapshots, tests of the window logic) every call is a no-op and
+//! the model alone describes playback.
+
+use super::model::{Model, Order, PlayStatus};
+use super::playback::{self, Rng};
+use crate::audio::decoder::Spec;
+use crate::audio::engine::{Backend, Event, Source, TOKEN_MASK};
+use crate::library::track::TrackInfo;
+
+/// How long a seek target may wait for the engine before positions are trusted again.
+const SEEK_HOLD_MS: u64 = 2000;
+/// Engine positions farther than this from a pending seek target are stale.
+const SEEK_WINDOW_MS: u64 = 1500;
+/// Recently issued follow-up tokens remembered for late transitions.
+const RECENT: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Entry {
+    token: u64,
+    pl: Option<usize>,
+    item: Option<usize>,
+    track: u32,
+}
+
+/// What the window layer has to refresh after engine events.
+#[derive(Debug, Default, PartialEq)]
+pub struct Outcome {
+    /// Another track plays (or playback stopped): title, art, cursor, everything.
+    pub track_changed: bool,
+    /// Length / properties / status of the playing track changed.
+    pub status_changed: bool,
+    /// Track properties in the store were completed (playlist rows show them).
+    pub info_changed: bool,
+    /// Status bar messages (`Cannot play: …`).
+    pub messages: Vec<String>,
+    /// Critical error for a message box (no audio device).
+    pub device_error: Option<String>,
+}
+
+pub struct Player {
+    backend: Option<Box<dyn Backend>>,
+    last_token: u64,
+    cur: Option<Entry>,
+    pending: Option<Entry>,
+    recent: Vec<Entry>,
+    /// Items that failed to open; automatic transitions pass over them until the user
+    /// starts playback again.
+    failed: Vec<(usize, usize)>,
+    /// (target ms, deadline) of a seek that is not audible yet.
+    seek_hold: Option<(u64, u64)>,
+    device_lost: bool,
+}
+
+/// Engine source of a track (CUE tracks are regions of their image file).
+pub fn source(info: &TrackInfo) -> Source {
+    Source {
+        path: info.path.clone().into(),
+        start_ms: info.start_ms,
+        end_ms: info.end_ms,
+    }
+}
+
+/// `Cannot play: <file> (<reason>)` (§8.1).
+pub fn cannot_play(path: &str, reason: &str) -> String {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    format!("Cannot play: {name} ({reason})")
+}
+
+impl Player {
+    pub fn new(backend: Option<Box<dyn Backend>>) -> Player {
+        Player {
+            backend,
+            last_token: 0,
+            cur: None,
+            pending: None,
+            recent: Vec::new(),
+            failed: Vec::new(),
+            seek_hold: None,
+            device_lost: false,
+        }
+    }
+
+    pub fn has_backend(&self) -> bool {
+        self.backend.is_some()
+    }
+
+    fn token(&mut self) -> u64 {
+        self.last_token += 1;
+        if self.last_token & TOKEN_MASK == 0 {
+            self.last_token += 1;
+        }
+        self.last_token
+    }
+
+    /// Starts the model's playing track from its position (paused if the model is).
+    pub fn start(&mut self, m: &Model, rng: &mut Rng) {
+        self.failed.clear();
+        self.start_now(m, rng);
+    }
+
+    fn start_now(&mut self, m: &Model, rng: &mut Rng) {
+        let Some(n) = m.now.as_ref() else {
+            self.stop();
+            return;
+        };
+        let token = self.token();
+        self.cur = Some(Entry {
+            token,
+            pl: n.playlist,
+            item: n.item,
+            track: n.track,
+        });
+        self.pending = None;
+        self.recent.clear();
+        self.seek_hold = None;
+        self.device_lost = false;
+        let paused = m.status == PlayStatus::Paused;
+        if let Some(b) = self.backend.as_mut() {
+            b.set_volume_db(m.volume_db);
+            b.play(token, source(&n.info), n.position_ms, paused);
+        }
+        self.refresh_next(m, rng);
+    }
+
+    /// Follows the model's playing ⇄ paused state.
+    pub fn pause(&mut self, m: &Model, rng: &mut Rng) {
+        let paused = m.status == PlayStatus::Paused;
+        if !paused && (self.device_lost || self.cur.is_none()) {
+            // The device went away (or nothing was started): open it again here.
+            self.start_now(m, rng);
+            return;
+        }
+        if let Some(b) = self.backend.as_mut() {
+            b.pause(paused);
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.cur = None;
+        self.pending = None;
+        self.recent.clear();
+        self.seek_hold = None;
+        if let Some(b) = self.backend.as_mut() {
+            b.stop();
+        }
+    }
+
+    /// Moves playback to the model's position.
+    pub fn seek(&mut self, m: &Model, now_ms: u64) {
+        let (Some(cur), Some(n)) = (self.cur, m.now.as_ref()) else {
+            return;
+        };
+        self.seek_hold = Some((n.position_ms, now_ms + SEEK_HOLD_MS));
+        if let Some(b) = self.backend.as_mut() {
+            b.seek(cur.token, source(&n.info), n.position_ms);
+        }
+    }
+
+    pub fn set_volume(&mut self, db: f32) {
+        if let Some(b) = self.backend.as_mut() {
+            b.set_volume_db(db);
+        }
+    }
+
+    /// The follow-up the engine should continue with gaplessly.
+    fn want_next(&self, m: &Model, rng: &mut Rng) -> Option<(usize, usize, u32)> {
+        if m.stop_after_current {
+            return None;
+        }
+        // A shuffle pick stays while it is valid (no reshuffle on every refresh).
+        if m.order == Order::Shuffle && m.queue.is_empty() {
+            if let Some(Entry {
+                pl: Some(pl),
+                item: Some(i),
+                track,
+                ..
+            }) = self.pending
+            {
+                let exists = m.playlists.get(pl).and_then(|p| p.items.get(i)) == Some(&track);
+                let other = playback::playing(m).is_some_and(|(cp, ci)| cp == pl && ci != i);
+                if exists && other && !self.failed.contains(&(pl, i)) {
+                    return Some((pl, i, track));
+                }
+            }
+        }
+        let (pl, i) = playback::auto_next_target(m, rng, &self.failed)?;
+        let track = *m.playlists.get(pl)?.items.get(i)?;
+        Some((pl, i, track))
+    }
+
+    /// Recomputes the gapless follow-up after the model changed (queue, order mode,
+    /// stop after current, playlist edits).
+    pub fn refresh_next(&mut self, m: &Model, rng: &mut Rng) {
+        if self.cur.is_none() || m.status == PlayStatus::Stopped {
+            return;
+        }
+        let want = self.want_next(m, rng);
+        let have = self.pending.map(|p| (p.pl, p.item, p.track));
+        match want {
+            Some((pl, i, track)) if have == Some((Some(pl), Some(i), track)) => {}
+            Some((pl, i, track)) => {
+                let Some(info) = m.store.get(track) else {
+                    return;
+                };
+                let src = source(info);
+                let token = self.token();
+                let e = Entry {
+                    token,
+                    pl: Some(pl),
+                    item: Some(i),
+                    track,
+                };
+                self.pending = Some(e);
+                self.recent.push(e);
+                if self.recent.len() > RECENT {
+                    self.recent.remove(0);
+                }
+                if let Some(b) = self.backend.as_mut() {
+                    b.set_next(Some((token, src)));
+                }
+            }
+            None => {
+                if self.pending.take().is_some() {
+                    if let Some(b) = self.backend.as_mut() {
+                        b.set_next(None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Handles everything the engine reported since the last call.
+    pub fn poll(&mut self, m: &mut Model, rng: &mut Rng) -> Outcome {
+        let mut out = Outcome::default();
+        let events = match self.backend.as_mut() {
+            Some(b) => b.poll(),
+            None => return out,
+        };
+        for e in events {
+            self.event(e, m, rng, &mut out);
+        }
+        out
+    }
+
+    fn known(&self, token: u64) -> Option<Entry> {
+        self.cur
+            .iter()
+            .chain(self.recent.iter())
+            .find(|e| e.token == token)
+            .copied()
+    }
+
+    fn event(&mut self, e: Event, m: &mut Model, rng: &mut Rng, out: &mut Outcome) {
+        match e {
+            Event::Opened {
+                token,
+                spec,
+                duration_ms,
+            } => {
+                if let Some(entry) = self.known(token) {
+                    out.info_changed |= fill_info(m, entry.track, &spec, duration_ms);
+                    out.status_changed = true;
+                }
+            }
+            Event::Error { token, reason } => self.failed_to_open(token, &reason, m, rng, out),
+            Event::TrackChanged { token } => {
+                if self.cur.is_some_and(|c| c.token == token) {
+                    return;
+                }
+                let Some(entry) = self.recent.iter().find(|e| e.token == token).copied() else {
+                    return;
+                };
+                // The engine continued gaplessly: the model follows.
+                let status = m.status;
+                let moved = match (entry.pl, entry.item) {
+                    (Some(pl), Some(i))
+                        if m.playlists.get(pl).and_then(|p| p.items.get(i))
+                            == Some(&entry.track) =>
+                    {
+                        playback::play_item(m, pl, i)
+                    }
+                    _ => false,
+                };
+                if !moved {
+                    set_detached(m, entry.track);
+                }
+                if status != PlayStatus::Stopped {
+                    m.status = status;
+                }
+                self.cur = Some(entry);
+                self.pending = None;
+                self.recent.retain(|e| e.token > token);
+                self.seek_hold = None;
+                self.refresh_next(m, rng);
+                out.track_changed = true;
+            }
+            Event::Ended { token } => {
+                if !self.cur.is_some_and(|c| c.token == token) {
+                    return;
+                }
+                let stop_after = std::mem::replace(&mut m.stop_after_current, false);
+                let late = if stop_after {
+                    None
+                } else {
+                    self.want_next(m, rng)
+                };
+                match late {
+                    // A follow-up appeared after the engine had finished (queue edit).
+                    Some((pl, i, _)) if playback::play_item(m, pl, i) => self.start_now(m, rng),
+                    _ => {
+                        playback::stop(m);
+                        self.stop();
+                    }
+                }
+                out.track_changed = true;
+            }
+            Event::DeviceError { reason } => {
+                out.device_error = Some(reason);
+                if m.status == PlayStatus::Playing {
+                    m.status = PlayStatus::Paused;
+                }
+                self.device_lost = true;
+                out.track_changed = true;
+            }
+        }
+    }
+
+    fn failed_to_open(
+        &mut self,
+        token: u64,
+        reason: &str,
+        m: &mut Model,
+        rng: &mut Rng,
+        out: &mut Outcome,
+    ) {
+        let path = |m: &Model, track: u32| {
+            m.store
+                .get(track)
+                .map(|t| t.path.clone())
+                .unwrap_or_default()
+        };
+        if let Some(p) = self.pending.filter(|p| p.token == token) {
+            // The follow-up cannot be opened: name another one (or let the engine end).
+            out.messages.push(cannot_play(&path(m, p.track), reason));
+            if let (Some(pl), Some(i)) = (p.pl, p.item) {
+                self.failed.push((pl, i));
+            }
+            self.pending = None;
+            self.refresh_next(m, rng);
+            if self.pending.is_none() {
+                if let Some(b) = self.backend.as_mut() {
+                    b.set_next(None);
+                }
+            }
+            return;
+        }
+        let Some(c) = self.cur.filter(|c| c.token == token) else {
+            return;
+        };
+        // The track the user started cannot be opened: skip to the next one.
+        out.messages.push(cannot_play(&path(m, c.track), reason));
+        if let (Some(pl), Some(i)) = (c.pl, c.item) {
+            self.failed.push((pl, i));
+        }
+        self.cur = None;
+        let status = m.status;
+        match playback::auto_next_target(m, rng, &self.failed) {
+            Some((pl, i)) if playback::play_item(m, pl, i) => {
+                m.status = status;
+                self.start_now(m, rng);
+            }
+            _ => {
+                playback::stop(m);
+                self.stop();
+            }
+        }
+        out.track_changed = true;
+    }
+
+    /// Applies the engine position to the model; true when the shown second changed.
+    pub fn tick(&mut self, m: &mut Model, now_ms: u64) -> bool {
+        let (Some(b), Some(cur)) = (self.backend.as_ref(), self.cur) else {
+            return false;
+        };
+        let (tok, ms) = b.position();
+        if tok != cur.token & TOKEN_MASK {
+            return false;
+        }
+        if let Some((target, deadline)) = self.seek_hold {
+            if ms.abs_diff(target) > SEEK_WINDOW_MS && now_ms < deadline {
+                return false;
+            }
+            self.seek_hold = None;
+        }
+        let Some(n) = m.now.as_mut() else {
+            return false;
+        };
+        let ms = if n.duration_ms > 0 {
+            ms.min(n.duration_ms)
+        } else {
+            ms
+        };
+        let changed = n.position_ms / 1000 != ms / 1000;
+        n.position_ms = ms;
+        changed
+    }
+}
+
+/// The playing track is no longer at its playlist position (edited meanwhile).
+fn set_detached(m: &mut Model, track: u32) {
+    let Some(info) = m.store.get(track).cloned() else {
+        return;
+    };
+    m.starts += 1;
+    m.now = Some(super::model::NowPlaying {
+        playlist: None,
+        item: None,
+        track,
+        duration_ms: info.duration_ms,
+        info,
+        position_ms: 0,
+        stream_title: None,
+    });
+}
+
+/// Completes missing technical properties from what the decoder reported.
+fn fill_info(m: &mut Model, track: u32, spec: &Spec, duration_ms: Option<u64>) -> bool {
+    let Some(info) = m.store.get(track) else {
+        return false;
+    };
+    let missing = info.codec.is_empty()
+        || info.samplerate == 0
+        || info.channels == 0
+        || (info.duration_ms == 0 && duration_ms.is_some());
+    if !missing {
+        return false;
+    }
+    let mut t = (**info).clone();
+    if t.codec.is_empty() {
+        t.codec = spec.codec.clone();
+        t.lossless = spec.lossless;
+    }
+    if t.samplerate == 0 {
+        t.samplerate = spec.rate;
+    }
+    if t.channels == 0 {
+        t.channels = spec.channels;
+    }
+    if t.bits == 0 && spec.lossless {
+        t.bits = spec.bits;
+    }
+    if t.bitrate == 0 {
+        t.bitrate = spec.bitrate_kbps;
+    }
+    if t.duration_ms == 0 {
+        t.duration_ms = duration_ms.unwrap_or(0);
+    }
+    let id = m.store.upsert(t);
+    let Some(arc) = m.store.get(id).cloned() else {
+        return false;
+    };
+    if let Some(n) = m.now.as_mut().filter(|n| n.track == id) {
+        if n.duration_ms == 0 {
+            n.duration_ms = arc.duration_ms;
+        }
+        n.info = arc;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Call {
+        Play(u64, String, u64, bool),
+        Next(Option<(u64, String)>),
+        Seek(u64, u64),
+        Pause(bool),
+        Stop,
+    }
+
+    #[derive(Default)]
+    struct Log {
+        calls: Vec<Call>,
+        events: Vec<Event>,
+        position: (u64, u64),
+    }
+
+    struct Fake(Rc<RefCell<Log>>);
+
+    fn name(s: &Source) -> String {
+        s.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    impl Backend for Fake {
+        fn play(&mut self, token: u64, src: Source, start_ms: u64, paused: bool) {
+            let c = Call::Play(token, name(&src), start_ms, paused);
+            self.0.borrow_mut().calls.push(c);
+        }
+        fn set_next(&mut self, next: Option<(u64, Source)>) {
+            let c = Call::Next(next.map(|(t, s)| (t, name(&s))));
+            self.0.borrow_mut().calls.push(c);
+        }
+        fn seek(&mut self, token: u64, _src: Source, ms: u64) {
+            self.0.borrow_mut().calls.push(Call::Seek(token, ms));
+        }
+        fn pause(&mut self, paused: bool) {
+            self.0.borrow_mut().calls.push(Call::Pause(paused));
+        }
+        fn stop(&mut self) {
+            self.0.borrow_mut().calls.push(Call::Stop);
+        }
+        fn set_volume_db(&mut self, _db: f32) {}
+        fn position(&self) -> (u64, u64) {
+            self.0.borrow().position
+        }
+        fn poll(&mut self) -> Vec<Event> {
+            std::mem::take(&mut self.0.borrow_mut().events)
+        }
+    }
+
+    fn setup() -> (Player, Rc<RefCell<Log>>, Model, Rng) {
+        let log = Rc::new(RefCell::new(Log::default()));
+        let p = Player::new(Some(Box::new(Fake(Rc::clone(&log)))));
+        let m = Model::demo(PlayStatus::Stopped);
+        (p, log, m, Rng::new(5))
+    }
+
+    fn file_of(m: &Model, i: usize) -> String {
+        let id = m.playlists[0].items[i];
+        let path = m.store.get(id).map(|t| t.path.clone()).unwrap_or_default();
+        path.rsplit(['\\', '/']).next().unwrap_or("").to_string()
+    }
+
+    fn take(log: &Rc<RefCell<Log>>) -> Vec<Call> {
+        std::mem::take(&mut log.borrow_mut().calls)
+    }
+
+    fn item(m: &Model) -> Option<usize> {
+        m.now.as_ref().and_then(|n| n.item)
+    }
+
+    #[test]
+    fn start_sends_play_and_follow_up() {
+        let (mut p, log, mut m, mut rng) = setup();
+        playback::play_item(&mut m, 0, 3);
+        p.start(&m, &mut rng);
+        assert_eq!(
+            take(&log),
+            vec![
+                Call::Play(1, file_of(&m, 3), 0, false),
+                Call::Next(Some((2, file_of(&m, 4)))),
+            ]
+        );
+        // Refreshing with nothing changed sends nothing.
+        p.refresh_next(&m, &mut rng);
+        assert!(take(&log).is_empty());
+        // Stop after current: no follow-up.
+        m.stop_after_current = true;
+        p.refresh_next(&m, &mut rng);
+        assert_eq!(take(&log), vec![Call::Next(None)]);
+        // Repeat track: the same file again.
+        m.stop_after_current = false;
+        m.order = Order::RepeatTrack;
+        p.refresh_next(&m, &mut rng);
+        assert_eq!(take(&log), vec![Call::Next(Some((3, file_of(&m, 3))))]);
+        // The queue comes first.
+        m.queue.push((0, 7));
+        p.refresh_next(&m, &mut rng);
+        assert_eq!(take(&log), vec![Call::Next(Some((4, file_of(&m, 7))))]);
+    }
+
+    #[test]
+    fn gapless_transition_moves_the_model() {
+        let (mut p, log, mut m, mut rng) = setup();
+        m.queue.push((0, 9));
+        playback::play_item(&mut m, 0, 3);
+        p.start(&m, &mut rng);
+        take(&log);
+        log.borrow_mut()
+            .events
+            .push(Event::TrackChanged { token: 1 });
+        log.borrow_mut()
+            .events
+            .push(Event::TrackChanged { token: 2 });
+        let out = p.poll(&mut m, &mut rng);
+        assert!(out.track_changed);
+        assert_eq!(item(&m), Some(9));
+        assert!(m.queue.is_empty(), "queued item left the queue");
+        assert_eq!(m.status, PlayStatus::Playing);
+        // Follow-up after the queue: back to the playlist order.
+        assert_eq!(take(&log), vec![Call::Next(Some((3, file_of(&m, 10))))]);
+        // Position applies only for the audible token.
+        log.borrow_mut().position = (1, 5000);
+        assert!(!p.tick(&mut m, 0));
+        log.borrow_mut().position = (2, 5000);
+        assert!(p.tick(&mut m, 0));
+        assert_eq!(m.now.as_ref().map(|n| n.position_ms), Some(5000));
+    }
+
+    #[test]
+    fn errors_skip_and_end_stops() {
+        let (mut p, log, mut m, mut rng) = setup();
+        let last = m.playlists[0].len() - 1;
+        playback::play_item(&mut m, 0, last - 2);
+        p.start(&m, &mut rng);
+        take(&log);
+        // The current track cannot be opened: message + next one starts.
+        log.borrow_mut().events.push(Event::Error {
+            token: 1,
+            reason: "file not found".into(),
+        });
+        let out = p.poll(&mut m, &mut rng);
+        assert_eq!(
+            out.messages,
+            vec![format!(
+                "Cannot play: {} (file not found)",
+                file_of(&m, last - 2)
+            )]
+        );
+        assert_eq!(item(&m), Some(last - 1));
+        assert_eq!(
+            take(&log),
+            vec![
+                Call::Play(3, file_of(&m, last - 1), 0, false),
+                Call::Next(Some((4, file_of(&m, last)))),
+            ]
+        );
+        // The follow-up fails too: Default order has nothing after it.
+        log.borrow_mut().events.push(Event::Error {
+            token: 4,
+            reason: "unsupported format".into(),
+        });
+        let out = p.poll(&mut m, &mut rng);
+        assert_eq!(out.messages.len(), 1);
+        assert_eq!(take(&log), vec![Call::Next(None)]);
+        // The end of playback stops the model; stop after current switches itself off.
+        m.stop_after_current = true;
+        log.borrow_mut().events.push(Event::Ended { token: 3 });
+        let out = p.poll(&mut m, &mut rng);
+        assert!(out.track_changed);
+        assert_eq!(m.status, PlayStatus::Stopped);
+        assert!(m.now.is_none());
+        assert!(!m.stop_after_current);
+        assert_eq!(take(&log), vec![Call::Stop]);
+    }
+
+    #[test]
+    fn repeat_playlist_skips_failed_items() {
+        let (mut p, log, mut m, mut rng) = setup();
+        m.order = Order::RepeatPlaylist;
+        let last = m.playlists[0].len() - 1;
+        playback::play_item(&mut m, 0, last);
+        p.start(&m, &mut rng);
+        assert_eq!(take(&log)[1], Call::Next(Some((2, file_of(&m, 0)))));
+        log.borrow_mut().events.push(Event::Error {
+            token: 2,
+            reason: "x".into(),
+        });
+        p.poll(&mut m, &mut rng);
+        assert_eq!(take(&log), vec![Call::Next(Some((3, file_of(&m, 1))))]);
+    }
+
+    #[test]
+    fn seek_ignores_stale_positions() {
+        let (mut p, log, mut m, mut rng) = setup();
+        playback::play_item(&mut m, 0, 0);
+        p.start(&m, &mut rng);
+        log.borrow_mut().position = (1, 10_000);
+        p.tick(&mut m, 0);
+        playback::seek_frac(&mut m, 0.5);
+        let target = m.now.as_ref().map(|n| n.position_ms).unwrap_or(0);
+        p.seek(&m, 100);
+        assert!(take(&log).contains(&Call::Seek(1, target)));
+        // The old position is still reported: ignored.
+        p.tick(&mut m, 200);
+        assert_eq!(m.now.as_ref().map(|n| n.position_ms), Some(target));
+        log.borrow_mut().position = (1, target + 300);
+        p.tick(&mut m, 300);
+        assert_eq!(m.now.as_ref().map(|n| n.position_ms), Some(target + 300));
+    }
+
+    #[test]
+    fn device_loss_pauses_and_resume_reopens() {
+        let (mut p, log, mut m, mut rng) = setup();
+        playback::play_item(&mut m, 0, 1);
+        p.start(&m, &mut rng);
+        take(&log);
+        log.borrow_mut().events.push(Event::DeviceError {
+            reason: "no audio device".into(),
+        });
+        let out = p.poll(&mut m, &mut rng);
+        assert_eq!(out.device_error.as_deref(), Some("no audio device"));
+        assert_eq!(m.status, PlayStatus::Paused);
+        playback::pause(&mut m);
+        p.pause(&m, &mut rng);
+        assert!(matches!(
+            take(&log).first(),
+            Some(Call::Play(_, _, _, false))
+        ));
+    }
+
+    #[test]
+    fn opened_fills_missing_properties() {
+        let (mut p, log, mut m, mut rng) = setup();
+        let id = m.playlists[0].items[0];
+        let mut t = (**m.store.get(id).expect("track")).clone();
+        t.codec.clear();
+        t.samplerate = 0;
+        m.store.upsert(t);
+        playback::play_item(&mut m, 0, 0);
+        p.start(&m, &mut rng);
+        log.borrow_mut().events.push(Event::Opened {
+            token: 1,
+            spec: Spec {
+                rate: 96000,
+                channels: 2,
+                mask: 3,
+                bits: 24,
+                codec: "FLAC".into(),
+                bitrate_kbps: 2400,
+                lossless: true,
+            },
+            duration_ms: Some(1000),
+        });
+        let out = p.poll(&mut m, &mut rng);
+        assert!(out.status_changed);
+        let info = &m.now.as_ref().expect("now").info;
+        assert_eq!((info.codec.as_str(), info.samplerate), ("FLAC", 96000));
+    }
+}

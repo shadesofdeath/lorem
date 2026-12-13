@@ -32,14 +32,54 @@ impl Rng {
     }
 }
 
+/// Longest Shuffle history kept for Previous.
+const HISTORY_MAX: usize = 500;
+
 /// Starts item `i` of playlist `pl` from the beginning.
 pub fn play_item(m: &mut Model, pl: usize, i: usize) -> bool {
+    if m.playlists.get(pl).and_then(|p| p.items.get(i)).is_none() {
+        return false;
+    }
+    push_history(m);
+    set_now(m, pl, i)
+}
+
+/// Remembers the playing item before another one starts.
+fn push_history(m: &mut Model) {
+    let Some(n) = m.now.as_ref() else {
+        return;
+    };
+    let (Some(pl), Some(i)) = (n.playlist, n.item) else {
+        return;
+    };
+    let e = (pl, i, n.track);
+    if m.history.last() != Some(&e) {
+        m.history.push(e);
+        if m.history.len() > HISTORY_MAX {
+            m.history.remove(0);
+        }
+    }
+}
+
+/// The most recent history entry that still exists and is not the playing item.
+fn history_back(m: &mut Model) -> Option<(usize, usize)> {
+    let cur = playing(m);
+    while let Some((pl, i, id)) = m.history.pop() {
+        if Some((pl, i)) != cur && m.playlists.get(pl).and_then(|p| p.items.get(i)) == Some(&id) {
+            return Some((pl, i));
+        }
+    }
+    None
+}
+
+fn set_now(m: &mut Model, pl: usize, i: usize) -> bool {
     let Some(&id) = m.playlists.get(pl).and_then(|p| p.items.get(i)) else {
         return false;
     };
     let Some(info) = m.store.get(id).cloned() else {
         return false;
     };
+    m.starts += 1;
     m.now = Some(NowPlaying {
         playlist: Some(pl),
         item: Some(i),
@@ -155,11 +195,80 @@ pub fn prev_target(m: &Model, rng: &mut Rng) -> Option<(usize, usize)> {
     if m.now.is_none() {
         return Some((pl, i));
     }
+    let _ = rng;
     match m.order {
-        Order::Shuffle => Some((pl, random_other(n, i, rng))),
+        // Shuffle walks back through the history (see `previous`); without history
+        // the playing track restarts.
+        Order::Shuffle => Some((pl, i)),
         Order::RepeatPlaylist => Some((pl, (i + n - 1) % n)),
         Order::Default | Order::RepeatTrack => Some((pl, i.saturating_sub(1))),
     }
+}
+
+/// The playing item, if it is still in its playlist.
+pub fn playing(m: &Model) -> Option<(usize, usize)> {
+    let n = m.now.as_ref()?;
+    Some((n.playlist?, n.item?))
+}
+
+/// Target of an automatic transition at the end of a track: the queue first, then the
+/// order mode (§8.1 — Repeat track repeats only here; Default stops after the last row).
+/// Items in `skip` (failed to open) are passed over.
+pub fn auto_next_target(
+    m: &Model,
+    rng: &mut Rng,
+    skip: &[(usize, usize)],
+) -> Option<(usize, usize)> {
+    if let Some(&q) = m.queue.iter().find(|q| !skip.contains(q)) {
+        return Some(q);
+    }
+    let (pl, i) = playing(m)?;
+    let n = m.playlists.get(pl)?.len();
+    if n == 0 {
+        return None;
+    }
+    let ok = |k: usize| !skip.contains(&(pl, k));
+    let k = match m.order {
+        Order::RepeatTrack if i < n && ok(i) => Some(i),
+        Order::Default | Order::RepeatTrack => (i + 1..n).find(|&k| ok(k)),
+        Order::RepeatPlaylist => (1..=n).map(|d| (i + d) % n).find(|&k| ok(k)),
+        Order::Shuffle => shuffle_pick(n, i, rng, ok),
+    };
+    k.map(|k| (pl, k))
+}
+
+/// A random row other than `cur` that passes `ok` (the only row of a one-row list
+/// repeats).
+fn shuffle_pick(n: usize, cur: usize, rng: &mut Rng, ok: impl Fn(usize) -> bool) -> Option<usize> {
+    if n == 1 {
+        return ok(0).then_some(0);
+    }
+    let count = (0..n).filter(|&k| k != cur && ok(k)).count();
+    if count == 0 {
+        return None;
+    }
+    let pick = rng.below(count);
+    (0..n).filter(|&k| k != cur && ok(k)).nth(pick)
+}
+
+/// Random: a random row of the active playlist (not the playing one).
+pub fn random_target(m: &Model, rng: &mut Rng) -> Option<(usize, usize)> {
+    let p = m.active_playlist()?;
+    if p.is_empty() {
+        return None;
+    }
+    let cur = m
+        .now
+        .as_ref()
+        .filter(|n| n.playlist == Some(m.active))
+        .and_then(|n| n.item)
+        .unwrap_or(usize::MAX);
+    let i = if cur < p.len() {
+        random_other(p.len(), cur, rng)
+    } else {
+        rng.below(p.len())
+    };
+    Some((m.active, i))
 }
 
 fn random_other(n: usize, cur: usize, rng: &mut Rng) -> usize {
@@ -182,6 +291,11 @@ pub fn next(m: &mut Model, rng: &mut Rng) -> bool {
 }
 
 pub fn previous(m: &mut Model, rng: &mut Rng) -> bool {
+    if m.order == Order::Shuffle && m.now.is_some() {
+        if let Some((pl, i)) = history_back(m) {
+            return set_now(m, pl, i);
+        }
+    }
     match prev_target(m, rng) {
         Some((pl, i)) => play_item(m, pl, i),
         None => false,
@@ -190,25 +304,10 @@ pub fn previous(m: &mut Model, rng: &mut Rng) -> bool {
 
 /// Random: a random row of the active playlist.
 pub fn random(m: &mut Model, rng: &mut Rng) -> bool {
-    let Some(p) = m.active_playlist() else {
-        return false;
-    };
-    if p.is_empty() {
-        return false;
+    match random_target(m, rng) {
+        Some((pl, i)) => play_item(m, pl, i),
+        None => false,
     }
-    let cur = m
-        .now
-        .as_ref()
-        .filter(|n| n.playlist == Some(m.active))
-        .and_then(|n| n.item)
-        .unwrap_or(usize::MAX);
-    let i = if cur < p.len() {
-        random_other(p.len(), cur, rng)
-    } else {
-        rng.below(p.len())
-    };
-    let pl = m.active;
-    play_item(m, pl, i)
 }
 
 /// Can the playing item be seeked (not stopped, not a stream, known length)?
@@ -325,8 +424,23 @@ mod tests {
         next(&mut m, &mut rng);
         assert_eq!(m.now.as_ref().and_then(|n| n.item), Some(5));
         assert!(m.queue.is_empty());
-        // Shuffle / Random never repeat the current row.
+        // Shuffle: Previous walks back through what played.
         m.order = Order::Shuffle;
+        let mut played = vec![m.now.as_ref().and_then(|n| n.item)];
+        for _ in 0..5 {
+            next(&mut m, &mut rng);
+            played.push(m.now.as_ref().and_then(|n| n.item));
+        }
+        for k in (0..5).rev() {
+            assert!(previous(&mut m, &mut rng));
+            assert_eq!(m.now.as_ref().and_then(|n| n.item), played[k]);
+        }
+        // Without history, Previous restarts the playing row.
+        m.history.clear();
+        let before = m.now.as_ref().and_then(|n| n.item);
+        assert!(previous(&mut m, &mut rng));
+        assert_eq!(m.now.as_ref().and_then(|n| n.item), before);
+        // Shuffle / Random never repeat the current row.
         for _ in 0..50 {
             let before = m.now.as_ref().and_then(|n| n.item);
             next(&mut m, &mut rng);
@@ -334,6 +448,38 @@ mod tests {
             let before = m.now.as_ref().and_then(|n| n.item);
             random(&mut m, &mut rng);
             assert_ne!(m.now.as_ref().and_then(|n| n.item), before);
+        }
+    }
+
+    #[test]
+    fn automatic_transitions_follow_the_order() {
+        let mut rng = Rng::new(3);
+        let mut m = demo(PlayStatus::Playing);
+        let last = m.playlists[0].len() - 1;
+        assert_eq!(auto_next_target(&m, &mut rng, &[]), Some((0, 1)));
+        // Failed rows are skipped.
+        assert_eq!(
+            auto_next_target(&m, &mut rng, &[(0, 1), (0, 2)]),
+            Some((0, 3))
+        );
+        m.order = Order::RepeatTrack;
+        assert_eq!(auto_next_target(&m, &mut rng, &[]), Some((0, 0)));
+        // Next still moves on in Repeat track.
+        assert_eq!(next_target(&m, &mut rng), Some((0, 1)));
+        play_item(&mut m, 0, last);
+        m.order = Order::Default;
+        assert_eq!(auto_next_target(&m, &mut rng, &[]), None);
+        m.order = Order::RepeatPlaylist;
+        assert_eq!(auto_next_target(&m, &mut rng, &[]), Some((0, 0)));
+        let all: Vec<(usize, usize)> = (0..=last).map(|k| (0, k)).collect();
+        assert_eq!(auto_next_target(&m, &mut rng, &all), None);
+        m.queue.push((1, 2));
+        assert_eq!(auto_next_target(&m, &mut rng, &[]), Some((1, 2)));
+        m.queue.clear();
+        m.order = Order::Shuffle;
+        for _ in 0..100 {
+            let t = auto_next_target(&m, &mut rng, &[(0, 3)]);
+            assert!(t.is_some_and(|(p, k)| p == 0 && k != last && k != 3));
         }
     }
 

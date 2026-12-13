@@ -82,6 +82,10 @@ pub struct Model {
     pub queue: Vec<(usize, usize)>,
     pub stop_after_current: bool,
     pub cursor_follows_playback: bool,
+    /// Played items (playlist, item, track id), oldest first: Previous in Shuffle.
+    pub history: Vec<(usize, usize, u32)>,
+    /// Counts track starts (lets callers tell a restart from a resume).
+    pub starts: u64,
 }
 
 impl Model {
@@ -112,6 +116,8 @@ impl Model {
             queue: Vec::new(),
             stop_after_current: false,
             cursor_follows_playback: true,
+            history: Vec::new(),
+            starts: 0,
         };
         if status != PlayStatus::Stopped {
             if let Some(info) = m.store.get(d.playing).cloned() {

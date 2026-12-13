@@ -361,6 +361,30 @@ pub fn clear_dispatcher() {
     drop(old);
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MessageKind {
+    Error,
+    Warning,
+    Info,
+}
+
+/// Modal message box for critical errors (§23.7). Run it from a [`defer`]red task so
+/// no handler is active while its modal loop dispatches messages.
+pub fn message_box(owner: Option<WindowId>, title: &str, text: &str, kind: MessageKind) {
+    let t = super::wide(title);
+    let x = super::wide(text);
+    let icon = match kind {
+        MessageKind::Error => MB_ICONERROR,
+        MessageKind::Warning => MB_ICONWARNING,
+        MessageKind::Info => MB_ICONINFORMATION,
+    };
+    let hwnd = owner.map(|w| w.hwnd()).unwrap_or_default();
+    // SAFETY: both strings are NUL-terminated and outlive the call.
+    unsafe {
+        MessageBoxW(hwnd, PCWSTR(x.as_ptr()), PCWSTR(t.as_ptr()), MB_OK | icon);
+    }
+}
+
 /// Runs `task` from the message loop when no handler is running (for modal UI such as
 /// file dialogs). The task's result event, if any, is dispatched afterwards.
 pub fn defer(task: Deferred) {
