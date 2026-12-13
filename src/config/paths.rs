@@ -114,6 +114,11 @@ impl Paths {
         self.cache.join("radio")
     }
 
+    /// Seekbar waveforms (`audio::waveform::WaveformCache`).
+    pub fn waveform_dir(&self) -> PathBuf {
+        self.cache.join("waveforms")
+    }
+
     /// Creates the directories that must exist.
     pub fn ensure(&self) {
         for d in [
@@ -137,6 +142,7 @@ mod tests {
         let p = Paths::for_dir(Path::new("C:\\x"));
         assert_eq!(p.config_file(), PathBuf::from("C:\\x\\config.toml"));
         assert_eq!(p.art_cache_dir(), PathBuf::from("C:\\x\\cache\\art"));
+        assert_eq!(p.waveform_dir(), PathBuf::from("C:\\x\\cache\\waveforms"));
     }
 
     /// Every file and folder Lorem keeps (the lyrics cache is a table in
@@ -153,6 +159,7 @@ mod tests {
             p.logs_dir(),
             p.art_cache_dir(),
             p.radio_cache_dir(),
+            p.waveform_dir(),
         ]
     }
 
@@ -182,6 +189,7 @@ mod tests {
         assert_eq!(p.logs_dir(), data.join("logs"));
         assert_eq!(p.art_cache_dir(), data.join(r"cache\art"));
         assert_eq!(p.radio_cache_dir(), data.join(r"cache\radio"));
+        assert_eq!(p.waveform_dir(), data.join(r"cache\waveforms"));
     }
 
     #[test]
@@ -202,6 +210,7 @@ mod tests {
             Path::new(APPDATA).join(r"Lorem\config.toml")
         );
         assert_eq!(p.art_cache_dir(), Path::new(LOCAL).join(r"Lorem\art"));
+        assert_eq!(p.waveform_dir(), Path::new(LOCAL).join(r"Lorem\waveforms"));
         for path in all(&p) {
             assert!(!path.starts_with(EXE_DIR), "{}", path.display());
         }
