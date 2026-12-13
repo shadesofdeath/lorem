@@ -226,7 +226,13 @@ impl Controller {
     fn tree_activate(&mut self, gfx: &Gfx) {
         match self.u.tree.selected_pick() {
             Some(Pick::Browse) => self.exec(gfx, Cmd::RadioBrowser),
-            Some(Pick::Radio) | Some(Pick::Station(_)) | None => {}
+            Some(Pick::Station(uuid)) => {
+                let fav = self.radio_favs.iter().find(|s| s.uuid == uuid).cloned();
+                if let Some(s) = fav {
+                    self.play_station(gfx, &s);
+                }
+            }
+            Some(Pick::Radio) | None => {}
             Some(_) => self.tree_action(gfx, TreeAction::Selection),
         }
     }
@@ -286,8 +292,9 @@ impl Controller {
     }
 
     /// New tree contents from the library.
-    pub fn set_tree_entries(&mut self, view: View, entries: &[Entry], radio: &[(String, String)]) {
-        self.u.tree.set_entries(view, entries, radio);
+    pub fn set_tree_entries(&mut self, view: View, entries: &[Entry]) {
+        let radio = self.radio_pairs();
+        self.u.tree.set_entries(view, entries, &radio);
         self.clamp_tree_scroll();
         self.dirty_tree();
     }
@@ -298,14 +305,15 @@ impl Controller {
         if self.u.tree.view() == view {
             return;
         }
+        let radio = self.radio_pairs();
         if self.library_backed {
-            self.u.tree.set_entries(view, &[], &[]);
+            self.u.tree.set_entries(view, &[], &radio);
             self.fx.tree_wanted = Some(view);
         } else {
             let tracks: Vec<&TrackInfo> = self.m.store.iter().map(|t| t.as_ref()).collect();
             let roots = vec![crate::app::fixture::MUSIC_ROOT.to_string()];
             let entries = crate::library::tree::entries_from(view, &tracks, &roots);
-            self.u.tree.set_entries(view, &entries, &[]);
+            self.u.tree.set_entries(view, &entries, &radio);
         }
         self.u.tree_scroll = 0;
         self.dirty_tree();

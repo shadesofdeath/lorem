@@ -416,6 +416,9 @@ fn demo_equalizer() -> (
     (state, vec![late, podcast])
 }
 
+/// Radio browser snapshot: the selected station row (Northbound Jazz Lounge).
+const DEMO_RADIO_SELECTED: usize = 2;
+
 /// Equalizer snapshot: the slider with the keyboard focus (62 Hz) and the text
 /// of the name box (`equalizer:save`).
 const DEMO_EQ_FOCUS: usize = 2;
@@ -423,9 +426,10 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 
 /// `--dialog library-search | new-autoplaylist | preferences[:Page] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
-/// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed`: the dialog's client
-/// area at its default size (`lyrics`: layout A's Lyrics window; `equalizer:save`:
-/// with the Save preset… name box open).
+/// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed | add-location |
+/// radio`: the dialog's client area at its default size (`lyrics`: layout A's Lyrics
+/// window; `equalizer:save`: with the Save preset… name box open; `radio`: Top clicks
+/// with the demo stations).
 fn render_dialog(
     gfx: &Gfx,
     spec: &str,
@@ -551,6 +555,20 @@ fn render_dialog(
             )
         }
         "speed" => crate::app::dialogs::speed::snapshot(gfx, &u.t, u.scale, 125),
+        "add-location" => crate::app::dialogs::location::snapshot(
+            gfx,
+            &u.t,
+            u.scale,
+            "http://radio.example:8000/night-ferry.pls",
+        ),
+        "radio" => crate::app::dialogs::radio::snapshot(
+            gfx,
+            &u.t,
+            u.scale,
+            crate::app::fixture::demo_stations(),
+            &crate::app::fixture::DEMO_RADIO_FAVORITES,
+            Some(DEMO_RADIO_SELECTED),
+        ),
         other => Err(SysError::msg(format!("unknown dialog {other:?}"))),
     }
 }
@@ -1057,6 +1075,22 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-speed-150",
         "--theme light --scale 1.5 --dialog speed",
+    ),
+    // Faz 12: File › Add location….
+    (
+        "dialog-add-location-light",
+        "--theme light --dialog add-location",
+    ),
+    (
+        "dialog-add-location-dark",
+        "--theme dark --dialog add-location",
+    ),
+    // Faz 12: radio browser.
+    ("dialog-radio-light", "--theme light --dialog radio"),
+    ("dialog-radio-dark", "--theme dark --dialog radio"),
+    (
+        "dialog-radio-150",
+        "--theme light --scale 1.5 --dialog radio",
     ),
 ];
 

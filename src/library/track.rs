@@ -72,10 +72,14 @@ impl TrackInfo {
         }
     }
 
-    /// Title, or the file name without extension when untagged.
+    /// Title, or the file name without extension when untagged (the whole address
+    /// for an untitled stream).
     pub fn display_title(&self) -> String {
         if !self.title.is_empty() {
             return self.title.clone();
+        }
+        if self.is_stream() {
+            return self.path.clone();
         }
         let f = self.file_name();
         match f.rfind('.') {
@@ -164,5 +168,6 @@ mod tests {
             ..Default::default()
         };
         assert!(r.is_stream());
+        assert_eq!(r.display_title(), "https://stream.example/live");
     }
 }

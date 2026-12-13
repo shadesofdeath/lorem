@@ -8,10 +8,12 @@ use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
 use super::dialogs::autoplaylist::AutoplaylistDialog;
 use super::dialogs::equalizer::{EqState, EqualizerDialog};
 use super::dialogs::format::{self as format_dlg, FormatDialog};
+use super::dialogs::location::LocationDialog;
 use super::dialogs::lyrics_editor::LyricsEditorDialog;
 use super::dialogs::lyrics_search::{LyricsSearchDialog, SearchInit};
 use super::dialogs::prefs::PrefsWindow;
 use super::dialogs::properties::{self as props_dlg, PropertiesWindow};
+use super::dialogs::radio::RadioBrowser;
 use super::dialogs::search::SearchWindow;
 use super::dialogs::speed::SpeedDialog;
 use super::dialogs::{self as dlg, Action};
@@ -21,6 +23,7 @@ use super::lyricist::{LyricsEvent, LyricsLoader, APP_LYRICS};
 use super::lyrics_window::LyricsWindow;
 use super::model::{Model, PlayStatus};
 use super::player::Player;
+use super::radio::{RadioEvent, RadioService, APP_RADIO};
 use super::rgscan::{RgEvent, RgScan, ScanFile, APP_RGSCAN};
 use super::tagger::{TagEvent, Tagger, APP_TAGS};
 use crate::art::cache::Cache;
@@ -235,6 +238,8 @@ pub struct Gui {
     http: Option<Arc<dyn crate::net::http::Http>>,
     /// Lyrics thread (§13; the demo fixture answers from Ek B instead).
     lyrics: Option<LyricsLoader>,
+    /// radio-browser.info, favourites and recently played (README §14.2).
+    radio_svc: Option<RadioService>,
     /// Layout A's Lyrics window (View › Lyrics).
     lyrics_win: Option<LyricsWindow>,
     /// Its last rect, kept for `state.toml` (also after it is gone).
@@ -245,6 +250,9 @@ pub struct Gui {
     lyrics_editor: Option<LyricsEditorDialog>,
     equalizer: Option<EqualizerDialog>,
     speed_dlg: Option<SpeedDialog>,
+    location_dlg: Option<LocationDialog>,
+    /// Library › Radio browser… (§14.2).
+    radio: Option<RadioBrowser>,
     /// `settings` were changed here (not through the controller): saved even though
     /// [`Controller::settings_out`] reports nothing new.
     settings_dirty: bool,
@@ -283,6 +291,10 @@ enum DialogKind {
     /// The equalizer's preset list popup.
     EqPopup,
     Speed,
+    Location,
+    Radio,
+    /// The radio browser's combo lists, tag suggestions or station menu.
+    RadioPopup,
 }
 
 impl Gui {
@@ -881,6 +893,41 @@ impl Gui {
         self.apply();
     }
 
+    /// Answers of the radio service (README §14.2).
+    fn radio_events(&mut self) {
+        let events = match &self.radio_svc {
+            Some(s) => s.take(),
+            None => return,
+        };
+        for e in events {
+            match e {
+                RadioEvent::Favorites(favs) => {
+                    if let Some(w) = self.radio.as_mut() {
+                        w.set_favorites(favs.iter().map(|s| s.uuid.clone()).collect());
+                    }
+                    self.ctl.set_radio_favorites(favs);
+                }
+                RadioEvent::Stations { seq, result } => {
+                    if let Some(w) = self.radio.as_mut() {
+                        w.set_results(seq, result);
+                    }
+                }
+                RadioEvent::Countries(c) => {
+                    if let Some(w) = self.radio.as_mut() {
+                        w.set_countries(c);
+                    }
+                }
+                RadioEvent::Tags(t) => {
+                    if let Some(w) = self.radio.as_mut() {
+                        w.set_tags(t);
+                    }
+                }
+                RadioEvent::Failed(text) => self.ctl.message(text),
+            }
+        }
+        self.apply();
+    }
+
     /// Equalizer, speed and fade settings → engine (§8.1).
     fn push_dsp(&mut self) {
         let d = &self.settings.dsp;
@@ -926,6 +973,12 @@ impl Gui {
             w.retheme(&env);
         }
         if let Some(w) = self.speed_dlg.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.location_dlg.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.radio.as_mut() {
             w.retheme(&env);
         }
         if let Some(w) = &self.lyrics_win {
@@ -1268,6 +1321,19 @@ impl Gui {
             Cmd::LyricsEdit => self.open_lyrics_editor(),
             Cmd::Speed(_) => self.push_dsp(),
             Cmd::Equalizer => self.open_equalizer(),
+            Cmd::AddLocation => {
+                if let Some(w) = &self.location_dlg {
+                    w.activate();
+                } else {
+                    let env = dlg::Env {
+                        gfx: &self.gfx,
+                        t: &self.ctl.u.t,
+                        software: self.software,
+                    };
+                    self.location_dlg = LocationDialog::open(self.main, &env);
+                }
+            }
+            Cmd::RadioBrowser => self.open_radio(),
             Cmd::SpeedCustom => {
                 if let Some(w) = &self.speed_dlg {
                     w.activate();
@@ -1340,7 +1406,7 @@ impl Gui {
                 }
                 Err(e) => log_error!("clipboard: {e}"),
             },
-            // Later phases: preferences, tagging, lyrics, radio …
+            // Later phases: preferences, tagging, lyrics …
             _ => {}
         }
     }
@@ -1591,6 +1657,16 @@ impl Gui {
         if let Some(reason) = fx.device_error {
             self.device_failed(reason);
         }
+        if let Some(svc) = &self.radio_svc {
+            let now = crate::sys::time::unix_now();
+            // A station from the Radio browser or the tree carries its uuid; any
+            // other stream start is looked up by URL (never both: one click).
+            match (fx.radio_played, fx.stream_started) {
+                (Some(s), _) => svc.played(s, now),
+                (None, Some(url)) => svc.played_url(url, now),
+                (None, None) => {}
+            }
+        }
         if let Some(text) = fx.alert {
             let owner = self.main;
             window::defer(Box::new(move || {
@@ -1775,6 +1851,99 @@ impl Gui {
         let state = EqState::from(&self.settings.dsp);
         self.equalizer = EqualizerDialog::open(self.main, &env, state, presets);
         self.apply();
+    }
+
+    /// Library › Radio browser… (Ctrl+R): opens the window, or brings it to the
+    /// front.
+    fn open_radio(&mut self) {
+        if let Some(w) = &self.radio {
+            w.activate();
+            return;
+        }
+        if self.closing {
+            return;
+        }
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        self.radio = RadioBrowser::open(self.main, &env);
+        let mut out = Vec::new();
+        let Some(from) = self.radio.as_mut().map(|w| {
+            w.start(&mut out);
+            w.win()
+        }) else {
+            return;
+        };
+        for a in out {
+            self.dialog_action(from, a);
+        }
+        self.apply();
+    }
+
+    /// Radio browser requests (README §14.2): searches, lists and favourites go to
+    /// the radio service (answers in [`Gui::radio_events`]); stations go to the
+    /// playlists.
+    fn radio_action(&mut self, a: Action) {
+        use super::dialogs::RadioList;
+        use super::radio::ListKind;
+        match a {
+            Action::RadioLists => {
+                if let Some(svc) = &self.radio_svc {
+                    svc.lists();
+                }
+                let favs = self.ctl.radio_favs.iter().map(|s| s.uuid.clone()).collect();
+                if let Some(w) = self.radio.as_mut() {
+                    w.set_favorites(favs);
+                }
+            }
+            Action::RadioSearch { seq, params } => match &self.radio_svc {
+                Some(svc) => svc.search(seq, params),
+                None => self.radio_failed(seq),
+            },
+            Action::RadioList { seq, list } => {
+                let kind = match list {
+                    RadioList::Favorites => ListKind::Favorites,
+                    RadioList::TopClicks => ListKind::TopClicks,
+                    RadioList::TopVotes => ListKind::TopVotes,
+                    RadioList::Recent => ListKind::Recent,
+                };
+                match &self.radio_svc {
+                    Some(svc) => svc.list(seq, kind),
+                    None => self.radio_failed(seq),
+                }
+            }
+            Action::RadioPlay(s) => {
+                self.ctl.play_station(&self.gfx, &s);
+            }
+            Action::RadioAdd(s) => self.ctl.add_station(&self.gfx, &s),
+            Action::RadioFavorite(s, on) => {
+                if let Some(svc) = &self.radio_svc {
+                    svc.set_favorite(s, on, crate::sys::time::unix_now());
+                }
+            }
+            Action::RadioHomepage(url) => {
+                if let Err(e) = crate::sys::shell::open_url(&url) {
+                    log_error!("open homepage {url}: {e}");
+                    self.ctl.message("Cannot open the homepage");
+                }
+            }
+            Action::RadioCopyUrl(url) => {
+                if let Err(e) = clipboard::set(self.main, &[], &url, None) {
+                    log_error!("clipboard: {e}");
+                    self.ctl.message("Cannot copy to the clipboard");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// No radio service (it failed to start): the window shows why.
+    fn radio_failed(&mut self, seq: u64) {
+        if let Some(w) = self.radio.as_mut() {
+            w.set_results(seq, Err("No connection".to_string()));
+        }
     }
 
     /// Equalizer › Save preset…: written to `eq\<name>.toml`; the window then lists
@@ -2191,6 +2360,12 @@ impl Gui {
             Some(DialogKind::EqPopup)
         } else if self.speed_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Speed)
+        } else if self.location_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Location)
+        } else if self.radio.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Radio)
+        } else if self.radio.as_ref().is_some_and(|w| w.popup() == Some(id)) {
+            Some(DialogKind::RadioPopup)
         } else {
             None
         }
@@ -2228,6 +2403,9 @@ impl Gui {
             }
             return None;
         }
+        if which == DialogKind::RadioPopup {
+            return self.radio.as_mut().and_then(|w| w.popup_event(&env, ev));
+        }
         if which == DialogKind::Lyrics {
             let r = self.lyrics_window_event(ev);
             self.apply();
@@ -2248,7 +2426,12 @@ impl Gui {
                     self.save_settings();
                 }
                 DialogKind::Speed => self.speed_dlg = None,
-                DialogKind::PropsPopup | DialogKind::Lyrics | DialogKind::EqPopup => {}
+                DialogKind::Location => self.location_dlg = None,
+                DialogKind::Radio => self.radio = None,
+                DialogKind::PropsPopup
+                | DialogKind::Lyrics
+                | DialogKind::EqPopup
+                | DialogKind::RadioPopup => {}
             }
             return None;
         }
@@ -2290,7 +2473,18 @@ impl Gui {
                 .speed_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
-            DialogKind::PropsPopup | DialogKind::Lyrics | DialogKind::EqPopup => None,
+            DialogKind::Location => self
+                .location_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Radio => self
+                .radio
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::PropsPopup
+            | DialogKind::Lyrics
+            | DialogKind::EqPopup
+            | DialogKind::RadioPopup => None,
         };
         if !out.is_empty() {
             for a in out {
@@ -2401,6 +2595,17 @@ impl Gui {
             }
             Action::EqSavePreset(p) => self.save_eq_preset(p),
             Action::Speed(p) => self.ctl.exec(&self.gfx, Cmd::Speed(p)),
+            Action::AddLocation(url) => self
+                .loader
+                .load(vec![std::path::PathBuf::from(url)], AddMode::Add),
+            Action::RadioLists
+            | Action::RadioSearch { .. }
+            | Action::RadioList { .. }
+            | Action::RadioPlay(_)
+            | Action::RadioAdd(_)
+            | Action::RadioFavorite(..)
+            | Action::RadioHomepage(_)
+            | Action::RadioCopyUrl(_) => self.radio_action(a),
         }
     }
 
@@ -2458,7 +2663,7 @@ impl Gui {
                 LibEvent::Stats(m) => self.ctl.apply_stats(&m),
                 LibEvent::Tree { view, entries } => {
                     if view == self.ctl.u.tree.view() {
-                        self.ctl.set_tree_entries(view, &entries, &[]);
+                        self.ctl.set_tree_entries(view, &entries);
                     }
                 }
                 LibEvent::TreeTracks { seq, tracks } => {
@@ -2644,6 +2849,10 @@ impl Gui {
                 self.device_events();
                 Some(0)
             }
+            Event::App { msg: APP_RADIO, .. } => {
+                self.radio_events();
+                Some(0)
+            }
             Event::EditKey { ctl, vk, .. }
                 if self.rename_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
             {
@@ -2787,6 +2996,7 @@ impl Gui {
                     self.lyrics_win.take().map(|w| w.win()),
                     self.lyrics_search.as_ref().map(|w| w.win()),
                     self.lyrics_editor.as_ref().map(|w| w.win()),
+                    self.radio.as_ref().map(|w| w.win()),
                 ];
                 for w in dialogs.into_iter().flatten() {
                     w.destroy();
@@ -2947,12 +3157,15 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         thumbs_missing: HashSet::new(),
         http: None,
         lyrics: None,
+        radio_svc: None,
         lyrics_win: None,
         lyrics_rect: None,
         lyrics_search: None,
         lyrics_editor: None,
         equalizer: None,
         speed_dlg: None,
+        location_dlg: None,
+        radio: None,
         settings_dirty: false,
         search_target: None,
         editor_target: None,
@@ -2992,6 +3205,12 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
             Arc::new(crate::net::limit::RateLimiter::new(
                 std::time::Duration::from_secs(1),
             )),
+        ));
+        gui.radio_svc = Some(RadioService::start(
+            Some(main.poster()),
+            Some(paths.library_db()),
+            gui.http.clone(),
+            Some(paths.radio_cache_dir()),
         ));
     }
     if saving {

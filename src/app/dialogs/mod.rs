@@ -1,8 +1,8 @@
 //! Self-drawn dialog windows (§7.7): Library search, New autoplaylist,
 //! Preferences, Properties, Format from file name, Lyrics search, Lyrics
-//! editor and Equalizer. Each owns its window and render target; the
-//! application routes the window's events to it and carries out the
-//! [`Action`]s it returns.
+//! editor, Equalizer, Playback speed and Radio browser. Each owns its window
+//! and render target; the application routes the window's events to it and
+//! carries out the [`Action`]s it returns.
 
 use super::controller::SendMode;
 use crate::geom::{Color, Rect};
@@ -17,10 +17,12 @@ use crate::ui::widgets::controls::{self, ButtonLook};
 pub mod autoplaylist;
 pub mod equalizer;
 pub mod format;
+pub mod location;
 pub mod lyrics_editor;
 pub mod lyrics_search;
 pub mod prefs;
 pub mod properties;
+pub mod radio;
 pub mod search;
 pub mod speed;
 
@@ -80,6 +82,45 @@ pub enum Action {
     EqSavePreset(crate::audio::dsp::eq::Preset),
     /// Playback speed window: play at this speed (hundredths, as `Cmd::Speed`).
     Speed(u16),
+    /// File › Add location…: append this URL to the active playlist.
+    AddLocation(String),
+    /// Radio browser opened (`RadioBrowser::start`): send the country list,
+    /// the tag suggestions and the favourite station uuids with
+    /// `RadioBrowser::set_countries`, `set_tags` and `set_favorites`.
+    RadioLists,
+    /// Radio browser › Search (or Enter in a box): run station search number
+    /// `seq` (offset 0, limit 100) and answer with `RadioBrowser::set_results`.
+    RadioSearch {
+        seq: u64,
+        params: crate::radio::browser::SearchParams,
+    },
+    /// Radio browser › left list entry picked: load list number `seq` and
+    /// answer with `RadioBrowser::set_results`.
+    RadioList {
+        seq: u64,
+        list: RadioList,
+    },
+    /// Play the station (double click, Enter, menu › Play; never an HLS one).
+    RadioPlay(crate::radio::browser::Station),
+    /// Station menu › Add to current playlist.
+    RadioAdd(crate::radio::browser::Station),
+    /// The station's star was set (`true`) or cleared; the window shows it
+    /// already, the application keeps it and confirms with `set_favorites`.
+    RadioFavorite(crate::radio::browser::Station, bool),
+    /// Station menu › Open homepage: the URL.
+    RadioHomepage(String),
+    /// Station menu › Copy stream URL: the URL for the clipboard.
+    RadioCopyUrl(String),
+}
+
+/// The Radio browser's left list (§14.2).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RadioList {
+    Favorites,
+    TopClicks,
+    TopVotes,
+    /// Recently played.
+    Recent,
 }
 
 /// What dialogs need from the application while handling an event.
@@ -275,11 +316,35 @@ impl DialogMenu {
         env: &Env,
         scale: f32,
     ) -> Option<DialogMenu> {
+        Self::open_anchored(owner, menu, Anchor::Below(anchor), keyboard, env, scale)
+    }
+
+    /// Opens `menu` with its top-left corner at `at` (client point of `owner`:
+    /// a context menu), flipped left / up when the work area ends first.
+    pub fn open_at(
+        owner: WindowId,
+        menu: Menu,
+        at: (i32, i32),
+        keyboard: bool,
+        env: &Env,
+        scale: f32,
+    ) -> Option<DialogMenu> {
+        Self::open_anchored(owner, menu, Anchor::At(at.0, at.1), keyboard, env, scale)
+    }
+
+    fn open_anchored(
+        owner: WindowId,
+        menu: Menu,
+        anchor: Anchor,
+        keyboard: bool,
+        env: &Env,
+        scale: f32,
+    ) -> Option<DialogMenu> {
         let (ox, oy) = owner.client_to_screen(0, 0);
         let wr = owner.window_rect();
         let work = window::work_area_at(wr.x + wr.w / 2, wr.y + wr.h / 2).offset(-ox, -oy);
         let measure = |t: &str, wt: u16| env.gfx.measure(t, font(scale, wt));
-        let mut stack = Stack::open(menu, Anchor::Below(anchor), work, scale, &measure);
+        let mut stack = Stack::open(menu, anchor, work, scale, &measure);
         if keyboard {
             stack = stack.with_keyboard();
         }

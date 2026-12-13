@@ -7,18 +7,22 @@
 //! * Seeking is sample exact: decoding restarts 80 ms before the target (pre-roll, RFC
 //!   7845 §4.6) and the samples before the target are dropped.
 //! * Damaged packets are concealed by libopus; I/O errors end the stream. A chained
-//!   stream ends at the first link.
+//!   file ends at the first link.
+//! * Internet radio ([`OpusStream`], README §14.1) reads a non-seekable source: no
+//!   seeking and no end trimming; the pre-skip of every link is dropped and chained
+//!   links (a new link per song, with its OpusTags) are followed.
 
-use super::{DecodeError, Decoder, Spec};
+use super::stream::comment_title;
+use super::{is_interrupt, DecodeError, Decoder, Spec, StreamMeta};
 use crate::audio::dsp::channels::default_mask;
 use crate::sys::opus::{MsDecoder, MAX_FRAME};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
-use symphonia::core::codecs::CODEC_TYPE_OPUS;
+use symphonia::core::codecs::{CodecParameters, CODEC_TYPE_OPUS};
 use symphonia::core::errors::{Error as SymError, SeekErrorKind};
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::default::formats::OggReader;
 
 /// Opus always decodes at 48 kHz.
@@ -132,6 +136,7 @@ pub fn is_opus(path: &Path) -> bool {
 
 fn map_error(e: SymError) -> DecodeError {
     match e {
+        SymError::IoError(io) if is_interrupt(&io) => DecodeError::interrupted(),
         SymError::IoError(io) => DecodeError::from_io(&io),
         SymError::Unsupported(_) => DecodeError::new("unsupported format"),
         SymError::LimitError(_) => DecodeError::new("stream too large"),
@@ -141,12 +146,90 @@ fn map_error(e: SymError) -> DecodeError {
     }
 }
 
+/// One link of an Ogg Opus stream: its track, header and libopus decoder.
+struct OpusLink {
+    track_id: u32,
+    head: OpusHead,
+    dec: MsDecoder,
+    /// Vorbis → WAVE channel order (mapping family 1).
+    order: Option<&'static [usize]>,
+}
+
+impl OpusLink {
+    /// The Opus track of the reader's current link, with its codec parameters.
+    fn find(reader: &OggReader) -> Result<(OpusLink, CodecParameters), DecodeError> {
+        let track = reader
+            .tracks()
+            .iter()
+            .find(|t| t.codec_params.codec == CODEC_TYPE_OPUS)
+            .ok_or_else(|| DecodeError::new("unsupported format"))?;
+        let params = track.codec_params.clone();
+        let head = params
+            .extra_data
+            .as_deref()
+            .and_then(OpusHead::parse)
+            .ok_or_else(|| DecodeError::new("unsupported format"))?;
+        let mut dec = MsDecoder::new(
+            RATE,
+            head.channels,
+            head.streams,
+            head.coupled,
+            &head.mapping,
+        )
+        .map_err(|_| DecodeError::new("corrupt data"))?;
+        if head.gain_q8 != 0 {
+            dec.set_gain(head.gain_q8)
+                .map_err(|_| DecodeError::new("corrupt data"))?;
+        }
+        let order = if head.family == 1 {
+            wave_order(usize::from(head.channels))
+        } else {
+            None
+        };
+        let link = OpusLink {
+            track_id: track.id,
+            head,
+            dec,
+            order,
+        };
+        Ok((link, params))
+    }
+
+    /// Decodes a packet into `pcm`; a damaged one is concealed (`span` samples long).
+    /// `None` = skipped.
+    fn decode(&mut self, packet: &[u8], span: u64, pcm: &mut [f32]) -> Option<usize> {
+        match self.dec.decode(packet, pcm) {
+            Ok(n) => Some(n),
+            Err(_) => {
+                let len = usize::try_from(span).unwrap_or(0);
+                match (len > 0 && len <= MAX_FRAME).then(|| self.dec.conceal(len, pcm)) {
+                    Some(Ok(n)) => Some(n),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Puts interleaved frames into WAVE channel order.
+    fn reorder(&self, pcm: &mut [f32]) {
+        let Some(order) = self.order else {
+            return;
+        };
+        let ch = usize::from(self.head.channels);
+        let mut frame = [0.0f32; 8];
+        for f in pcm.chunks_exact_mut(ch) {
+            frame[..ch].copy_from_slice(f);
+            for (dst, &src) in f.iter_mut().zip(order) {
+                *dst = frame[src];
+            }
+        }
+    }
+}
+
 pub struct OpusDecoder {
     reader: OggReader,
-    track_id: u32,
-    dec: MsDecoder,
+    link: OpusLink,
     spec: Spec,
-    order: Option<&'static [usize]>,
     /// Symphonia took the first page's surplus samples for a start delay (it does so for
     /// single-page streams, whose end trimming that really is): its timestamps are then
     /// off, so positions are counted from the first sample and seeks decode from there.
@@ -189,37 +272,15 @@ impl OpusDecoder {
             ..Default::default()
         };
         let reader = OggReader::try_new(mss, &opts).map_err(map_error)?;
-        let track = reader
-            .tracks()
-            .iter()
-            .find(|t| t.codec_params.codec == CODEC_TYPE_OPUS)
-            .ok_or_else(|| DecodeError::new("unsupported format"))?;
-        let params = track.codec_params.clone();
-        let track_id = track.id;
-        let head = params
-            .extra_data
-            .as_deref()
-            .and_then(OpusHead::parse)
-            .ok_or_else(|| DecodeError::new("unsupported format"))?;
-        let mut dec = MsDecoder::new(
-            RATE,
-            head.channels,
-            head.streams,
-            head.coupled,
-            &head.mapping,
-        )
-        .map_err(|_| DecodeError::new("corrupt data"))?;
-        if head.gain_q8 != 0 {
-            dec.set_gain(head.gain_q8)
-                .map_err(|_| DecodeError::new("corrupt data"))?;
-        }
-        let pre_skip = u64::from(head.pre_skip);
+        let (link, params) = OpusLink::find(&reader)?;
+        let channels = link.head.channels;
+        let pre_skip = u64::from(link.head.pre_skip);
         let start_ts = params.start_ts;
         // The mapper sets the delay to the pre-skip; anything else is a start delay.
         let delayed = params.delay.is_some_and(|d| u64::from(d) != pre_skip);
         let base = start_ts + pre_skip;
         let end = params.n_frames.map(|n| start_ts + n);
-        let ch = usize::from(head.channels);
+        let ch = usize::from(channels);
         let frames = end.map(|e| e.saturating_sub(base));
         let bitrate_kbps = match frames {
             Some(f) if f > 0 && size > 0 => {
@@ -230,21 +291,15 @@ impl OpusDecoder {
         };
         Ok(OpusDecoder {
             reader,
-            track_id,
-            dec,
+            link,
             spec: Spec {
                 rate: RATE,
-                channels: u16::from(head.channels),
+                channels: u16::from(channels),
                 mask: default_mask(ch),
                 bits: 0,
                 codec: "Opus".into(),
                 bitrate_kbps,
                 lossless: false,
-            },
-            order: if head.family == 1 {
-                wave_order(ch)
-            } else {
-                None
             },
             delayed,
             start_ts,
@@ -280,30 +335,19 @@ impl OpusDecoder {
                 }
                 Err(e) => return Err(map_error(e)),
             };
-            if packet.track_id() != self.track_id {
+            if packet.track_id() != self.link.track_id {
                 continue;
             }
             // The packet's full length (the demuxer trims `dur` at the stream's ends).
             let span = packet.dur + u64::from(packet.trim_start) + u64::from(packet.trim_end);
-            let n = match self.dec.decode(packet.buf(), &mut self.pcm) {
-                Ok(n) => n,
-                Err(_) => {
-                    let len = usize::try_from(span).unwrap_or(0);
-                    match (len > 0 && len <= MAX_FRAME)
-                        .then(|| self.dec.conceal(len, &mut self.pcm))
-                    {
-                        Some(Ok(n)) => n,
-                        _ => {
-                            // Skipped: take the next position from the demuxer, or step
-                            // over the packet when its timestamps are off.
-                            self.gran = match self.gran {
-                                Some(g) if self.delayed => Some(g + span),
-                                _ => None,
-                            };
-                            continue;
-                        }
-                    }
-                }
+            let Some(n) = self.link.decode(packet.buf(), span, &mut self.pcm) else {
+                // Skipped: take the next position from the demuxer, or step over the
+                // packet when its timestamps are off.
+                self.gran = match self.gran {
+                    Some(g) if self.delayed => Some(g + span),
+                    _ => None,
+                };
+                continue;
             };
             if n == 0 {
                 continue;
@@ -322,15 +366,7 @@ impl OpusDecoder {
                 continue;
             }
             let (from, to) = ((first - ts) as usize, (last - ts) as usize);
-            if let Some(order) = self.order {
-                let mut frame = [0.0f32; 8];
-                for f in self.pcm[from * ch..to * ch].chunks_exact_mut(ch) {
-                    frame[..ch].copy_from_slice(f);
-                    for (dst, &src) in f.iter_mut().zip(order) {
-                        *dst = frame[src];
-                    }
-                }
-            }
+            self.link.reorder(&mut self.pcm[from * ch..to * ch]);
             self.pos = from * ch;
             self.len = to * ch;
             self.next = last;
@@ -368,7 +404,7 @@ impl Decoder for OpusDecoder {
             SeekMode::Accurate,
             SeekTo::TimeStamp {
                 ts: from,
-                track_id: self.track_id,
+                track_id: self.link.track_id,
             },
         ) {
             Ok(_) => {}
@@ -378,7 +414,7 @@ impl Decoder for OpusDecoder {
             }
             Err(e) => return Err(map_error(e)),
         }
-        self.dec.reset();
+        self.link.dec.reset();
         self.gran = self.delayed.then_some(self.start_ts);
         self.next = goal;
         self.eof = false;
@@ -403,6 +439,175 @@ impl Decoder for OpusDecoder {
             self.decode_next()?;
         }
         Ok(written / ch)
+    }
+}
+
+/// Ogg Opus read from a non-seekable source (internet radio, README §14.1).
+pub struct OpusStream {
+    reader: OggReader,
+    link: OpusLink,
+    spec: Spec,
+    pcm: Vec<f32>,
+    pos: usize,
+    len: usize,
+    /// Samples of the current link still to drop (its pre-skip).
+    skip: usize,
+    eof: bool,
+    /// `Artist - Title` from the current link's OpusTags; `title_new` = not reported yet.
+    title: Option<String>,
+    title_new: bool,
+}
+
+impl OpusStream {
+    /// Reads the headers of the first link and decodes its first packet (the bitrate
+    /// estimate comes from it).
+    pub fn new(source: Box<dyn MediaSource>) -> Result<OpusStream, DecodeError> {
+        let mss = MediaSourceStream::new(source, Default::default());
+        let opts = FormatOptions {
+            enable_gapless: false,
+            ..Default::default()
+        };
+        let reader = OggReader::try_new(mss, &opts).map_err(map_error)?;
+        let (link, _) = OpusLink::find(&reader)?;
+        let ch = usize::from(link.head.channels);
+        let mut s = OpusStream {
+            spec: Spec {
+                rate: RATE,
+                channels: u16::from(link.head.channels),
+                mask: default_mask(ch),
+                bits: 0,
+                codec: "Opus".into(),
+                bitrate_kbps: 0,
+                lossless: false,
+            },
+            skip: usize::from(link.head.pre_skip),
+            reader,
+            link,
+            pcm: vec![0.0; MAX_FRAME * ch],
+            pos: 0,
+            len: 0,
+            eof: false,
+            title: None,
+            title_new: false,
+        };
+        s.read_title();
+        let Some((bytes, frames)) = s.decode_next()? else {
+            return Err(DecodeError::new("no audio data"));
+        };
+        let kbps = bytes as u64 * 8 * u64::from(RATE) / frames.max(1) as u64 / 1000;
+        s.spec.bitrate_kbps = u32::try_from(kbps).unwrap_or(0);
+        Ok(s)
+    }
+
+    fn read_title(&mut self) {
+        let title = comment_title(&mut self.reader);
+        if title.is_some() && title != self.title {
+            self.title = title;
+            self.title_new = true;
+        }
+    }
+
+    /// The next link of a chained stream: same channel count, new decoder and pre-skip.
+    fn relink(&mut self) -> Result<(), DecodeError> {
+        let changed = || DecodeError::new("stream format changed");
+        let (link, _) = OpusLink::find(&self.reader).map_err(|_| changed())?;
+        if u16::from(link.head.channels) != self.spec.channels {
+            return Err(changed());
+        }
+        self.skip = usize::from(link.head.pre_skip);
+        self.link = link;
+        self.read_title();
+        Ok(())
+    }
+
+    /// Decodes packets until one has samples to deliver; returns its size in bytes and
+    /// decoded frames, `None` at the end (sets `eof`).
+    fn decode_next(&mut self) -> Result<Option<(usize, usize)>, DecodeError> {
+        let ch = usize::from(self.spec.channels);
+        loop {
+            let packet = match self.reader.next_packet() {
+                Ok(p) => p,
+                Err(SymError::ResetRequired) => {
+                    self.relink()?;
+                    continue;
+                }
+                Err(SymError::IoError(e)) if is_interrupt(&e) => {
+                    return Err(DecodeError::interrupted())
+                }
+                Err(SymError::IoError(_)) => {
+                    self.eof = true;
+                    return Ok(None);
+                }
+                Err(SymError::DecodeError(_)) => continue,
+                Err(e) => return Err(map_error(e)),
+            };
+            if packet.track_id() != self.link.track_id {
+                continue;
+            }
+            let span = packet.dur + u64::from(packet.trim_start) + u64::from(packet.trim_end);
+            let Some(n) = self.link.decode(packet.buf(), span, &mut self.pcm) else {
+                continue;
+            };
+            let from = self.skip.min(n);
+            self.skip -= from;
+            if from >= n {
+                continue;
+            }
+            self.link.reorder(&mut self.pcm[from * ch..n * ch]);
+            self.pos = from * ch;
+            self.len = n * ch;
+            return Ok(Some((packet.buf().len(), n)));
+        }
+    }
+}
+
+impl Decoder for OpusStream {
+    fn spec(&self) -> &Spec {
+        &self.spec
+    }
+
+    fn frames(&self) -> Option<u64> {
+        None
+    }
+
+    fn seek(&mut self, _ms: u64) -> Result<u64, DecodeError> {
+        Err(DecodeError::new("cannot seek"))
+    }
+
+    fn read(&mut self, out: &mut [f32]) -> Result<usize, DecodeError> {
+        let ch = usize::from(self.spec.channels);
+        let want = out.len() / ch * ch;
+        let mut written = 0;
+        while written < want {
+            if self.pos < self.len {
+                let n = (self.len - self.pos).min(want - written);
+                out[written..written + n].copy_from_slice(&self.pcm[self.pos..self.pos + n]);
+                self.pos += n;
+                written += n;
+                continue;
+            }
+            if self.eof {
+                break;
+            }
+            match self.decode_next() {
+                Ok(_) => {}
+                // Deliver what was decoded; the error comes again on the next call.
+                Err(e) if e.is_interrupted() && written > 0 => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(written / ch)
+    }
+
+    fn take_stream_meta(&mut self) -> Option<StreamMeta> {
+        if !self.title_new {
+            return None;
+        }
+        self.title_new = false;
+        Some(StreamMeta {
+            name: None,
+            title: self.title.clone(),
+        })
     }
 }
 

@@ -261,7 +261,6 @@ impl Model {
             .collect();
     }
 
-    /// Total duration of a playlist in milliseconds.
     /// Preferences › Output (§8.1): `Bit-perfect: yes` or `Bit-perfect: no (<reason>)`
     /// for the open output and the playing track; `eq` = equalizer enabled. The
     /// conditions are the README's: exclusive mode, volume 0 dB, ReplayGain off, EQ
@@ -296,6 +295,45 @@ impl Model {
         }
     }
 
+    /// Metadata of the playing stream (README §14.1): the ICY `StreamTitle`
+    /// (`Artist - Title` is shown as `Artist – Title`, an empty one clears it) and
+    /// the station name, which titles an untitled item (Add location…). Returns
+    /// (title changed, item changed); `track` is the engine's item.
+    pub fn set_stream_meta(
+        &mut self,
+        track: u32,
+        name: Option<&str>,
+        title: Option<&str>,
+    ) -> (bool, bool) {
+        let Some(n) = self.now.as_mut().filter(|n| n.track == track) else {
+            return (false, false);
+        };
+        let mut title_changed = false;
+        if let Some(raw) = title {
+            let shown = match crate::radio::icy::split_artist_title(raw) {
+                (Some(artist), title) => format!("{artist} \u{2013} {title}"),
+                (None, title) => title,
+            };
+            let shown = (!shown.is_empty()).then_some(shown);
+            if n.stream_title != shown {
+                n.stream_title = shown;
+                title_changed = true;
+            }
+        }
+        let name = name.map(str::trim).filter(|s| !s.is_empty());
+        let (Some(name), true) = (name, n.info.title.is_empty()) else {
+            return (title_changed, false);
+        };
+        let mut t = (*n.info).clone();
+        t.title = name.to_string();
+        let id = self.store.upsert(t);
+        if let (Some(arc), Some(n)) = (self.store.get(id).cloned(), self.now.as_mut()) {
+            n.info = arc;
+        }
+        (true, true)
+    }
+
+    /// Total duration of a playlist in milliseconds.
     pub fn playlist_duration(&self, p: &Playlist) -> u64 {
         p.items
             .iter()
@@ -310,6 +348,69 @@ mod tests {
     use super::*;
     use crate::audio::dsp::convert::SampleFormat;
     use crate::audio::output::DeviceFormat;
+
+    #[test]
+    fn stream_meta_sets_the_title_and_names_untitled_items() {
+        let mut m = Model::default();
+        let id = m.store.upsert(TrackInfo {
+            path: "http://radio.example/live".into(),
+            ..TrackInfo::default()
+        });
+        let info = m.store.get(id).cloned().unwrap_or_default();
+        m.now = Some(NowPlaying {
+            playlist: None,
+            item: None,
+            track: id,
+            info,
+            position_ms: 0,
+            duration_ms: 0,
+            stream_title: None,
+        });
+        // Another item's metadata is ignored.
+        assert_eq!(
+            m.set_stream_meta(id + 1, Some("X"), Some("Y")),
+            (false, false)
+        );
+        assert_eq!(
+            m.set_stream_meta(
+                id,
+                Some(" Night Ferry FM "),
+                Some("Aster Lane - Porch Light")
+            ),
+            (true, true)
+        );
+        let n = m
+            .now
+            .as_ref()
+            .map(|n| (n.stream_title.clone(), n.info.title.clone()));
+        assert_eq!(
+            n,
+            Some((
+                Some("Aster Lane \u{2013} Porch Light".to_string()),
+                "Night Ferry FM".to_string()
+            ))
+        );
+        assert_eq!(
+            m.store.get(id).map(|t| t.title.as_str()),
+            Some("Night Ferry FM")
+        );
+        // Same title: nothing to repaint; a titled item keeps its title.
+        assert_eq!(
+            m.set_stream_meta(id, Some("Other"), Some("Aster Lane - Porch Light")),
+            (false, false)
+        );
+        // Titles without an artist are shown as they are; an empty one clears it.
+        assert_eq!(m.set_stream_meta(id, None, Some("News")), (true, false));
+        assert_eq!(
+            m.now
+                .as_ref()
+                .and_then(|n| n.stream_title.clone())
+                .as_deref(),
+            Some("News")
+        );
+        assert_eq!(m.set_stream_meta(id, None, Some("")), (true, false));
+        assert_eq!(m.now.as_ref().and_then(|n| n.stream_title.clone()), None);
+    }
 
     #[test]
     fn bit_perfect_text_names_the_first_reason() {

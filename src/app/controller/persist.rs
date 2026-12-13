@@ -245,7 +245,8 @@ impl Controller {
         }
         if let Some(v) = crate::library::tree::View::parse(s.display.tree_view.as_str()) {
             if v != self.u.tree.view() {
-                self.u.tree.set_entries(v, &[], &[]);
+                let radio = self.radio_pairs();
+                self.u.tree.set_entries(v, &[], &radio);
             }
         }
         if self.u.group_format != s.display.group_format {

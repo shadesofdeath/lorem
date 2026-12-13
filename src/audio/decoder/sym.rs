@@ -147,7 +147,7 @@ fn aiff_frames(path: &Path) -> Option<u64> {
     None
 }
 
-fn map_error(e: SymError) -> DecodeError {
+pub(crate) fn map_error(e: SymError) -> DecodeError {
     match e {
         SymError::IoError(io) => DecodeError::from_io(&io),
         SymError::Unsupported(_) => DecodeError::new("unsupported format"),
@@ -159,7 +159,7 @@ fn map_error(e: SymError) -> DecodeError {
 }
 
 /// Display name of a Symphonia codec and whether it is lossless.
-fn codec_name(codec: codecs::CodecType) -> (String, bool) {
+pub(crate) fn codec_name(codec: codecs::CodecType) -> (String, bool) {
     let short = symphonia::default::get_codecs()
         .get_codec(codec)
         .map(|d| d.short_name)

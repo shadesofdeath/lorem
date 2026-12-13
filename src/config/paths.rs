@@ -83,6 +83,11 @@ impl Paths {
         self.cache.join("art")
     }
 
+    /// Radio browser country and tag lists (README §14.2: 24-hour cache).
+    pub fn radio_cache_dir(&self) -> PathBuf {
+        self.cache.join("radio")
+    }
+
     /// Creates the directories that must exist.
     pub fn ensure(&self) {
         for d in [

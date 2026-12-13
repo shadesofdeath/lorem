@@ -497,3 +497,94 @@ fn pixels_equalizer_dialog() {
         }
     }
 }
+
+#[test]
+fn pixels_radio_dialog() {
+    // Radio browser: 900×560, Top clicks with the 12 demo stations, Lantern
+    // Coast Radio and Copperline Classics starred, Signal Garden (row 6) HLS,
+    // row 2 selected in the focused station list.
+    for (theme, bg, surface, accent, selection, nav_sel, border) in [
+        (
+            ThemeMode::Light,
+            0xF0F0F0,
+            0xFFFFFF,
+            0x0078D7,
+            0x0078D7,
+            0xD9D9D9,
+            0xADADAD,
+        ),
+        (
+            ThemeMode::Dark,
+            0x222327,
+            0x1A1B1E,
+            0x4DB6AC,
+            0x264040,
+            0x2C2E33,
+            0x3A3C41,
+        ),
+    ] {
+        let o = SnapshotOpts {
+            theme,
+            dialog: Some("radio".into()),
+            ..Default::default()
+        };
+        let p = render(&o);
+        assert_eq!((p.0, p.1.len()), (900, 900 * 560), "900×560 client");
+        assert_eq!(at(&p, 2, 2), bg);
+        // Search row: the boxes, the combos and Search have control borders.
+        assert_eq!(at(&p, 100, 8), border, "station name box");
+        assert_eq!(at(&p, 300, 8), border, "Country combo");
+        assert_eq!(at(&p, 500, 8), border, "Tag box");
+        assert_eq!(at(&p, 650, 8), border, "Order combo");
+        assert_eq!(at(&p, 770, 8), border, "Search button");
+        // Left list (8, 39, 180×493): Top clicks selected, the list not focused.
+        assert_eq!(at(&p, 150, 50), surface, "Favorites");
+        assert_eq!(at(&p, 150, 70), nav_sel, "Top clicks (inactive selection)");
+        // Stations (rows from y 60, 19 px): row 2 selected in the focused list.
+        assert_eq!(at(&p, 660, 107), selection, "selected row");
+        assert_eq!(at(&p, 660, 88), surface, "row 1");
+        let focus = match theme {
+            ThemeMode::Dark => accent,
+            _ => 0xFFFFFF,
+        };
+        assert_eq!(at(&p, 198, 99), focus, "focus frame corner");
+        let count = |x0: u32, y0: u32, x1: u32, y1: u32, f: &dyn Fn(u32) -> bool| {
+            let mut n = 0;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    if f(at(&p, x, y)) {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        // Filled stars (accent) on the favourites only (★ column x 197..221).
+        let is_accent = |c: u32| c == accent;
+        assert!(count(197, 60, 221, 79, &is_accent) > 3, "row 0 star");
+        assert!(count(197, 117, 221, 136, &is_accent) > 3, "row 3 star");
+        assert_eq!(count(197, 79, 221, 98, &is_accent), 0, "row 1 star");
+        // The HLS row's text is `text.disabled`: no full-contrast ink, unlike
+        // the row above it (Name column x 221..418).
+        let strong = |c: u32| {
+            let (r, g, b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+            match theme {
+                ThemeMode::Dark => r > 0x80 && g > 0x80 && b > 0x80,
+                _ => r < 0x90 && g < 0x90 && b < 0x90,
+            }
+        };
+        assert!(count(221, 155, 418, 174, &strong) > 20, "row 5 ink");
+        assert_eq!(count(221, 174, 418, 193, &strong), 0, "HLS row ink");
+        // Status line: "12 stations".
+        let ink = count(8, 532, 120, 560, &|c| c != bg);
+        assert!(ink > 20, "status text expected, {ink} pixels");
+        if theme == ThemeMode::Dark {
+            // No light leftovers: nothing brighter than the dark text colour.
+            let light = p.1.iter().filter(|&&c| {
+                let c = c & 0x00FF_FFFF;
+                (c >> 16) & 0xFF > 0xD0 && (c >> 8) & 0xFF > 0xD0 && c & 0xFF > 0xD0
+            });
+            assert_eq!(light.count(), 0, "light pixels in the dark theme");
+        }
+    }
+}

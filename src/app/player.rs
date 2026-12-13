@@ -58,6 +58,9 @@ pub struct Player {
     device_lost: bool,
     /// The device was lost during playback (not while paused).
     lost_playing: bool,
+    /// Latest stream metadata (README §14.1) of plays that are not current yet (a
+    /// station prefetched for a gapless transition): applied when it starts.
+    stream_meta: Vec<(u64, Option<String>, Option<String>)>,
 }
 
 /// Engine source of a track (CUE tracks are regions of their image file), without
@@ -180,6 +183,7 @@ impl Player {
             seek_hold: None,
             device_lost: false,
             lost_playing: false,
+            stream_meta: Vec::new(),
         }
     }
 
@@ -475,6 +479,8 @@ impl Player {
                 self.pending = None;
                 self.recent.retain(|e| e.token > token);
                 self.seek_hold = None;
+                self.apply_stream_meta(token, m, out);
+                self.stream_meta.retain(|(t, ..)| *t > token);
                 self.refresh_next(m, rng);
                 out.track_changed = true;
             }
@@ -514,6 +520,35 @@ impl Player {
                 }
                 out.messages.extend(warning);
             }
+            Event::Stream { token, name, title } => {
+                let Some(entry) = self.known(token) else {
+                    return;
+                };
+                if self.cur.is_some_and(|c| c.token == token) {
+                    let (shown, item) =
+                        m.set_stream_meta(entry.track, name.as_deref(), title.as_deref());
+                    out.info_changed |= item;
+                    out.status_changed |= shown || item;
+                } else {
+                    self.stream_meta.retain(|(t, ..)| *t != token);
+                    self.stream_meta.push((token, name, title));
+                    let keep = self.stream_meta.len().saturating_sub(4);
+                    self.stream_meta.drain(..keep);
+                }
+            }
+        }
+    }
+
+    /// Metadata a stream reported before it became the current play.
+    fn apply_stream_meta(&mut self, token: u64, m: &mut Model, out: &mut Outcome) {
+        let Some(i) = self.stream_meta.iter().position(|(t, ..)| *t == token) else {
+            return;
+        };
+        let (_, name, title) = self.stream_meta.remove(i);
+        if let Some(entry) = self.known(token) {
+            let (shown, item) = m.set_stream_meta(entry.track, name.as_deref(), title.as_deref());
+            out.info_changed |= item;
+            out.status_changed |= shown || item;
         }
     }
 
@@ -1081,6 +1116,50 @@ mod tests {
             take(&log).first(),
             Some(Call::Play(_, _, _, false))
         ));
+    }
+
+    #[test]
+    fn stream_metadata_titles_the_playing_station() {
+        let (mut p, log, mut m, mut rng) = setup();
+        let id = m.store.upsert(TrackInfo {
+            path: "http://radio.example/live".into(),
+            ..Default::default()
+        });
+        m.playlists[0].items.insert(0, id);
+        playback::play_item(&mut m, 0, 0);
+        p.start(&m, &mut rng);
+        log.borrow_mut().events.push(Event::Stream {
+            token: 1,
+            name: Some("Night Ferry FM".into()),
+            title: Some("Aster Lane - Porch Light".into()),
+        });
+        let out = p.poll(&mut m, &mut rng);
+        assert!(out.status_changed && out.info_changed);
+        let now = m.now.as_ref().expect("now");
+        assert_eq!(
+            now.stream_title.as_deref(),
+            Some("Aster Lane \u{2013} Porch Light")
+        );
+        assert_eq!(now.info.title, "Night Ferry FM");
+        // A new title only changes the shown text; another play's metadata waits.
+        log.borrow_mut().events.push(Event::Stream {
+            token: 1,
+            name: Some("Night Ferry FM".into()),
+            title: Some("News".into()),
+        });
+        let out = p.poll(&mut m, &mut rng);
+        assert!(out.status_changed && !out.info_changed);
+        assert_eq!(
+            m.now.as_ref().and_then(|n| n.stream_title.as_deref()),
+            Some("News")
+        );
+        log.borrow_mut().events.push(Event::Stream {
+            token: 99,
+            name: None,
+            title: Some("Other".into()),
+        });
+        let out = p.poll(&mut m, &mut rng);
+        assert!(!out.status_changed);
     }
 
     #[test]

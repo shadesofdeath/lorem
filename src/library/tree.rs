@@ -302,6 +302,49 @@ fn cmp_values(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// Appends the Radio branch (README §14.3: favourites, then Browse…) to `nodes`;
+/// returns the Radio node.
+fn push_radio(nodes: &mut Vec<Node>, radio: &[(String, String)]) -> usize {
+    let radio_node = nodes.len();
+    nodes.push(Node {
+        key: Key::Radio,
+        label: "Radio".into(),
+        raw: String::new(),
+        folded: String::new(),
+        detail: String::new(),
+        level: 0,
+        parent: None,
+        children: Vec::new(),
+        leaves: 0,
+        tracks: 0,
+        library: false,
+    });
+    let browse = std::iter::once((String::new(), "Browse\u{2026}".to_string()));
+    for (uuid, name) in radio.iter().cloned().chain(browse) {
+        let n = nodes.len();
+        let key = if uuid.is_empty() {
+            Key::Browse
+        } else {
+            Key::Station(uuid.clone())
+        };
+        nodes.push(Node {
+            key,
+            folded: fold(&name),
+            label: name,
+            raw: uuid,
+            detail: String::new(),
+            level: 1,
+            parent: Some(radio_node),
+            children: Vec::new(),
+            leaves: 0,
+            tracks: 0,
+            library: false,
+        });
+        nodes[radio_node].children.push(n);
+    }
+    radio_node
+}
+
 fn plural(n: u32, one: &str, many: &str) -> String {
     let n_text = crate::util::text::format_thousands(n as u64);
     if n == 1 {
@@ -438,46 +481,28 @@ impl Tree {
                 n.detail = crate::util::text::format_thousands(n.leaves as u64);
             }
         }
-        // Radio: favourites, then Browse….
-        let radio_node = nodes.len();
-        nodes.push(Node {
-            key: Key::Radio,
-            label: "Radio".into(),
-            raw: String::new(),
-            folded: String::new(),
-            detail: String::new(),
-            level: 0,
-            parent: None,
-            children: Vec::new(),
-            leaves: 0,
-            tracks: 0,
-            library: false,
-        });
-        let browse = std::iter::once((String::new(), "Browse\u{2026}".to_string()));
-        for (uuid, name) in radio.iter().cloned().chain(browse) {
-            let n = nodes.len();
-            let key = if uuid.is_empty() {
-                Key::Browse
-            } else {
-                Key::Station(uuid.clone())
-            };
-            nodes.push(Node {
-                key,
-                folded: fold(&name),
-                label: name,
-                raw: uuid,
-                detail: String::new(),
-                level: 1,
-                parent: Some(radio_node),
-                children: Vec::new(),
-                leaves: 0,
-                tracks: 0,
-                library: false,
-            });
-            nodes[radio_node].children.push(n);
-        }
+        let radio_node = push_radio(&mut nodes, radio);
         self.nodes = nodes;
         self.top = vec![0, radio_node];
+    }
+
+    /// New favourite stations (uuid, name): only the Radio branch is rebuilt;
+    /// expansion, selection and a running filter are kept.
+    pub fn set_radio(&mut self, radio: &[(String, String)]) {
+        let Some(&radio_node) = self.top.get(1) else {
+            return;
+        };
+        let selected = self.selected.map(|i| self.nodes[i].key.clone());
+        let mut nodes = std::mem::take(&mut self.nodes);
+        nodes.truncate(radio_node);
+        let radio_node = push_radio(&mut nodes, radio);
+        self.nodes = nodes;
+        self.top = vec![0, radio_node];
+        self.selected = selected.and_then(|k| self.find(&k));
+        if let Some(f) = self.filter.take() {
+            self.apply_filter(&f.query, f.before);
+        }
+        self.refresh_rows();
     }
 
     fn find(&self, key: &Key) -> Option<usize> {

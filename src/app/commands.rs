@@ -78,6 +78,9 @@ pub enum Cmd {
     Capitalize,
     /// Equalizer window › preset list: preset N of the window's list (not bindable).
     EqPreset(u16),
+    /// Radio browser › station menu entry N (not bindable): 0 Play, 1 Add to
+    /// current playlist, 2 favourite on / off, 3 Open homepage, 4 Copy stream URL.
+    RadioMenu(u8),
     LyricsSearch,
     LyricsSaveLrc,
     LyricsEmbed,

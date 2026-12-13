@@ -11,6 +11,11 @@
 //!   fade's length and mixes both (equal power).
 //! * **prefetch** — opens the next track 5 s (or the crossfade length + 1 s) before
 //!   the current one ends.
+//! * Internet radio (§14.1): an `http(s)://` source opens a
+//!   [`StreamDecoder`](super::decoder::stream::StreamDecoder) with its own network
+//!   thread. Its waits for data give up as soon as a play, seek, stop or output command
+//!   is pending (or the engine shuts down), so the decode thread never hangs on the
+//!   network; station name and title changes come as [`Event::Stream`].
 //! * **audio** (MMCSS "Pro Audio") — copies ring → pause/stop/skip fader → volume
 //!   ramp → device, tracks which marker is audible right now (device padding taken
 //!   into account) and publishes the audible token / position through atomics. It
@@ -22,6 +27,7 @@
 //! The UI talks to the engine through [`Backend`]; it is woken by the notifier and
 //! then calls [`Backend::poll`].
 
+use super::decoder::stream::{self, Cancel, StreamDecoder, StreamOpener, WinHttpOpener};
 use super::decoder::{self, DecodeError, Decoder, Spec};
 use super::dsp::channels::ChannelMap;
 use super::dsp::eq::{Equalizer, BAND_COUNT};
@@ -36,7 +42,7 @@ use std::f64::consts::FRAC_PI_2;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -130,6 +136,13 @@ pub enum Event {
         device: DeviceFormat,
         warning: Option<String>,
     },
+    /// Internet radio (§14.1): the station name (`icy-name`) and the current title as
+    /// sent, whenever either changes (the first one right after the stream opened).
+    Stream {
+        token: u64,
+        name: Option<String>,
+        title: Option<String>,
+    },
 }
 
 /// Commands from the UI. Tokens identify play requests (never 0).
@@ -183,6 +196,50 @@ struct Shared {
     ended: AtomicU64,
     wake: WakeEvent,
     notify: Notifier,
+    pending: Arc<Pending>,
+    /// Opens radio streams; WinHTTP unless [`Engine::set_stream_opener`] chose another.
+    opener: Mutex<Option<Arc<dyn StreamOpener>>>,
+}
+
+impl Shared {
+    fn opener(&self) -> Arc<dyn StreamOpener> {
+        let mut opener = self.opener.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(opener.get_or_insert_with(|| Arc::new(WinHttpOpener::new())))
+    }
+}
+
+/// Play, seek, stop and output commands sent by the UI thread and taken by the decode
+/// thread: a stream waiting for data gives up while one is pending (§14.1).
+#[derive(Default)]
+struct Pending {
+    sent: AtomicU64,
+    taken: AtomicU64,
+}
+
+impl Pending {
+    fn send(&self) {
+        self.sent.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn take(&self) {
+        self.taken.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn sent(&self) -> u64 {
+        self.sent.load(Ordering::SeqCst)
+    }
+}
+
+/// Stream waits on the decode thread end while a command is pending.
+fn while_idle(p: &Arc<Pending>) -> Cancel {
+    let p = Arc::clone(p);
+    Arc::new(move || p.sent.load(Ordering::SeqCst) != p.taken.load(Ordering::SeqCst))
+}
+
+/// Stream waits on the prefetch thread end once a command was sent after `gen`.
+fn until_command(p: &Arc<Pending>, gen: u64) -> Cancel {
+    let p = Arc::clone(p);
+    Arc::new(move || p.sent.load(Ordering::SeqCst) != gen)
 }
 
 enum Cmd {
@@ -239,6 +296,8 @@ enum ACmd {
 struct Job {
     token: u64,
     src: Source,
+    /// [`Pending::sent`] when the job was queued.
+    gen: u64,
 }
 
 pub struct Engine {
@@ -262,6 +321,8 @@ impl Engine {
             ended: AtomicU64::new(0),
             wake,
             notify,
+            pending: Arc::default(),
+            opener: Mutex::new(None),
         });
         let (tx, rx) = mpsc::channel::<Cmd>();
         let (atx, arx) = mpsc::channel::<ACmd>();
@@ -286,10 +347,11 @@ impl Engine {
         }
         {
             let back = tx.clone();
+            let shared = Arc::clone(&shared);
             threads.push(spawn(
                 "lorem-prefetch",
                 1024 * 1024,
-                Box::new(move || prefetch_main(jrx, back)),
+                Box::new(move || prefetch_main(jrx, back, shared)),
             )?);
         }
         {
@@ -310,10 +372,22 @@ impl Engine {
             threads,
         })
     }
+
+    /// Opens radio streams with `opener` from the next play on (tests; the default is
+    /// WinHTTP).
+    pub fn set_stream_opener(&mut self, opener: Arc<dyn StreamOpener>) {
+        *self
+            .shared
+            .opener
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(opener);
+    }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        // A stream waiting for data gives up.
+        self.shared.pending.send();
         let _ = self.tx.send(Cmd::Shutdown);
         for t in self.threads.drain(..) {
             let _ = t.join();
@@ -324,6 +398,7 @@ impl Drop for Engine {
 impl Backend for Engine {
     fn play(&mut self, token: u64, src: Source, start_ms: u64, paused: bool) {
         self.shared.paused.store(paused, Ordering::SeqCst);
+        self.shared.pending.send();
         let _ = self.tx.send(Cmd::Play {
             token,
             src,
@@ -336,6 +411,7 @@ impl Backend for Engine {
     }
 
     fn seek(&mut self, token: u64, src: Source, ms: u64) {
+        self.shared.pending.send();
         let _ = self.tx.send(Cmd::Seek { token, src, ms });
     }
 
@@ -345,6 +421,7 @@ impl Backend for Engine {
     }
 
     fn stop(&mut self) {
+        self.shared.pending.send();
         let _ = self.tx.send(Cmd::Stop);
     }
 
@@ -388,25 +465,36 @@ impl Backend for Engine {
     }
 
     fn set_output(&mut self, kind: OutputKind) {
+        self.shared.pending.send();
         let _ = self.tx.send(Cmd::Output(kind));
     }
 }
 
 // ---- prefetch thread ----------------------------------------------------------
 
-fn open_source(src: &Source) -> Result<(Box<dyn Decoder>, u64), DecodeError> {
+/// Opens `src` at `start_ms` from the start of the file. A stream starts live (no
+/// position); its waits while opening end once `cancel` fires, later reads once a
+/// command is pending for the decode thread.
+fn open_source(
+    shared: &Shared,
+    src: &Source,
+    start_ms: u64,
+    cancel: Cancel,
+) -> Result<(Box<dyn Decoder>, u64), DecodeError> {
+    if let Some(url) = src.path.to_str().filter(|p| stream::is_url(p)) {
+        let mut d = StreamDecoder::open(url, shared.opener(), cancel)?;
+        d.set_cancel(while_idle(&shared.pending));
+        return Ok((Box::new(d), 0));
+    }
     let mut d = decoder::open(&src.path)?;
-    let frame = if src.start_ms > 0 {
-        d.seek(src.start_ms)?
-    } else {
-        0
-    };
+    let frame = if start_ms > 0 { d.seek(start_ms)? } else { 0 };
     Ok((d, frame))
 }
 
-fn prefetch_main(jobs: Receiver<Job>, back: Sender<Cmd>) {
+fn prefetch_main(jobs: Receiver<Job>, back: Sender<Cmd>, shared: Arc<Shared>) {
     while let Ok(job) = jobs.recv() {
-        let result = open_source(&job.src);
+        let cancel = until_command(&shared.pending, job.gen);
+        let result = open_source(&shared, &job.src, job.src.start_ms, cancel);
         if back
             .send(Cmd::Prefetched {
                 token: job.token,
@@ -617,7 +705,8 @@ struct Bufs {
 }
 
 /// Decodes up to one chunk of `s` through the chain (ReplayGain → channel map →
-/// equalizer → speed → resampler) and appends the output; false at the end.
+/// equalizer → speed → resampler) and appends the output; false at the end (`s.eof`)
+/// or when a stream gave up waiting for data.
 fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> bool {
     let ch = (s.spec.channels as usize).max(1);
     let mut want = CHUNK;
@@ -632,8 +721,13 @@ fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> b
     if b.input.len() < want * ch {
         b.input.resize(want * ch, 0.0);
     }
-    // A decode error in the middle of a track ends the track (§8.1).
-    let n: usize = s.dec.read(&mut b.input[..want * ch]).unwrap_or_default();
+    let n = match s.dec.read(&mut b.input[..want * ch]) {
+        Ok(n) => n,
+        // A stream gave up waiting for data: a command is pending (no output now).
+        Err(e) if e.is_interrupted() => return false,
+        // A decode error in the middle of a track ends the track (§8.1).
+        Err(_) => 0,
+    };
     if n == 0 {
         s.eof = true;
         return false;
@@ -697,6 +791,9 @@ impl Fading {
                 self.off = 0;
             }
             if !produce(&mut self.stream, &mut self.run, bufs, &mut self.buf) {
+                if !self.stream.eof {
+                    break;
+                }
                 self.run.flush_into(&mut bufs.stretched, &mut self.buf);
                 self.done = true;
             }
@@ -872,14 +969,24 @@ impl DecodeThread {
                 token,
                 src,
                 start_ms,
-            } => self.play(token, src, start_ms),
+            } => {
+                self.shared.pending.take();
+                self.play(token, src, start_ms);
+            }
             Cmd::SetNext(n) => self.set_next(n),
-            Cmd::Seek { token, src, ms } => self.seek(token, src, ms),
-            Cmd::Stop => self.stop(),
+            Cmd::Seek { token, src, ms } => {
+                self.shared.pending.take();
+                self.seek(token, src, ms);
+            }
+            Cmd::Stop => {
+                self.shared.pending.take();
+                self.stop();
+            }
             Cmd::Prefetched { token, result } => self.prefetched(token, result),
             Cmd::Gain { token, gain } => self.set_gain(token, gain),
             Cmd::Dsp(dsp) => self.set_dsp(dsp),
             Cmd::Output(kind) => {
+                self.shared.pending.take();
                 self.exclusive = false;
                 self.open_hint = None;
                 let _ = self.atx.send(ACmd::Kind(kind));
@@ -975,11 +1082,8 @@ impl DecodeThread {
         self.fading = None;
         self.draining = None;
         let abs = src.start_ms + start_ms;
-        let opened = decoder::open(&src.path).and_then(|mut d| {
-            let f = if abs > 0 { d.seek(abs)? } else { 0 };
-            Ok((d, f))
-        });
-        let (dec, frame) = match opened {
+        let cancel = while_idle(&self.shared.pending);
+        let (dec, frame) = match open_source(&self.shared, &src, abs, cancel) {
             Ok(x) => x,
             Err(e) => {
                 if let Some(r) = self.ring.as_ref() {
@@ -987,7 +1091,10 @@ impl DecodeThread {
                 }
                 self.outbuf.clear();
                 self.out_off = 0;
-                self.emit(Event::Error { token, reason: e.0 });
+                // An interrupted stream open is superseded by the pending command.
+                if !e.is_interrupted() {
+                    self.emit(Event::Error { token, reason: e.0 });
+                }
                 return;
             }
         };
@@ -1153,6 +1260,8 @@ impl DecodeThread {
         };
         match result {
             Ok((dec, frame)) => self.next = Next::Ready(t, s, dec, frame),
+            // A stream open gave up for a command: asked for again later.
+            Err(e) if e.is_interrupted() => self.next = Next::Wanted(t, s),
             Err(e) => {
                 self.next = Next::Failed(t);
                 self.emit(Event::Error {
@@ -1172,6 +1281,7 @@ impl DecodeThread {
                     .send(Job {
                         token: t,
                         src: s.clone(),
+                        gen: self.shared.pending.sent(),
                     })
                     .is_ok()
                 {
@@ -1242,6 +1352,22 @@ impl DecodeThread {
         }
         self.decode_chunk();
         self.push_pending();
+        self.stream_meta();
+    }
+
+    /// Reports station name / title changes of the current stream (§14.1).
+    fn stream_meta(&mut self) {
+        let Some(cur) = self.cur.as_mut() else {
+            return;
+        };
+        let token = cur.token;
+        if let Some(m) = cur.dec.take_stream_meta() {
+            self.emit(Event::Stream {
+                token,
+                name: m.name,
+                title: m.title,
+            });
+        }
     }
 
     fn decode_chunk(&mut self) {

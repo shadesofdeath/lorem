@@ -396,6 +396,69 @@ pub fn build() -> Demo {
     }
 }
 
+/// Demo radio stations (`--dialog radio`, §14.2): fictional names and
+/// `example.com` URLs, ordered by clicks (the Top clicks answer). Signal Garden
+/// is an HLS stream; Orchard Gate Folk has no homepage.
+pub fn demo_stations() -> Vec<crate::radio::browser::Station> {
+    // name | country | tags | codec | kbit/s | votes | clicks [| hls | no-homepage]
+    const STATIONS: [&str; 12] = [
+        "Lantern Coast Radio|GB|ambient,chillout,downtempo|MP3|128|4210|9876",
+        "Velvet Static 88|NL|indie,alternative,rock|AAC|192|3105|8540",
+        "Northbound Jazz Lounge|US|jazz,lounge,smooth jazz|MP3|320|2988|7932",
+        "Copperline Classics|DE|classical,orchestral,opera|OGG|256|2410|6611",
+        "Glasshouse Ambient|NO|ambient,drone,space|AAC|96|1877|5480",
+        "Tidewater Talk|IE|news,talk,local|MP3|64|1210|4902",
+        "Signal Garden|SE|electronic,house,techno|AAC|0|1560|4377|hls",
+        "Paper Satellite Radio|CA|pop,80s,90s|MP3|192|998|3864",
+        "Orchard Gate Folk|FR|folk,acoustic,singer-songwriter|MP3|128|845|3120|no-homepage",
+        "Midnight Ferry Blues|AU|blues,soul|AAC+|64|702|2741",
+        "Low Tide Beats|JP|lofi,hip-hop,chill|OGG|160|1344|2205",
+        "Quiet Engine Radio|TR|rock,classic rock|MP3|256|512|1980",
+    ];
+    STATIONS
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let f: Vec<&str> = row.split('|').collect();
+            let field = |k: usize| f.get(k).copied().unwrap_or_default();
+            let num = |k: usize| field(k).parse::<i64>().unwrap_or(0);
+            let hls = f.contains(&"hls");
+            let slug = field(0).to_ascii_lowercase().replace(' ', "-");
+            let url = format!("https://stream.example.com/{slug}");
+            crate::radio::browser::Station {
+                uuid: format!("00000000-0000-4000-8000-{:012}", i + 1),
+                name: field(0).to_string(),
+                url_resolved: if hls {
+                    format!("{url}/playlist.m3u8")
+                } else {
+                    format!("{url}/live")
+                },
+                url,
+                homepage: if f.contains(&"no-homepage") {
+                    String::new()
+                } else {
+                    format!("https://example.com/{slug}")
+                },
+                tags: field(2).to_string(),
+                countrycode: field(1).to_string(),
+                language: String::new(),
+                codec: field(3).to_string(),
+                bitrate: u32::try_from(num(4)).unwrap_or(0),
+                votes: num(5),
+                clickcount: num(6),
+                hls,
+                lastcheckok: true,
+            }
+        })
+        .collect()
+}
+
+/// Favourites of the demo stations (Lantern Coast Radio, Copperline Classics).
+pub const DEMO_RADIO_FAVORITES: [&str; 2] = [
+    "00000000-0000-4000-8000-000000000001",
+    "00000000-0000-4000-8000-000000000004",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,5 +489,19 @@ mod tests {
             .map(|t| (t.album_artist.clone(), t.album.clone()))
             .collect();
         assert_eq!(albums.len(), 16);
+    }
+
+    #[test]
+    fn demo_radio_stations() {
+        let v = demo_stations();
+        assert_eq!(v.len(), 12);
+        assert!(v.windows(2).all(|w| w[0].clickcount > w[1].clickcount));
+        assert_eq!(v.iter().filter(|s| s.hls).count(), 1);
+        assert!(v
+            .iter()
+            .all(|s| s.stream_url().starts_with("https://stream.example.com/")));
+        for f in DEMO_RADIO_FAVORITES {
+            assert!(v.iter().any(|s| s.uuid == f), "{f}");
+        }
     }
 }

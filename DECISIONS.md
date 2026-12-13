@@ -366,3 +366,49 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 11] Playback › Speed › Custom…: 320×124 sabit pencere ("Playback Speed"), slider 0.50–2.00× 0.05 adım, değer sağ üstte, uçlar altta, OK · Cancel; değişiklik anında duyulur, OK tutar, Cancel/Esc/kapatma açılıştaki hıza döner; ←/↓ −0.05, →/↑ +0.05, PgDn/PgUp ∓0.25, Home 0.50, End 2.00, tekerlek 0.05 — README yalnız "Custom…" diyor; en küçük kullanışlı diyalog.
 - [Faz 11] ReplayGain ayarı ya da çalan dosyanın etiketi değişince çalan parçanın kazancı hemen yenilenir, sıradaki yeniden hazırlanır; "Scan as albums"ta albümü boş parçalara yalnız track değerleri yazılır.
 - [Faz 11] TODO(Faz 5) çözüldü: CUE alt parçaları M3U8'de "path#N" + "#EXTLOREM-REGION" satırıyla saklanıyor ve geri yükleniyor.
+- [Faz 12] "Radio" playlist'i: Radio browser'dan veya ağaçtan başlatılan istasyon "Radio" adlı normal bir sekmenin tek öğesi olur (yoksa açılır, varsa içeriği tek undo adımıyla değiştirilir ve sekme gösterilir); sekme diğerleri gibi kaydedilir — README "geçici playlist" diyor ama yeniden açılışta son istasyonu kaybetmemek ve "Library Selection" ile aynı davranmak daha tutarlı.
+- [Faz 12] İstasyon öğesi: yol = `url_resolved` (boşsa `url`), başlık = istasyon adı, codec/bitrate API'den; süre 0 olduğundan Duration sütunu `—`, M3U8'de `#EXTINF:-1,<ad>`.
+- [Faz 12] Tıklama sayacı: tarayıcı/ağaç başlatmaları uuid ile doğrudan; playlist'ten başlatılan akışlar URL ile favorilerde, sonra son çalınanlarda aranır ve bulunursa sayılır (aynı başlatma için tek istek); uuid'siz istasyonlar (Add location) sayılmaz ve Recently played'e girmez.
+- [Faz 12] Recently played en fazla 100 istasyon tutar (en eskiler silinir); aynı istasyon yeniden çalınınca başa gelir.
+- [Faz 12] Ülke/etiket listeleri `%LOCALAPPDATA%\Lorem\radio\countries.tsv` ve `tags.tsv` dosyalarında 24 saat önbelleklenir; süresi geçmiş önbellek ağ hatasında yedek olarak kullanılır.
+- [Faz 12] Radio servis iş parçacığı yalnızca en yeni istasyon isteğini çalıştırır (art arda aramalar birleşir; sıra numarası eski yanıtları ayıklar); öncelik: DB yazımları → istasyon isteği → listeler → tıklama istekleri.
+- [Faz 12] Add location: yalnızca `http://`/`https://` ve boş olmayan bir sunucu adı kabul edilir, boşluk içeren adres reddedilir; geçerli olana kadar OK devre dışı ve altında ipucu satırı; adres aktif playlist'e (salt okunursa ilk düzenlenebilir olana) eklenir.
+- [Faz 12] Başlığı olmayan akış öğesi tam adresi gösterir (dosya adı yerine); ICY `icy-name` geldiğinde başlıksız öğe istasyon adını alır ve satır güncellenir.
+- [Faz 12] ICY `StreamTitle='Artist - Title'` → `Artist – Title` (en dash); boş StreamTitle başlığı temizler ve istasyon adına dönülür.
+- [Faz 12] Open homepage yalnızca `http://`/`https://` adreslerini varsayılan tarayıcıda açar (istasyon verisi program başlatamasın diye); Copy stream URL panoya düz metin koyar.
+- [Faz 12] HLS istasyonu çalma/ekleme isteği reddedilir ve durum çubuğunda "HLS streams are not supported" görünür.
+- [Faz 12] Radio browser'da bit hızı ve oy sayısı 0 ise hücre boş kalır — veritabanından gelen Favorites/Recently played listeleri bunları saklamıyor (§19 şeması), "0" yanıltıcı olurdu.
+- [Faz 12] Radio browser kendi Recently played / Favorites listelerini veritabanından okur; uygulama açılışta favorileri bir kez yükler, ağacın Radio dalı her favori değişikliğinde yalnız o dal yeniden kurularak güncellenir (açık/seçili düğümler ve filtre korunur).
+- [Faz 12] Radio servisi açılamazsa (ör. demo fikstürü) arama ve listeler "No connection" ile yanıtlanır — pencere her durumda kullanılabilir kalır.
+- [Faz 12] İstasyon adı kutusu: dar pencerede 240'tan 100 px'e kadar küçülür, diğer genişlikler §14.2'deki gibi sabit — 700 px en küçük genişlikte üst satırın sığması için.
+- [Faz 12] Order combo'su "Order: Clicks" biçiminde gösterilir — etiket olmadan sıralama ölçütü olduğu anlaşılmıyor.
+- [Faz 12] Kutular `control.bg` kullanır (Lyrics search gibi), ipucu metinleri "Station name" / "Tag" — combo'larla aynı görünsün, etiket yeri kalmadığı için ipucu yeterli.
+- [Faz 12] Sonuç listesi Library search'teki çalma listesi görünümünde: kaydırma çubuğu hep görünür, satır hover'ı, liste odaktayken odak çerçevesi — §14.2 "çalma listesi görünümü" diyor, mevcut örnek bu.
+- [Faz 12] Tags sütunu daralarak (en az 60) Name'in en az 120 px kalmasını sağlar — en küçük pencerede istasyon adı okunur kalsın.
+- [Faz 12] Country sütunu ülke kodunu (büyük harf) gösterir — 64 px'e ülke adı sığmaz.
+- [Faz 12] Favori yıldızı tıklayınca hemen değişir, uygulama `set_favorites` ile doğrular — ağ/veritabanı gecikmesi arayüzü bekletmesin.
+- [Faz 12] HLS satırları `text.disabled`; etkin seçimde okunurluk için `selection.text` — seçili satırda soluk metin görünmüyor.
+- [Faz 12] Combo listeleri ve etiket önerileri için menü renklerinde, kaydırılabilir (12 satır) özel açılır liste; ülke/etiket istasyon sayıları sağda — menü yığınında kaydırma yok, ülke listesi 200 kadar olabiliyor.
+- [Faz 12] Etiket önerileri: önce baştan eşleşenler, sonra içerenler, istasyon sayısına göre, en çok 30; boş kutuda Aşağı ok en çok kullanılanları açar; seçmek yalnızca kutuyu doldurur, aramayı Search/Enter başlatır — §14.2 "basit, sağlam" diyor.
+- [Faz 12] Pencere `start()` ile açılır: `RadioLists` ister ve Top clicks'i yükler — boş bir pencere yerine hemen içerik görünsün, ülke/etiket listeleri tek istekle gelsin.
+- [Faz 12] İstasyon menüsü ayraçlarla gruplanır, Play kalın; sağ tuş bırakılınca açılır, klavye menüsü satırın x+40 noktasında — çalma listesi menüsüyle aynı davranış.
+- [Faz 12] Yeni arama listeyi boşaltıp "Searching…" gösterir, sonuç gelince ilk satır seçilir; combo değişiklikleri yalnızca Search ile uygulanır — eski sonuçlarla yeni istek karışmasın.
+- [Faz 12] Ülkeler ada göre sıralanır, kodu olmayanlar atlanır; yeni liste gelince seçili ülke korunur — kodsuz ülkeyle arama yapılamaz.
+- [Faz 12] `DialogMenu::open_at` ve `Cmd::RadioMenu(u8)` eklendi — diyalog içi bağlam menüsü bir noktaya açılmalı, menü öğeleri Cmd üzerinden döner.
+- [Faz 12] HLS tespiti: içerik gövdesindeki `#EXT-X-` etiketlerine bakılarak — README düz .m3u8 listelerinin çözülmesini istiyor; uzantı tek başına HLS demek değil.
+- [Faz 12] Akış biçimi: karar baytlardan (MPEG/ADTS çerçeve zinciri, OggS/fLaC/OpusHead) verilir; Content-Type ve uzantı yalnızca deneme sırasını belirler — istasyonlar sık sık yanlış tür gönderiyor.
+- [Faz 12] ADTS düzeltici (AdtsFix): MPEG-2 ve CRC'li ADTS çerçeveleri 0xFFF1 başlığa çevrilip CRC'leri atılır — Symphonia AdtsReader yalnızca 0xFFF1/CRC'siz çerçeveleri tanıyor.
+- [Faz 12] Gapless akışlarda kapalı: MP3 Xing kırpması yok, Opus pre-skip her bağlantıda/halkada düşülür, sonda kırpma yok — canlı yayının sonu yok, yeniden bağlantıda ortadan başlanıyor.
+- [Faz 12] Zincirli Ogg: aynı okuyucuyla yeni halkaya geçilir, yorum etiketlerinden "Sanatçı - Başlık" bildirilir; kodek/kanal/örnekleme hızı değişirse "stream format changed" — Icecast Ogg istasyonları başlığı böyle değiştiriyor.
+- [Faz 12] Bit hızı: varsa icy-br, yoksa ilk paketin boyutundan tahmin — akışta dosya uzunluğu yok.
+- [Faz 12] Yeniden bağlanma: kopan bağlantı 2/4/8 sn sonra en çok 3 kez açılır; ön tampon kadar ses getiren bir yeniden bağlantı sayacı sıfırlar; ilk bağlantı hatası yeniden denenmez; Content-Length'i tam gelmiş yanıt yeniden açılmaz — uzun yayında ara sıra kopma akışı bitirmesin, hatalı adres ise hemen hata versin.
+- [Faz 12] Ses vermeden biten bağlantı atlanır (yeniden bağlantıya geçilir); okuyucusu bağlantının sonundan önce duran parça kalan veride yeniden açılır; her açılış en az bir paket çözer — sonsuz döngü olmasın, bozuk ara parça akışı öldürmesin.
+- [Faz 12] Kesme: UI tarafı play/seek/stop/çıkış/kapanmada `Pending.sent`, çözme iş parçacığı komutu aldığında `taken` sayacını artırır; akış beklemeleri 50 ms'de bir `sent != taken` (ön yüklemede `sent != gen`) bakar — kilitsiz, zehirlenmeyen, kanal yapısını değiştirmeyen en küçük çözüm.
+- [Faz 12] Kesilen bekleme ayrı `DecodeError::interrupted()` döner; motor bunu sessizce yutar (Error olayı yok, parça bitmez); kesilen ön yükleme `Next::Wanted`'a döner ve sonra yeniden istenir; kesmede o ana dek çözülen kısmi çıktı teslim edilir — UI her zaman yanıt verir.
+- [Faz 12] Takılan akış `read` içinde bekler; yalnız play/seek/stop/çıkış/kapanma keser, ses/duraklatma atomik olduğundan çalışmaya devam eder — çıkış o sırada sessizlik üretir.
+- [Faz 12] Ağ iş parçacığı ayrık (detached) çalışır, `closed` bayrağıyla biter — WinHTTP'nin bloklayan çağrıları iptal edilemiyor, kapanış beklememeli.
+- [Faz 12] Akışlar başlangıç konumunu yok sayar, `seek` hata döner; motorun mevcut seek yolu bu durumda play ile yeniden açar (canlı yayına yeniden bağlanır) — canlı yayında konum yok.
+- [Faz 12] Çalma listesi: en çok 64 KiB, girdiler sırayla denenir, bir iç içe düzey; hepsi başarısızsa ilk hata bildirilir — ilk girdisi ölü listeler yaygın.
+- [Faz 12] Başlık: boş StreamTitle → `None`; sonraki bağlantıda icy-name yoksa önceki ad korunur; başlık çözme anında bildirilir (duyulduğu anda değil, ≤ ~1 sn önde) — ses halkasına işaret eklemek kapsam dışı.
+- [Faz 12] HE-AAC akışlarında yalnız AAC-LC çekirdeği çözülür (SBR yok, tiz kısım eksik) — Symphonia'da SBR yok, Media Foundation aranabilir kaynak istiyor.
+- [Faz 12] Ön yüklenen (gapless geçiş için önceden açılan) istasyonun ICY bilgisi saklanır, o parça başladığında uygulanır — açılışta gelen ad/başlık kaybolmasın.

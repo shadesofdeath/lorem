@@ -1,13 +1,50 @@
-//! Shell helpers: Show in Explorer (§6.4, §15).
+//! Shell helpers: Show in Explorer (§6.4, §15), opening web pages (§14.2).
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use windows::core::PCWSTR;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName};
+use windows::Win32::UI::Shell::{
+    ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteW,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-use super::{wide_os, SysResult};
+use super::{wide, wide_os, SysError, SysResult};
+
+/// Opens an `http://` / `https://` address in the default browser (Radio browser ›
+/// Open homepage). Other schemes are refused, so a station's data can never start a
+/// program.
+pub fn open_url(url: &str) -> SysResult<()> {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err(SysError::msg("not a web address"));
+    }
+    let target = wide(url);
+    let verb = wide("open");
+    // SAFETY: both strings are NUL-terminated and outlive the call; no window owns
+    // the operation (NULL HWND) and the remaining parameters are optional.
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecute returns a value greater than 32 on success.
+    if r.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(SysError::msg(format!(
+            "cannot open the page (error {})",
+            r.0 as isize
+        )))
+    }
+}
 
 /// Opens Explorer on the folder containing `path` (a file or a folder) and selects
 /// it; an Explorer window already showing that folder is reused. Fails if the item

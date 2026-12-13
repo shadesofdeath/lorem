@@ -31,6 +31,7 @@ mod edit;
 mod library;
 mod lyrics;
 mod persist;
+mod radio;
 mod tags;
 mod transfer;
 mod tree;
@@ -145,6 +146,12 @@ pub struct Effects {
     /// The output device failed: the platform layer moves to another device or
     /// shows the error (§8.1).
     pub device_error: Option<String>,
+    /// A radio station was started by the user: Recently played and the
+    /// radio-browser click counter (README §14.2).
+    pub radio_played: Option<crate::radio::browser::Station>,
+    /// A stream item started from a playlist (its URL): counted as a station start
+    /// when it belongs to a known station.
+    pub stream_started: Option<String>,
     /// Show or hide the native EDIT used to rename a tab.
     pub inline_edit: Option<InlineEdit>,
     /// Background loads for the window layer's loader (drops, paste).
@@ -309,6 +316,8 @@ pub struct Controller {
     /// Layout A's Lyrics window is open: its text area (its own client pixels).
     pub lyrics_window: Option<Rect>,
     lyr: lyrics::LyricsTrack,
+    /// Favourite radio stations (README §14.3: the tree's Radio branch).
+    pub radio_favs: Vec<crate::radio::browser::Station>,
 }
 
 fn default_clock() -> u64 {
@@ -355,6 +364,7 @@ impl Controller {
             lyrics_prefetch_on: true,
             lyrics_window: None,
             lyr: lyrics::LyricsTrack::default(),
+            radio_favs: Vec::new(),
         };
         c.ensure_playlist_ids();
         c
@@ -2136,6 +2146,7 @@ impl Controller {
             self.player.stop();
         } else if started {
             self.player.start(&self.m, &mut self.rng);
+            self.note_stream_start();
         } else {
             self.player.pause(&self.m, &mut self.rng);
         }
@@ -2179,6 +2190,7 @@ impl Controller {
             self.dirty(self.f.rows);
         }
         if out.track_changed {
+            self.note_stream_start();
             self.after_playback(gfx);
         } else if out.status_changed {
             self.dirty(self.f.toolbar.seek);

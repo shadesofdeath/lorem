@@ -24,6 +24,7 @@
 use super::query::{self, Compiled, SqlValue};
 use super::track::TrackInfo;
 use super::tree::{Entry, Pick, View};
+use crate::radio::browser::Station;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{
@@ -992,6 +993,161 @@ impl Db {
     }
 }
 
+// -- Radio favourites and recently played (README §10.1, §14.2) -----------------------
+
+/// Recently played stations kept (README §14.2 "Recently played").
+pub const RADIO_RECENT_MAX: usize = 100;
+
+impl Db {
+    /// Favourite stations, oldest first (the order they were added).
+    pub fn radio_favorites(&self) -> Result<Vec<Station>, String> {
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT uuid, name, url, codec, bitrate, countrycode, tags                  FROM radio_favorites ORDER BY added, rowid",
+            )
+            .db()?;
+        let rows = st
+            .query_map([], |r| {
+                let url = r.get::<_, Option<String>>(2)?.unwrap_or_default();
+                Ok(Station {
+                    uuid: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    name: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    hls: crate::radio::icy::is_hls_url(&url),
+                    url_resolved: url.clone(),
+                    url,
+                    codec: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    bitrate: r
+                        .get::<_, Option<i64>>(4)?
+                        .map_or(0, |b| u32::try_from(b).unwrap_or(0)),
+                    countrycode: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    tags: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                    ..Station::default()
+                })
+            })
+            .db()?;
+        rows.collect::<Result<Vec<_>, _>>().db()
+    }
+
+    /// Adds `s` to the favourites (an existing entry keeps its place and gets the new
+    /// details).
+    pub fn add_radio_favorite(&self, s: &Station, now_unix: i64) -> Result<(), String> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO radio_favorites(uuid, name, url, codec, bitrate, countrycode, tags, added)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(uuid) DO UPDATE SET name = excluded.name, url = excluded.url,
+                   codec = excluded.codec, bitrate = excluded.bitrate,
+                   countrycode = excluded.countrycode, tags = excluded.tags",
+            )
+            .db()?
+            .execute(params![
+                s.uuid,
+                s.name,
+                s.stream_url(),
+                s.codec,
+                i64::from(s.bitrate),
+                s.countrycode,
+                s.tags,
+                now_unix
+            ])
+            .db()?;
+        Ok(())
+    }
+
+    pub fn remove_radio_favorite(&self, uuid: &str) -> Result<(), String> {
+        self.conn
+            .prepare_cached("DELETE FROM radio_favorites WHERE uuid = ?1")
+            .db()?
+            .execute([uuid])
+            .db()?;
+        Ok(())
+    }
+
+    /// Recently played stations, newest first (at most [`RADIO_RECENT_MAX`]).
+    pub fn radio_recent(&self) -> Result<Vec<Station>, String> {
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT uuid, name, url FROM radio_recent ORDER BY played_at DESC, rowid DESC LIMIT ?1",
+            )
+            .db()?;
+        let rows = st
+            .query_map([RADIO_RECENT_MAX as i64], |r| {
+                let url = r.get::<_, Option<String>>(2)?.unwrap_or_default();
+                Ok(Station {
+                    uuid: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    name: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    hls: crate::radio::icy::is_hls_url(&url),
+                    url_resolved: url.clone(),
+                    url,
+                    ..Station::default()
+                })
+            })
+            .db()?;
+        rows.collect::<Result<Vec<_>, _>>().db()
+    }
+
+    /// The station (uuid, name) streamed from `url`: a favourite, else a recently
+    /// played one (a station item started from a playlist counts as a start too).
+    pub fn radio_station_by_url(&self, url: &str) -> Result<Option<(String, String)>, String> {
+        for sql in [
+            "SELECT uuid, name FROM radio_favorites WHERE url = ?1 LIMIT 1",
+            "SELECT uuid, name FROM radio_recent WHERE url = ?1 ORDER BY played_at DESC LIMIT 1",
+        ] {
+            let found = self
+                .conn
+                .prepare_cached(sql)
+                .db()?
+                .query_row([url], |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                        r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    ))
+                })
+                .optional()
+                .db()?;
+            if let Some(f) = found.filter(|(uuid, _)| !uuid.is_empty()) {
+                return Ok(Some(f));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Records a start of station `uuid`, keeping the newest [`RADIO_RECENT_MAX`].
+    pub fn add_radio_recent(
+        &self,
+        uuid: &str,
+        name: &str,
+        url: &str,
+        now_unix: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO radio_recent(uuid, name, url, played_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(uuid) DO UPDATE SET name = excluded.name, url = excluded.url,
+                   played_at = excluded.played_at",
+            )
+            .db()?
+            .execute(params![uuid, name, url, now_unix])
+            .db()?;
+        self.conn
+            .prepare_cached(
+                "DELETE FROM radio_recent WHERE uuid NOT IN
+                 (SELECT uuid FROM radio_recent ORDER BY played_at DESC, rowid DESC LIMIT ?1)",
+            )
+            .db()?
+            .execute([RADIO_RECENT_MAX as i64])
+            .db()?;
+        Ok(())
+    }
+
+    /// Preferences › Radio "clear recently played"; returns the rows removed.
+    pub fn clear_radio_recent(&self) -> Result<usize, String> {
+        self.conn.execute("DELETE FROM radio_recent", []).db()
+    }
+}
+
 // -- Internals ----------------------------------------------------------------------
 
 /// Short error text for database failures.
@@ -1753,6 +1909,77 @@ mod tests {
     use super::*;
     use crate::library::query::compile;
     use std::path::PathBuf;
+
+    fn station(uuid: &str, name: &str, url: &str) -> Station {
+        Station {
+            uuid: uuid.into(),
+            name: name.into(),
+            url: url.into(),
+            codec: "MP3".into(),
+            bitrate: 128,
+            countrycode: "TR".into(),
+            tags: "jazz,night".into(),
+            ..Station::default()
+        }
+    }
+
+    #[test]
+    fn radio_favorites_and_recent() {
+        let db = mem();
+        assert!(db.radio_favorites().expect("favs").is_empty());
+        let a = station("a", "Alpha", "http://a.example/stream");
+        let mut b = station("b", "Beta", "http://b.example/live.m3u8");
+        b.url_resolved = "http://b.example/live.m3u8".into();
+        db.add_radio_favorite(&a, NOW).expect("add a");
+        db.add_radio_favorite(&b, NOW + 1).expect("add b");
+        // Updating keeps the place.
+        let mut a2 = a.clone();
+        a2.name = "Alpha FM".into();
+        db.add_radio_favorite(&a2, NOW + 5).expect("update a");
+        let favs = db.radio_favorites().expect("favs");
+        assert_eq!(
+            favs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["Alpha FM", "Beta"]
+        );
+        assert_eq!(favs[0].stream_url(), "http://a.example/stream");
+        assert_eq!((favs[0].bitrate, favs[0].codec.as_str()), (128, "MP3"));
+        assert_eq!(favs[0].tags, "jazz,night");
+        assert!(!favs[0].hls);
+        assert!(favs[1].hls, "HLS by URL");
+        db.remove_radio_favorite("a").expect("remove");
+        assert_eq!(db.radio_favorites().expect("favs").len(), 1);
+
+        for i in 0..(RADIO_RECENT_MAX as i64 + 5) {
+            let id = format!("s{i}");
+            db.add_radio_recent(&id, &id, "http://x.example/", NOW + i)
+                .expect("recent");
+        }
+        db.add_radio_recent("s3", "Three", "http://3.example/", NOW + 1000)
+            .expect("again");
+        let recent = db.radio_recent().expect("recent");
+        assert_eq!(recent.len(), RADIO_RECENT_MAX);
+        assert_eq!(recent[0].uuid, "s3");
+        assert_eq!(recent[0].name, "Three");
+        assert_eq!(recent[1].uuid, format!("s{}", RADIO_RECENT_MAX as i64 + 4));
+        // Stations by stream URL: favourites first, then the newest recent one.
+        assert_eq!(
+            db.radio_station_by_url("http://b.example/live.m3u8")
+                .expect("by url"),
+            Some(("b".to_string(), "Beta".to_string()))
+        );
+        assert_eq!(
+            db.radio_station_by_url("http://3.example/")
+                .expect("by url"),
+            Some(("s3".to_string(), "Three".to_string()))
+        );
+        assert_eq!(
+            db.radio_station_by_url("http://none.example/")
+                .expect("by url"),
+            None
+        );
+        assert_eq!(db.clear_radio_recent().expect("clear"), RADIO_RECENT_MAX);
+        assert!(db.radio_recent().expect("recent").is_empty());
+    }
 
     const NOW: i64 = 1_700_000_000;
 
