@@ -1040,6 +1040,8 @@ impl Gui {
         // Native menus (the tray menu) follow the effective theme too; this
         // runs at start-up, on View › Theme and when Windows' mode changes.
         crate::sys::darkmode::set_native_menus_dark(t.dark);
+        // Rounded popups (Windows 11) get DWM's border in the menu border colour.
+        window::set_popup_border(t.menu_border);
     }
 
     fn set_scale(&mut self, scale: f32) {

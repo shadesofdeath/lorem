@@ -306,6 +306,9 @@ struct WinData {
     /// Per-child EDIT colours: (child HWND, text, background, brush).
     ctl_overrides: Vec<(isize, u32, u32, isize)>,
     popup: bool,
+    /// An opaque popup that Windows 11 draws with rounded corners and its own
+    /// 1 px border ([`set_popup_border`]).
+    rounded: bool,
     /// Size grip in client pixels: reported as `HTBOTTOMRIGHT` (empty = none).
     grip: Rect,
 }
@@ -324,6 +327,8 @@ thread_local! {
     static PAINT_DC: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
     /// Rectangles of that paint's update region (client pixels).
     static PAINT_RECTS: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
+    /// DWM border colour (COLORREF) of rounded popups, see [`set_popup_border`].
+    static POPUP_BORDER: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// The rectangle that needs repainting during [`Event::Paint`] (client pixels).
@@ -731,7 +736,66 @@ pub fn create(spec: &WindowSpec) -> SysResult<WindowId> {
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
         }
     }
+    if let WindowKind::Popup { transparent: false } = spec.kind {
+        if round_popup(hwnd) {
+            WINDATA.with(|m| {
+                if let Some(d) = m.borrow_mut().get_mut(&id.0) {
+                    d.rounded = true;
+                }
+            });
+            if let Some(cr) = POPUP_BORDER.with(|c| c.get()) {
+                popup_border_attr(hwnd, cr);
+            }
+        }
+    }
     Ok(id)
+}
+
+/// Asks DWM for small rounded corners (Windows 11, `DWMWA_WINDOW_CORNER_PREFERENCE`
+/// 33 = `DWMWCP_ROUNDSMALL`), as the system's own menus and tooltips have; false
+/// where the attribute is unknown (Windows 10), and the popup stays square.
+fn round_popup(hwnd: HWND) -> bool {
+    let pref: u32 = 3;
+    // SAFETY: the attribute value is a plain 4-byte integer.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(33),
+            &pref as *const u32 as *const core::ffi::c_void,
+            4,
+        )
+        .is_ok()
+    }
+}
+
+fn popup_border_attr(hwnd: HWND, colorref: u32) {
+    // SAFETY: `DWMWA_BORDER_COLOR` (34) takes a 4-byte COLORREF.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(34),
+            &colorref as *const u32 as *const core::ffi::c_void,
+            4,
+        );
+    }
+}
+
+/// Colour of the 1 px border DWM draws around rounded popups (the theme's menu
+/// border): it lies over the popup's own frame, which the rounded corners clip.
+/// Applies to open popups and to those created later.
+pub fn set_popup_border(color: Color) {
+    let cr = (color.r as u32) | ((color.g as u32) << 8) | ((color.b as u32) << 16);
+    POPUP_BORDER.with(|c| c.set(Some(cr)));
+    let rounded: Vec<isize> = WINDATA.with(|m| {
+        m.borrow()
+            .iter()
+            .filter(|(_, d)| d.rounded)
+            .map(|(&h, _)| h)
+            .collect()
+    });
+    for h in rounded {
+        popup_border_attr(HWND(h as *mut core::ffi::c_void), cr);
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
