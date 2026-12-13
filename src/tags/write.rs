@@ -1,6 +1,7 @@
 //! Tag writing (README §11, Properties §7.7): field edits applied to the file's primary
 //! tag; everything else (other fields, pictures, lyrics, ReplayGain, other tag types)
-//! stays. An existing ID3v1 tag is updated to match.
+//! stays. An existing ID3v1 tag is updated to match. Ratings and play counts
+//! ([`Edit::Stats`]) follow the conventions of [`super::stats`].
 
 use super::fields::{self, FieldMap, ALBUM, ARTIST, COMMENT, DATE, GENRE, TITLE, TRACK};
 use super::native::{self, LoadError, Native};
@@ -42,6 +43,13 @@ pub enum Edit {
     },
     /// Removes the four ReplayGain items.
     RemoveReplayGain,
+    /// Rating (1–5 stars, more is taken as 5) and play count, written in the
+    /// conventions of [`super::stats`]: `None` leaves a value as it is, `Some(0)`
+    /// removes it. Of several such edits, a later value replaces an earlier one.
+    Stats {
+        rating: Option<u8>,
+        play_count: Option<u32>,
+    },
 }
 
 /// The ReplayGain item changes of `edits` (the last ReplayGain edit wins).
@@ -62,6 +70,18 @@ fn replaygain_changes(edits: &[Edit]) -> Option<Vec<(&'static str, Option<String
         }
         Edit::RemoveReplayGain => Some(keys.iter().map(|k| (*k, None)).collect()),
         _ => None,
+    })
+}
+
+/// The rating and play count of the `Stats` edits: a later value replaces an earlier
+/// one, a later `None` keeps it.
+fn stats_changes(edits: &[Edit]) -> Option<(Option<u8>, Option<u32>)> {
+    edits.iter().fold(None, |acc, e| match e {
+        Edit::Stats { rating, play_count } => {
+            let (r, p) = acc.unwrap_or((None, None));
+            Some((rating.or(r), play_count.or(p)))
+        }
+        _ => acc,
     })
 }
 
@@ -107,7 +127,8 @@ fn apply_edit(map: &mut FieldMap, edit: &Edit) -> Result<(), String> {
         Edit::Cover { .. }
         | Edit::Lyrics { .. }
         | Edit::ReplayGain { .. }
-        | Edit::RemoveReplayGain => return Ok(()),
+        | Edit::RemoveReplayGain
+        | Edit::Stats { .. } => return Ok(()),
     };
     let Some(name) = fields::canonical_name(raw) else {
         return Err(native::write_err(t!("tagedit.invalid_name", name = raw)));
@@ -158,6 +179,7 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
         _ => None,
     });
     let rg = replaygain_changes(edits).filter(|c| !c.is_empty());
+    let stats = stats_changes(edits);
     // Fields shown from another tag (or none) are copied into the primary tag whole.
     let seed = loaded.primary.is_none() || !from_primary;
     let changed: BTreeSet<String> = shown
@@ -166,12 +188,6 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
         .filter(|n| seed || shown.get(*n) != target.get(*n))
         .cloned()
         .collect();
-    if changed.is_empty() && cover.is_none() && rg.is_none() {
-        return match lyrics {
-            Some(text) => write_lyrics(path, text),
-            None => Ok(()),
-        };
-    }
     let ft = loaded.file_type;
     let v23 = matches!(&loaded.primary, Some(Native::Id3v2(t)) if t.original_version() == Id3v2Version::V3);
     let mut tag = loaded.primary.unwrap_or_else(|| native::new_primary(ft));
@@ -181,10 +197,22 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
     if let Some(changes) = &rg {
         tag.set_replaygain(changes)?;
     }
+    // Last, so that they win over a field edit of the same item (`RATING` is a field).
+    let stats_changed = match stats {
+        Some((rating, play_count)) => super::stats::apply(&mut tag, rating, play_count)?,
+        None => false,
+    };
+    let tag_changed = !changed.is_empty() || rg.is_some() || stats_changed;
+    if !tag_changed && cover.is_none() {
+        return match lyrics {
+            Some(text) => write_lyrics(path, text),
+            None => Ok(()),
+        };
+    }
     match cover {
         // FLAC pictures are metadata blocks of their own, outside the comments.
         Some(picture) if ft == FileType::Flac => {
-            if !changed.is_empty() || rg.is_some() {
+            if tag_changed {
                 native::save(path, ft, &tag, v23)?;
             }
             let info = PictureInformation::from_picture(&picture).unwrap_or_default();

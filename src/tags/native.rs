@@ -38,7 +38,7 @@ use std::io::{Read, Seek};
 use std::path::Path;
 
 /// iTunes freeform namespace for custom MP4 fields.
-const ITUNES: &str = "com.apple.iTunes";
+pub(crate) const ITUNES: &str = "com.apple.iTunes";
 const TRKN: [u8; 4] = *b"trkn";
 const DISK: [u8; 4] = *b"disk";
 const LYR: [u8; 4] = *b"\xa9lyr";
@@ -544,7 +544,7 @@ fn mp4_name(ident: &AtomIdent<'_>) -> Option<String> {
     }
 }
 
-fn data_text(d: &AtomData) -> Option<String> {
+pub(crate) fn data_text(d: &AtomData) -> Option<String> {
     match d {
         AtomData::UTF8(s) | AtomData::UTF16(s) => Some(s.clone()),
         AtomData::SignedInteger(i) => Some(i.to_string()),
