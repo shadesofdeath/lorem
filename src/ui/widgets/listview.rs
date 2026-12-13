@@ -350,10 +350,12 @@ fn row_colors(cx: &Ctx, v: &ListView, selected: bool, playing: bool, hover: bool
     }
     if selected {
         let text = if playing { t.nowplaying_text } else { t.text };
+        // Secondary numbers take the row's text colour on the inactive
+        // selection: `text.secondary` there is under 4.5:1 in the dark theme.
         return RowColors {
             bg: Some(t.selection_inactive),
             text,
-            secondary: if playing { text } else { secondary_normal },
+            secondary: text,
             mark: t.accent,
             weight: if playing { W_SEMIBOLD } else { W_REGULAR },
         };

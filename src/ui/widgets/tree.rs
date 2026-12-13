@@ -96,8 +96,12 @@ pub fn draw(cx: &Ctx, area: Rect, v: &TreeView) {
                 cx.c.frame(f, t.accent, 1);
             }
         }
+        // Counts on the inactive selection use the text colour: `text.secondary`
+        // there is under 4.5:1 in the dark theme.
         let (text, secondary) = if active {
             (t.selection_text, t.selection_text)
+        } else if row.selected {
+            (t.text, t.text)
         } else {
             (t.text, t.text_secondary)
         };

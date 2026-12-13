@@ -367,7 +367,8 @@ mod tests {
 
     /// Known shortfall of the (unchanged) dark column: `text.secondary` on
     /// `selection.inactive` (B's # / duration and the tree's counts on an
-    /// inactive selection) is 4.37:1. The widgets should draw `text` there.
+    /// inactive selection) is 4.37:1, so the list and the tree draw `text`
+    /// there (`listview::row_colors`, `tree::draw`).
     #[test]
     fn dark_secondary_on_inactive_selection_is_documented() {
         let t = Tokens::dark();
