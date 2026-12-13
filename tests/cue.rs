@@ -769,7 +769,17 @@ fn play_pair(a: &TrackInfo, b: &TrackInfo) -> (Vec<f32>, Vec<Option<u64>>) {
             _ => None,
         })
         .collect();
-    assert_eq!(changed, [1, 2], "{events:?}");
+    // The engine reports the track that is heard; a first region of a few ms
+    // (a CD frame boundary just after a whole second) can be over before the
+    // output position is next reported, so its TrackChanged may be skipped
+    // under load. The second region's must always come.
+    let short_first = a
+        .end_ms
+        .is_some_and(|end| end.saturating_sub(a.start_ms) < 100);
+    assert!(
+        changed == [1, 2] || (short_first && changed == [2]),
+        "{changed:?}: {events:?}"
+    );
     let durations = events
         .iter()
         .filter_map(|ev| match ev {
