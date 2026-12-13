@@ -1,8 +1,11 @@
 //! Playlist view: column header, grouped rows, focus, scrollbar (§7.4–§7.6).
 
+use std::borrow::Cow;
+
 use crate::app::model::{Model, PlayStatus};
 use crate::geom::{px, Color, Rect};
 use crate::library::track::TrackInfo;
+use crate::playlist::columns::{self, ColumnAlign, CustomColumns};
 use crate::playlist::groups::{RowAt, Span};
 use crate::sys::d2d::{Align, PixelImage};
 use crate::ui::draw::{Ctx, W_REGULAR, W_SEMIBOLD};
@@ -29,6 +32,9 @@ pub enum Col {
     LastPlayed,
     FileName,
     Path,
+    /// A user-defined column (Faz 19), by id: its name, template and alignment
+    /// come from [`CustomColumns`].
+    Custom(u32),
 }
 
 impl Col {
@@ -69,11 +75,15 @@ impl Col {
             Col::LastPlayed => crate::t!("list.col_last_played"),
             Col::FileName => crate::t!("list.col_file_name"),
             Col::Path => crate::t!("list.col_path"),
+            // Named by the user: see [`col_label`].
+            Col::Custom(_) => "",
         }
     }
 
-    pub fn key(self) -> &'static str {
-        match self {
+    /// The key layouts and sort states are saved with: `custom:<id>` for a
+    /// user-defined column.
+    pub fn key(self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Col::Mark => "mark",
             Col::Number => "tracknumber",
             Col::Title => "title",
@@ -92,10 +102,16 @@ impl Col {
             Col::LastPlayed => "last_played",
             Col::FileName => "filename",
             Col::Path => "path",
-        }
+            Col::Custom(id) => return Cow::Owned(columns::key_of(id)),
+        })
     }
 
+    /// The column of a saved key; a user-defined column is not checked against
+    /// the defined ones.
     pub fn from_key(k: &str) -> Option<Col> {
+        if let Some(id) = columns::id_of_key(k) {
+            return Some(Col::Custom(id));
+        }
         [
             Col::Mark,
             Col::Number,
@@ -107,6 +123,10 @@ impl Col {
         .into_iter()
         .chain(Col::OPTIONAL)
         .find(|c| c.key() == k)
+    }
+
+    pub fn is_custom(self) -> bool {
+        matches!(self, Col::Custom(_))
     }
 
     pub fn align(self) -> Align {
@@ -151,6 +171,45 @@ impl Col {
             Col::Path => 300,
             _ => 150,
         }
+    }
+}
+
+/// Header text of `col`; a user-defined column's name ("" once it is gone).
+pub fn col_label(col: Col, custom: &CustomColumns) -> &str {
+    match col {
+        Col::Custom(id) => custom.get(id).map_or("", |c| c.def.name.as_str()),
+        _ => col.label(),
+    }
+}
+
+/// Alignment of `col`, a user-defined column's included.
+pub fn col_align(col: Col, custom: &CustomColumns) -> Align {
+    match col {
+        Col::Custom(id) => match custom.get(id).map(|c| c.def.align) {
+            Some(ColumnAlign::Right) => Align::Right,
+            Some(ColumnAlign::Center) => Align::Center,
+            _ => Align::Left,
+        },
+        _ => col.align(),
+    }
+}
+
+/// Tabular figures: the numeric columns and right-aligned user-defined ones.
+pub fn col_tnum(col: Col, custom: &CustomColumns) -> bool {
+    match col {
+        Col::Custom(_) => col_align(col, custom) == Align::Right,
+        _ => col.tnum(),
+    }
+}
+
+/// [`cell_text`] for any column: a user-defined column evaluates its template.
+pub fn cell_text_with(col: Col, t: &TrackInfo, custom: &CustomColumns) -> String {
+    match col {
+        Col::Custom(id) => custom
+            .get(id)
+            .map(|c| c.text(&crate::ui::fmt::TrackFields(t)))
+            .unwrap_or_default(),
+        _ => cell_text(col, t),
     }
 }
 
@@ -249,6 +308,8 @@ pub struct ListView<'a> {
     pub header_hover: Option<usize>,
     pub header_pressed: Option<usize>,
     pub sort: Option<(Col, bool)>,
+    /// The user-defined columns `cols` may show.
+    pub custom: &'a CustomColumns,
     pub scroll: ScrollState,
     /// Drag-and-drop insertion line before this item index (2 px accent).
     pub insert_mark: Option<usize>,
@@ -280,12 +341,9 @@ pub fn draw_header(cx: &Ctx, header: Rect, v: &ListView) {
         } else {
             t.text_header
         };
+        let align = col_align(col, v.custom);
         // Right-aligned labels may use the left padding (B: "Duration" in 56 px).
-        let lead = if col.align() == Align::Right {
-            cx.px(2)
-        } else {
-            pad
-        };
+        let lead = if align == Align::Right { cx.px(2) } else { pad };
         // A column running past the header is cut at its edge (with an ellipsis).
         let right = (r.right() - pad).min(header.right() - pad);
         let mut text_r = Rect::new(r.x + lead, r.y, (right - r.x - lead).max(0), r.h - 1);
@@ -304,8 +362,8 @@ pub fn draw_header(cx: &Ctx, header: Rect, v: &ListView) {
                 text_r.w = (text_r.w - aw - cx.px(4)).max(0);
             }
         }
-        let style = cx.style(color).align(col.align());
-        cx.c.text(col.label(), text_r, &style);
+        let style = cx.style(color).align(align);
+        cx.c.text(col_label(col, v.custom), text_r, &style);
         cx.c.vline(r.right() - 1, r.y, r.h - 1, t.line_header);
     }
     if let Some(at) = v.header_insert {
@@ -427,6 +485,8 @@ pub fn cell_str<'a>(col: Col, t: &'a TrackInfo, buf: &'a mut String) -> &'a str 
         }
         Col::FileName => t.file_name(),
         Col::Path => &t.path,
+        // Needs the definitions: see [`cell_text_with`].
+        Col::Custom(_) => "",
     }
 }
 
@@ -693,7 +753,16 @@ fn draw_item(
             }
             continue;
         }
-        let text = cell_str(*col, track, buf);
+        let text = match col {
+            Col::Custom(id) => {
+                buf.clear();
+                if let Some(c) = v.custom.get(*id) {
+                    buf.push_str(&c.text(&crate::ui::fmt::TrackFields(track)));
+                }
+                buf.as_str()
+            }
+            _ => cell_str(*col, track, buf),
+        };
         if text.is_empty() {
             continue;
         }
@@ -709,8 +778,8 @@ fn draw_item(
         }
         let style = cx
             .style_w(color, c.weight)
-            .align(col.align())
-            .tnum(col.tnum());
+            .align(col_align(*col, v.custom))
+            .tnum(col_tnum(*col, v.custom));
         cx.c.text(text, text_r, &style);
     }
 }

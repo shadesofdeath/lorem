@@ -72,6 +72,12 @@ impl TrackInfo {
         }
     }
 
+    /// The name of the folder the file is in (`C:\\Music\\A\\B\\x.flac` → `B`).
+    pub fn folder_name(&self) -> &str {
+        let folder = self.folder();
+        folder.rsplit(['\\', '/']).next().unwrap_or(folder)
+    }
+
     /// Title, or the file name without extension when untagged (the whole address
     /// for an untitled stream).
     pub fn display_title(&self) -> String {
@@ -141,6 +147,8 @@ impl TrackInfo {
             "channels" => n(self.channels as u32),
             "length" | "duration" => Some(format_duration(self.duration_ms)),
             "filename" => s(self.file_name()),
+            "folder" | "directory" => s(self.folder()),
+            "foldername" => s(self.folder_name()),
             "path" => s(&self.path),
             "rating" => n(self.rating as u32),
             "playcount" => Some(self.play_count.to_string()),
@@ -173,6 +181,8 @@ pub enum FieldId {
     Channels,
     Duration,
     FileName,
+    Folder,
+    FolderName,
     Path,
     Rating,
     PlayCount,
@@ -201,6 +211,8 @@ impl FieldId {
             "channels" => FieldId::Channels,
             "length" | "duration" => FieldId::Duration,
             "filename" => FieldId::FileName,
+            "folder" | "directory" => FieldId::Folder,
+            "foldername" => FieldId::FolderName,
             "path" => FieldId::Path,
             "rating" => FieldId::Rating,
             "playcount" => FieldId::PlayCount,
@@ -230,6 +242,8 @@ impl FieldId {
             // Shown in whole seconds.
             FieldId::Duration => a.duration_ms / 1000 == b.duration_ms / 1000,
             FieldId::FileName => a.file_name() == b.file_name(),
+            FieldId::Folder => a.folder() == b.folder(),
+            FieldId::FolderName => a.folder_name() == b.folder_name(),
             FieldId::Path => a.path == b.path,
             FieldId::Rating => a.rating == b.rating,
             FieldId::PlayCount => a.play_count == b.play_count,
@@ -251,6 +265,9 @@ mod tests {
         };
         assert_eq!(t.file_name(), "03 Song.flac");
         assert_eq!(t.folder(), "C:\\Music\\A\\B");
+        assert_eq!(t.folder_name(), "B");
+        assert_eq!(t.field("folder").as_deref(), Some("C:\\Music\\A\\B"));
+        assert_eq!(t.field("foldername").as_deref(), Some("B"));
         assert_eq!(t.display_title(), "03 Song");
         assert_eq!(t.album_artist_or_artist(), "Artist");
         assert_eq!(t.field("album artist").as_deref(), Some("Artist"));

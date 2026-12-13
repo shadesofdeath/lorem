@@ -16,6 +16,7 @@ use crate::geom::{px, Rect};
 use crate::library::query;
 use crate::library::store::TrackStore;
 use crate::library::track::TrackInfo;
+use crate::playlist::columns::CustomColumns;
 use crate::playlist::groups::RowAt;
 use crate::playlist::model::Playlist;
 use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
@@ -178,6 +179,8 @@ pub struct SearchWindow {
     /// Rows read on demand (large results only).
     lazy: Option<Lazy>,
     cols: Vec<ColumnSpec>,
+    /// The user-defined columns `cols` may show.
+    custom: CustomColumns,
     group_format: String,
     seq: u64,
     error: Option<String>,
@@ -197,6 +200,7 @@ impl SearchWindow {
         owner: WindowId,
         env: &Env,
         cols: &[ColumnSpec],
+        custom: &CustomColumns,
         group_format: &str,
     ) -> Option<SearchWindow> {
         let d = DialogWin::create(
@@ -218,6 +222,7 @@ impl SearchWindow {
             cache: ListCache::default(),
             lazy: None,
             cols: cols.to_vec(),
+            custom: custom.clone(),
             group_format: group_format.to_string(),
             seq: 0,
             error: None,
@@ -887,6 +892,7 @@ impl SearchWindow {
             model,
             cache,
             cols,
+            custom,
             error,
             buttons,
             hover_row,
@@ -897,6 +903,7 @@ impl SearchWindow {
             model,
             cache,
             cols,
+            custom,
             error: error.as_deref(),
             buttons,
             hover_row: *hover_row,
@@ -950,6 +957,7 @@ struct Paint<'a> {
     model: &'a Model,
     cache: &'a ListCache,
     cols: &'a [ColumnSpec],
+    custom: &'a CustomColumns,
     error: Option<&'a str>,
     buttons: &'a Buttons,
     hover_row: Option<usize>,
@@ -996,6 +1004,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
         header_hover: None,
         header_pressed: None,
         sort: None,
+        custom: p.custom,
         scroll: p.sb_state,
         insert_mark: None,
         header_insert: None,
@@ -1054,10 +1063,12 @@ pub fn snapshot(
         false,
         scale,
     );
+    let custom = CustomColumns::default();
     let p = Paint {
         model: &model,
         cache: &cache,
         cols,
+        custom: &custom,
         error: error.as_deref(),
         buttons: &buttons,
         hover_row: None,

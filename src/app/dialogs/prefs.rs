@@ -730,6 +730,10 @@ impl PrefsWindow {
             .and_then(Option::as_mut)
             .map(|f| f.choose(row, i, &mut work.values, info));
         if e == Some(Effect::Changed) {
+            // A combo may set a text box (Display › Grouping preset).
+            if let Some(f) = self.forms.get(self.page).and_then(Option::as_ref) {
+                f.sync_edits(&self.work.values);
+            }
             self.update_enabled();
         }
         self.d.win.invalidate();

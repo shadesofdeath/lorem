@@ -58,12 +58,21 @@ fn columns_out(cols: &[ColumnSpec]) -> Vec<(String, i32)> {
         .collect()
 }
 
-/// Saved columns; unknown keys are dropped, Title is always present.
-fn columns_in(saved: &[(String, i32)], default: Vec<ColumnSpec>) -> Vec<ColumnSpec> {
+/// Saved columns; unknown keys and user-defined columns that are not in
+/// `custom` are dropped, Title is always present.
+fn columns_in(
+    saved: &[(String, i32)],
+    default: Vec<ColumnSpec>,
+    custom: &crate::playlist::columns::CustomColumns,
+) -> Vec<ColumnSpec> {
     let mut out: Vec<ColumnSpec> = Vec::new();
     for (k, w) in saved {
         if let Some(col) = Col::from_key(k) {
-            if !out.iter().any(|c| c.col == col) {
+            let defined = match col {
+                Col::Custom(id) => custom.get(id).is_some(),
+                _ => true,
+            };
+            if defined && !out.iter().any(|c| c.col == col) {
                 out.push(ColumnSpec {
                     col,
                     width: (*w).max(edit::min_col_width(col)),
@@ -139,6 +148,7 @@ impl Controller {
             let columns = Columns {
                 a: Some(columns_out(&self.u.cols_a)),
                 b: Some(columns_out(&self.u.cols_b)),
+                custom: self.u.custom.defs(),
             };
             persist.meta_dirty = false;
             let dir = persist.paths.playlists_dir();
@@ -203,11 +213,12 @@ impl Controller {
                 if let Some(persist) = self.persist.as_mut() {
                     persist.written = self.m.playlists.iter().map(|p| p.file_id).collect();
                 }
+                self.u.custom = crate::playlist::columns::CustomColumns::new(&saved.columns.custom);
                 if let Some(a) = &saved.columns.a {
-                    self.u.cols_a = columns_in(a, listview::columns_a());
+                    self.u.cols_a = columns_in(a, listview::columns_a(), &self.u.custom);
                 }
                 if let Some(b) = &saved.columns.b {
-                    self.u.cols_b = columns_in(b, listview::columns_b());
+                    self.u.cols_b = columns_in(b, listview::columns_b(), &self.u.custom);
                 }
                 self.u.lists.clear();
                 self.u.prepare(&self.m);

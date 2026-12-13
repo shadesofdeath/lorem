@@ -129,6 +129,14 @@ pub enum Cmd {
     // Columns
     ToggleColumn(u8),
     ResetColumns,
+    /// Shows or hides user-defined column `id` (Faz 19).
+    ToggleCustomColumn(u32),
+    /// Opens the custom column window for a new column.
+    NewCustomColumn,
+    /// Opens the custom column window for user-defined column `id`.
+    EditCustomColumn(u32),
+    /// Deletes user-defined column `id` (from every layout).
+    DeleteCustomColumn(u32),
     // Art panel
     SaveCover,
     CopyCover,

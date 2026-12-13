@@ -1,5 +1,6 @@
 //! Playlists: model, grouping, format strings, file formats.
 
+pub mod columns;
 pub mod cue;
 pub mod format;
 pub mod groups;

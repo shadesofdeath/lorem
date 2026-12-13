@@ -5,8 +5,9 @@
 //! the queue and the engine's follow-up keep pointing at the same tracks.
 
 use super::*;
+use crate::playlist::columns::{ColumnAlign, CustomColumnDef};
 use crate::playlist::model::Playlist;
-use crate::playlist::ops::{self, SortPreset};
+use crate::playlist::ops::{self, SortPreset, SortValue};
 use crate::playlist::remap;
 use crate::playlist::undo::{Edit, History};
 use crate::ui::widgets::listview::{Col, ColumnSpec};
@@ -544,6 +545,97 @@ impl Controller {
         self.columns_changed();
     }
 
+    /// Shows or hides user-defined column `id` in the current layout (at the end).
+    fn toggle_custom_column(&mut self, id: u32) {
+        if self.u.custom.get(id).is_none() {
+            return;
+        }
+        let col = Col::Custom(id);
+        let cols = self.u.columns_mut();
+        if let Some(i) = cols.iter().position(|c| c.col == col) {
+            cols.remove(i);
+        } else {
+            cols.push(ColumnSpec {
+                col,
+                width: col.default_width(),
+            });
+        }
+        self.columns_changed();
+    }
+
+    /// Custom column window › OK: changes user-defined column `id`, or with
+    /// `None` adds a new one and shows it at the end of the current layout.
+    /// `false` (nothing changes) when the name or template is empty or no
+    /// further column fits.
+    pub fn save_custom_column(
+        &mut self,
+        id: Option<u32>,
+        name: &str,
+        template: &str,
+        align: ColumnAlign,
+    ) -> bool {
+        let id = match id {
+            Some(id) if self.u.custom.get(id).is_some() => Some(id),
+            Some(_) => return false,
+            None => None,
+        };
+        let new_id = id.unwrap_or_else(|| self.u.custom.next_id());
+        let def = CustomColumnDef {
+            id: new_id,
+            name: name.to_string(),
+            template: template.to_string(),
+            align,
+        };
+        if !self.u.custom.upsert(def) {
+            return false;
+        }
+        if id.is_none() {
+            let col = Col::Custom(new_id);
+            self.u.columns_mut().push(ColumnSpec {
+                col,
+                width: col.default_width(),
+            });
+        }
+        self.columns_changed();
+        true
+    }
+
+    /// Deletes user-defined column `id` from both layouts; a playlist sorted by
+    /// it no longer shows a sort mark.
+    fn delete_custom_column(&mut self, id: u32) {
+        if !self.u.custom.remove(id) {
+            return;
+        }
+        let col = Col::Custom(id);
+        self.u.cols_a.retain(|c| c.col != col);
+        self.u.cols_b.retain(|c| c.col != col);
+        let key = col.key();
+        for p in &mut self.m.playlists {
+            if p.sort.as_ref().is_some_and(|(k, _)| *k == key) {
+                p.sort = None;
+            }
+        }
+        self.columns_changed();
+    }
+
+    /// The track the custom column window previews: the focused row's, else the
+    /// playing one, else the first of the active playlist, else an example.
+    pub fn sample_track(&self) -> crate::library::track::TrackInfo {
+        let p = self.m.active_playlist();
+        let focused = p.and_then(|p| {
+            p.focus
+                .or_else(|| p.first_selected())
+                .and_then(|i| p.items.get(i).copied())
+        });
+        let first = p.and_then(|p| p.items.first().copied());
+        let from_store = |id: Option<u32>| id.and_then(|id| self.m.track(id).cloned());
+        from_store(focused)
+            .or_else(|| self.m.now.as_ref().map(|n| std::sync::Arc::clone(&n.info)))
+            .or_else(|| from_store(first))
+            .map(|t| crate::library::track::TrackInfo::clone(&t))
+            .unwrap_or_else(crate::app::dialogs::prefs_pages::sample_track)
+    }
+
     fn reset_columns(&mut self) {
         let cols = match self.u.layout {
             crate::ui::state::LayoutKind::Classic => listview::columns_a(),
@@ -828,9 +920,22 @@ impl Controller {
         let Some(p) = self.m.playlists.get(pl) else {
             return;
         };
-        let desc = matches!(&p.sort, Some((k, d)) if k == key && !*d);
+        let desc = matches!(&p.sort, Some((k, d)) if *k == key && !*d);
         let store = &self.m.store;
-        let sorted = ops::sort(&p.items, key, desc, |id| store.get(id).cloned());
+        let sorted = match col {
+            // A user-defined column sorts by its text, compared naturally.
+            Col::Custom(id) => {
+                let Some(c) = self.u.custom.get(id) else {
+                    return;
+                };
+                ops::sort_by_cached(&p.items, desc, |item| {
+                    store.get(item).map_or(SortValue::Empty, |t| {
+                        SortValue::text(&c.text(&crate::ui::fmt::TrackFields(t)))
+                    })
+                })
+            }
+            _ => ops::sort(&p.items, &key, desc, |id| store.get(id).cloned()),
+        };
         self.apply_order(pl, &sorted);
         if let Some(p) = self.m.playlists.get_mut(pl) {
             p.sort = Some((key.to_string(), desc));
@@ -1036,6 +1141,8 @@ impl Controller {
             Cmd::SortReverse => self.sort_preset(SortPreset::Reverse),
             Cmd::ToggleColumn(k) => self.toggle_column(k as usize),
             Cmd::ResetColumns => self.reset_columns(),
+            Cmd::ToggleCustomColumn(id) => self.toggle_custom_column(id),
+            Cmd::DeleteCustomColumn(id) => self.delete_custom_column(id),
             Cmd::Remove => {
                 let pl = self.m.active;
                 if self.can_edit(pl) {

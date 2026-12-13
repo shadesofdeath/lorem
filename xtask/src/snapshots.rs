@@ -169,6 +169,31 @@ fn header_menu(c: &mut Controller, g: &Gfx) {
     right_click(c, g, 500, 88);
 }
 
+/// Faz 19: a user-defined column (year and disc, right-aligned) at the end.
+fn custom_column(c: &mut Controller, g: &Gfx) {
+    c.save_custom_column(
+        None,
+        "Year \u{00B7} Disc",
+        "{date:year}{if totaldiscs > 1} \u{00B7} CD{discnumber}{end}",
+        lorem::playlist::columns::ColumnAlign::Right,
+    );
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+/// Faz 19: the header menu of a user-defined column (Edit / Delete).
+fn custom_header_menu(c: &mut Controller, g: &Gfx) {
+    c.save_custom_column(
+        None,
+        "Year",
+        "{date:year}",
+        lorem::playlist::columns::ColumnAlign::Right,
+    );
+    let cols = lorem::ui::widgets::listview::layout_columns(c.f.header, c.u.columns(), c.u.scale);
+    if let Some((_, r)) = cols.last() {
+        right_click(c, g, r.x + r.w / 2, r.y + r.h / 2);
+    }
+}
+
 /// Phase 5: the first tab dragged past the second (released).
 fn tab_dragged(c: &mut Controller, g: &Gfx) {
     let a = c.f.tabs.first().copied().unwrap_or_default();
@@ -282,6 +307,26 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
     ("a-light-script-columns", "a-light-playing", more_columns),
     ("a-dark-script-columns", "a-dark-playing", more_columns),
     ("a-light-script-header-menu", "a-light-playing", header_menu),
+    (
+        "a-light-script-custom-column",
+        "a-light-playing",
+        custom_column,
+    ),
+    (
+        "a-dark-script-custom-column",
+        "a-dark-playing",
+        custom_column,
+    ),
+    (
+        "b-dark-script-custom-column",
+        "b-dark-playing",
+        custom_column,
+    ),
+    (
+        "a-light-script-custom-header-menu",
+        "a-light-playing",
+        custom_header_menu,
+    ),
     ("a-light-script-tab-dragged", "a-light-playing", tab_dragged),
     ("a-light-script-sorted", "a-light-playing", sorted_by_artist),
     (

@@ -231,6 +231,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
             header_hover,
             header_pressed,
             sort,
+            custom: &u.custom,
             scroll: if u.scroll_drag {
                 ScrollState::Drag
             } else if u.hover == Hit::ScrollThumb {

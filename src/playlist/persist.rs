@@ -1,7 +1,7 @@
 //! Playlist storage (README §15 "Saklama"): `<dir>\<n>.m3u8` per playlist
 //! (UTF-8, `#EXTM3U`, `#EXTINF:<secs>,<Artist> - <Title>`) plus
 //! `<dir>\playlists.toml` with the order, names, kinds, active tab, sort
-//! state and the column layouts:
+//! state, the column layouts and the user-defined columns (Faz 19):
 //!
 //! ```toml
 //! version = 1
@@ -9,7 +9,14 @@
 //! columns_a = [
 //!     { key = "mark", width = 20 },
 //!     { key = "title", width = 120 },
+//!     { key = "custom:1", width = 150 },
 //! ]
+//!
+//! [[custom_column]]
+//! id = 1
+//! name = "Year"
+//! template = "{date:year}"
+//! align = "right"
 //!
 //! [[playlist]]
 //! name = "Default"
@@ -25,11 +32,14 @@
 //! auto_sort = "added"
 //! ```
 //!
-//! `columns_a` / `columns_b` are optional (absent = default layout). Every
+//! `columns_a` / `columns_b` are optional (absent = default layout). A
+//! `[[custom_column]]` entry without a usable id, name or template is skipped
+//! (`playlist::columns::sanitize`); an unknown `align` reads as left. Every
 //! file is written atomically (`.tmp` + rename). Temporary playlists (library
 //! selection, radio) are not saved. The m3u8 files hold absolute paths and
 //! whole-second durations.
 
+use super::columns::{self, ColumnAlign, CustomColumnDef};
 use super::format::{is_url, parse_m3u, write_m3u8, Entry};
 use super::model::{Kind, Playlist};
 use crate::library::track::TrackInfo;
@@ -67,12 +77,13 @@ impl From<&Playlist> for PlaylistMeta {
     }
 }
 
-/// Global column layouts `(key, width at 96 DPI)` of layouts A and B; `None`
-/// means the default layout.
+/// Global column layouts `(key, width at 96 DPI)` of layouts A and B (`None`
+/// means the default layout) and the user-defined columns they can show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Columns {
     pub a: Option<Vec<(String, i32)>>,
     pub b: Option<Vec<(String, i32)>>,
+    pub custom: Vec<CustomColumnDef>,
 }
 
 /// Everything [`load`] read.
@@ -166,6 +177,7 @@ pub fn load(dir: &Path) -> Result<Option<Saved>, String> {
         columns: Columns {
             a: file.columns_a.map(column_pairs),
             b: file.columns_b.map(column_pairs),
+            custom: custom_columns(file.custom_column.as_ref()),
         },
         playlists,
     }))
@@ -173,6 +185,38 @@ pub fn load(dir: &Path) -> Result<Option<Saved>, String> {
 
 fn column_pairs(columns: Vec<ColumnDe>) -> Vec<(String, i32)> {
     columns.into_iter().map(|c| (c.key, c.width)).collect()
+}
+
+/// The `[[custom_column]]` entries, read leniently: an entry that is not a table
+/// or has no integer `id` is skipped, missing texts are empty and an unknown
+/// `align` is left; then [`columns::sanitize`].
+fn custom_columns(value: Option<&toml::Value>) -> Vec<CustomColumnDef> {
+    let Some(entries) = value.and_then(toml::Value::as_array) else {
+        return Vec::new();
+    };
+    let defs = entries
+        .iter()
+        .filter_map(|v| {
+            let t = v.as_table()?;
+            let id = t
+                .get("id")
+                .and_then(toml::Value::as_integer)
+                .and_then(|i| u32::try_from(i).ok())?;
+            let text = |k: &str| {
+                t.get(k)
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            Some(CustomColumnDef {
+                id,
+                name: text("name"),
+                template: text("template"),
+                align: ColumnAlign::parse(&text("align")).unwrap_or_default(),
+            })
+        })
+        .collect();
+    columns::sanitize(defs)
 }
 
 /// The m3u8 entry of a track: its path, the duration in whole seconds
@@ -333,6 +377,13 @@ fn render_meta(metas: &[&PlaylistMeta], active: usize, columns: &Columns) -> Str
         }
         out.push_str("]\n");
     }
+    for c in &columns.custom {
+        out.push_str("\n[[custom_column]]\n");
+        let _ = writeln!(out, "id = {}", c.id);
+        let _ = writeln!(out, "name = {}", toml_str(&c.name));
+        let _ = writeln!(out, "template = {}", toml_str(&c.template));
+        let _ = writeln!(out, "align = \"{}\"", c.align.as_str());
+    }
     for m in metas {
         out.push_str("\n[[playlist]]\n");
         let _ = writeln!(out, "name = {}", toml_str(&m.name));
@@ -415,6 +466,9 @@ struct MetaFile {
     columns_a: Option<Vec<ColumnDe>>,
     #[serde(default)]
     columns_b: Option<Vec<ColumnDe>>,
+    /// Read leniently by [`custom_columns`].
+    #[serde(default)]
+    custom_column: Option<toml::Value>,
     #[serde(default)]
     playlist: Vec<PlaylistDe>,
 }
@@ -532,8 +586,15 @@ mod tests {
                 ("mark".into(), 20),
                 ("title".into(), 120),
                 ("path".into(), 300),
+                ("custom:2".into(), 150),
             ]),
             b: None,
+            custom: vec![CustomColumnDef {
+                id: 2,
+                name: "Year \"quoted\"".into(),
+                template: "{date:year}[ · {genre}]".into(),
+                align: ColumnAlign::Right,
+            }],
         };
         let first = vec![
             entry(
@@ -743,7 +804,8 @@ mod tests {
             saved.columns,
             Columns {
                 a: None,
-                b: Some(vec![("title".into(), 100)])
+                b: Some(vec![("title".into(), 100)]),
+                custom: Vec::new(),
             }
         );
         let metas: Vec<&PlaylistMeta> = saved.playlists.iter().map(|(m, _)| m).collect();
@@ -798,6 +860,7 @@ mod tests {
         let columns = Columns {
             a: Some(vec![("mark".into(), 20), ("title".into(), 120)]),
             b: Some(Vec::new()),
+            custom: Vec::new(),
         };
         save(&dir, &metas, 1, &columns, &[]).expect("save");
         assert_eq!(
@@ -849,6 +912,7 @@ mod tests {
         let columns = Columns {
             a: Some(names.iter().map(|n| (n.to_string(), -1)).collect()),
             b: None,
+            custom: Vec::new(),
         };
         let text = render_meta(&refs, 0, &columns);
         let parsed: MetaFile = toml::from_str(&text).expect("parse");
@@ -1080,5 +1144,57 @@ mod tests {
         assert!(!is_persistent(&p.kind));
         assert!(is_persistent(&Kind::Normal));
         assert!(!is_persistent(&Kind::LibrarySelection));
+    }
+
+    #[test]
+    fn custom_columns_are_written_and_read_leniently() {
+        let dir = temp_dir("custom-columns");
+        let columns = Columns {
+            a: Some(vec![("title".into(), 120), ("custom:1".into(), 90)]),
+            b: None,
+            custom: vec![CustomColumnDef {
+                id: 1,
+                name: "Year".into(),
+                template: "{date:year}".into(),
+                align: ColumnAlign::Right,
+            }],
+        };
+        save(&dir, &[meta("Default", 1, Kind::Normal)], 0, &columns, &[]).expect("save");
+        let text = std::fs::read_to_string(dir.join(META_FILE)).expect("read");
+        assert!(
+            text.contains(
+                "\n[[custom_column]]\nid = 1\nname = \"Year\"\n\
+                 template = \"{date:year}\"\nalign = \"right\"\n\n[[playlist]]\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(load(&dir).expect("load").expect("saved").columns, columns);
+
+        // Broken entries are skipped instead of failing the whole file.
+        std::fs::write(
+            dir.join(META_FILE),
+            "version = 1\n\
+             [[custom_column]]\nid = \"seven\"\nname = \"Bad id\"\ntemplate = \"x\"\n\
+             [[custom_column]]\nid = 3\nname = \" Disc \"\ntemplate = \"{discnumber}\"\nalign = \"middle\"\n\
+             [[custom_column]]\nid = 3\nname = \"Duplicate\"\ntemplate = \"x\"\n\
+             [[custom_column]]\nid = 4\nname = \"No template\"\n\
+             [[custom_column]]\nid = -1\nname = \"Negative\"\ntemplate = \"x\"\n\
+             [[playlist]]\nname = \"Default\"\nfile = 1\n",
+        )
+        .expect("write");
+        let saved = load(&dir).expect("load").expect("saved");
+        assert_eq!(
+            saved.columns.custom,
+            vec![CustomColumnDef {
+                id: 3,
+                name: "Disc".into(),
+                template: "{discnumber}".into(),
+                align: ColumnAlign::Left,
+            }]
+        );
+        std::fs::write(dir.join(META_FILE), "version = 1\ncustom_column = 5\n").expect("write");
+        let saved = load(&dir).expect("load").expect("saved");
+        assert!(saved.columns.custom.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -8,6 +8,7 @@ use super::config_watch::APP_CONFIG;
 use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
 use super::dialogs::about::AboutDialog;
 use super::dialogs::autoplaylist::AutoplaylistDialog;
+use super::dialogs::column::CustomColumnDialog;
 use super::dialogs::equalizer::{EqState, EqualizerDialog};
 use super::dialogs::format::{self as format_dlg, FormatDialog};
 use super::dialogs::location::LocationDialog;
@@ -238,6 +239,7 @@ pub struct Gui {
     library: Option<Library>,
     search: Option<SearchWindow>,
     auto_dlg: Option<AutoplaylistDialog>,
+    column_dlg: Option<CustomColumnDialog>,
     prefs: Option<PrefsWindow>,
     props: Option<PropertiesWindow>,
     format: Option<FormatDialog>,
@@ -311,6 +313,8 @@ pub struct Gui {
 enum DialogKind {
     Search,
     Auto,
+    /// The custom column window (Faz 19).
+    Column,
     Prefs,
     /// The Preferences window's combo lists.
     PrefsPopup,
@@ -999,6 +1003,9 @@ impl Gui {
         if let Some(w) = self.auto_dlg.as_mut() {
             w.retheme(&env);
         }
+        if let Some(w) = self.column_dlg.as_mut() {
+            w.retheme(&env);
+        }
         if let Some(w) = self.prefs.as_mut() {
             w.retheme(&env);
         }
@@ -1327,9 +1334,36 @@ impl Gui {
                         self.main,
                         &env,
                         self.ctl.u.columns(),
+                        &self.ctl.u.custom,
                         &self.ctl.u.group_format,
                     );
                 }
+            }
+            Cmd::NewCustomColumn | Cmd::EditCustomColumn(_) => {
+                let id = match cmd {
+                    Cmd::EditCustomColumn(id) => Some(id),
+                    _ => None,
+                };
+                if let Some(w) = &self.column_dlg {
+                    if w.column_id() == id {
+                        w.activate();
+                        return;
+                    }
+                    w.win().destroy();
+                    self.column_dlg = None;
+                }
+                let existing = id.and_then(|id| self.ctl.u.custom.get(id).map(|c| c.def.clone()));
+                if id.is_some() && existing.is_none() {
+                    return;
+                }
+                let env = dlg::Env {
+                    gfx: &self.gfx,
+                    t: &self.ctl.u.t,
+                    software: self.software,
+                };
+                let sample = self.ctl.sample_track();
+                self.column_dlg =
+                    CustomColumnDialog::open(self.main, &env, existing.as_ref(), sample);
             }
             Cmd::NewAutoplaylist => {
                 if let Some(w) = &self.auto_dlg {
@@ -2480,6 +2514,8 @@ impl Gui {
             Some(DialogKind::Search)
         } else if self.auto_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Auto)
+        } else if self.column_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Column)
         } else if self.prefs.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Prefs)
         } else if self.prefs.as_ref().is_some_and(|w| w.popup() == Some(id)) {
@@ -2576,6 +2612,7 @@ impl Gui {
             match which {
                 DialogKind::Search => self.search = None,
                 DialogKind::Auto => self.auto_dlg = None,
+                DialogKind::Column => self.column_dlg = None,
                 DialogKind::Prefs => self.prefs = None,
                 DialogKind::Props => self.props = None,
                 DialogKind::Format => self.format = None,
@@ -2611,6 +2648,10 @@ impl Gui {
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Auto => self
                 .auto_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Column => self
+                .column_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Prefs => self
@@ -2686,6 +2727,14 @@ impl Gui {
             Action::CreateAuto { name, query, sort } => {
                 self.ctl
                     .create_autoplaylist(&self.gfx, &name, &query, &sort);
+            }
+            Action::SaveCustomColumn {
+                id,
+                name,
+                template,
+                align,
+            } => {
+                self.ctl.save_custom_column(id, &name, &template, align);
             }
             Action::PickFolder => {
                 let tx = self.dialog_tx.clone();
@@ -3205,6 +3254,7 @@ impl Gui {
                 let dialogs = [
                     self.search.as_ref().map(|w| w.win()),
                     self.auto_dlg.as_ref().map(|w| w.win()),
+                    self.column_dlg.as_ref().map(|w| w.win()),
                     self.prefs.as_ref().map(|w| w.win()),
                     self.format.as_ref().map(|w| w.win()),
                     self.props.as_ref().map(|w| w.win()),
@@ -3377,6 +3427,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         library: None,
         search: None,
         auto_dlg: None,
+        column_dlg: None,
         prefs: None,
         props: None,
         format: None,

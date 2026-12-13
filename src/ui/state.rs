@@ -97,6 +97,8 @@ pub struct UiState {
     /// Playlist columns of layout A / B (order and 96-DPI widths, §15 "Sütunlar").
     pub cols_a: Vec<ColumnSpec>,
     pub cols_b: Vec<ColumnSpec>,
+    /// User-defined columns the layouts can show (Faz 19).
+    pub custom: crate::playlist::columns::CustomColumns,
     /// Column header drag: insertion gap before this column index.
     pub header_insert: Option<usize>,
     /// Area of the tab strip under the inline rename box (painted plain so
@@ -160,6 +162,7 @@ impl UiState {
             insert_mark: None,
             cols_a: listview::columns_a(),
             cols_b: listview::columns_b(),
+            custom: Default::default(),
             header_insert: None,
             rename_rect: None,
             progress: None,

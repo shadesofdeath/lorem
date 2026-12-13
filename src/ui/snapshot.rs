@@ -422,7 +422,7 @@ const DEMO_RADIO_SELECTED: usize = 2;
 const DEMO_EQ_FOCUS: usize = 2;
 const DEMO_EQ_NAME: &str = "Late night 2";
 
-/// `--dialog library-search | new-autoplaylist | preferences[:Page[:variant]] |
+/// `--dialog library-search | new-autoplaylist | custom-column | preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed | add-location |
 /// radio | about[:licenses]`: the dialog's client area at its default size
@@ -473,6 +473,21 @@ fn render_dialog(
             "genre IS jazz AND rating GREATER",
             "year desc",
         ),
+        "custom-column" => {
+            let def = crate::playlist::columns::CustomColumnDef {
+                id: 1,
+                name: "Year \u{00B7} Disc".into(),
+                template: "{date:year}{if totaldiscs > 1} \u{00B7} CD{discnumber}{end}".into(),
+                align: crate::playlist::columns::ColumnAlign::Right,
+            };
+            let sample = m
+                .now
+                .as_ref()
+                .map_or_else(crate::app::dialogs::prefs_pages::sample_track, |n| {
+                    crate::library::track::TrackInfo::clone(&n.info)
+                });
+            crate::app::dialogs::column::snapshot(gfx, &u.t, u.scale, &def, &sample)
+        }
         "preferences" => {
             let folders = vec![
                 crate::library::db::Folder {
@@ -1015,6 +1030,14 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-new-autoplaylist-dark",
         "--theme dark --dialog new-autoplaylist",
+    ),
+    (
+        "dialog-custom-column-light",
+        "--theme light --dialog custom-column",
+    ),
+    (
+        "dialog-custom-column-dark",
+        "--theme dark --dialog custom-column",
     ),
     (
         "dialog-preferences-library-light",

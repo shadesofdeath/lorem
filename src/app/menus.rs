@@ -5,6 +5,7 @@
 use super::commands::{Cmd, KeyMap};
 use super::model::{Model, Order, PlayStatus};
 use crate::i18n::Lang;
+use crate::playlist::columns::CustomColumns;
 use crate::ui::menu::{Item, Menu};
 use crate::ui::state::{LayoutKind, UiState};
 use crate::ui::theme::ThemeMode;
@@ -471,13 +472,42 @@ pub fn tab_context(e: &MenuEnv, on_tab: bool) -> Menu {
     ])
 }
 
-/// Column header context menu (§15 "Sütunlar").
-pub fn header_context(visible: &[Col]) -> Menu {
+/// Column header context menu (§15 "Sütunlar"): the optional columns, the
+/// user-defined columns and their commands (Faz 19); `target` is the
+/// user-defined column that was right-clicked.
+pub fn header_context(visible: &[Col], custom: &CustomColumns, target: Option<u32>) -> Menu {
     let mut items: Vec<Item> = Col::OPTIONAL
         .iter()
         .enumerate()
         .map(|(i, c)| Item::cmd(c.label(), Cmd::ToggleColumn(i as u8)).checked(visible.contains(c)))
         .collect();
+    items.push(Item::sep());
+    if !custom.is_empty() {
+        for c in custom.iter() {
+            let id = c.def.id;
+            // A name is shown as typed: `&` is not an access key here.
+            let label = c.def.name.replace('&', "&&");
+            items.push(
+                Item::cmd(&label, Cmd::ToggleCustomColumn(id))
+                    .checked(visible.contains(&Col::Custom(id))),
+            );
+        }
+        items.push(Item::sep());
+    }
+    items.push(
+        Item::cmd(tx("menu.context.new_custom_column"), Cmd::NewCustomColumn)
+            .enabled(!custom.is_full()),
+    );
+    if let Some(id) = target.filter(|&id| custom.get(id).is_some()) {
+        items.push(Item::cmd(
+            tx("menu.context.edit_custom_column"),
+            Cmd::EditCustomColumn(id),
+        ));
+        items.push(Item::cmd(
+            tx("menu.context.delete_custom_column"),
+            Cmd::DeleteCustomColumn(id),
+        ));
+    }
     items.push(Item::sep());
     items.push(Item::cmd(
         tx("menu.context.reset_columns"),
@@ -594,6 +624,12 @@ mod tests {
             can_redo: true,
             lyrics_visible: true,
         };
+        let custom = CustomColumns::new(&[crate::playlist::columns::CustomColumnDef {
+            id: 1,
+            name: "Year & disc".into(),
+            template: "{date:year}".into(),
+            align: Default::default(),
+        }]);
         in_lang(lang, || {
             let mut out: Vec<(String, Menu)> = (0..6)
                 .map(|i| (format!("menubar {i}"), menubar(i, &e)))
@@ -603,7 +639,10 @@ mod tests {
                 ("order".to_string(), order_menu(Order::Shuffle, &e)),
                 ("row".to_string(), row_context(&e)),
                 ("tab".to_string(), tab_context(&e, true)),
-                ("header".to_string(), header_context(&Col::OPTIONAL)),
+                (
+                    "header".to_string(),
+                    header_context(&Col::OPTIONAL, &custom, Some(1)),
+                ),
                 ("tree".to_string(), tree_context(true)),
                 (
                     "tree view".to_string(),

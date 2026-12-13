@@ -1474,7 +1474,17 @@ impl Controller {
             }
             Hit::HeaderCell(_) | Hit::HeaderDivider(_) => {
                 let visible: Vec<listview::Col> = self.u.columns().iter().map(|c| c.col).collect();
-                (MenuSource::Header, menus::header_context(&visible))
+                let target = match h {
+                    Hit::HeaderCell(i) => match self.u.columns().get(i).map(|c| c.col) {
+                        Some(listview::Col::Custom(id)) => Some(id),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                (
+                    MenuSource::Header,
+                    menus::header_context(&visible, &self.u.custom, target),
+                )
             }
             Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty => {
                 self.tree_context_menu(gfx, x, y, keyboard);

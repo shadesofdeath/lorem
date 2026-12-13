@@ -206,7 +206,7 @@ pub fn file_types_text(lang: Lang, registered: Option<bool>) -> &'static str {
 }
 
 /// The track the grouping preview formats.
-fn sample_track() -> TrackInfo {
+pub fn sample_track() -> TrackInfo {
     TrackInfo {
         title: "Harbour Lights".into(),
         artist: "Northern Static".into(),
@@ -230,6 +230,40 @@ fn sample_track() -> TrackInfo {
     }
 }
 
+/// Display › Grouping preset: the group formats offered, in the order of
+/// [`GROUP_PRESET_LABELS`] (Faz 19); its last label, "Custom", stands for any
+/// other format.
+pub const GROUP_PRESETS: &[&str] = &[
+    "%album artist% \u{2013} %album%[ (%date%)]",
+    "%artist% \u{2013} %album%",
+    "%album artist% \u{2013} %album%[ (%date%)]{if totaldiscs > 1} \u{00B7} CD{discnumber}{end}",
+    "%album artist%",
+    "{genre|\"?\"}",
+    "{date:year|\"?\"}",
+    "{folder}",
+    "",
+];
+const GROUP_PRESET_LABELS: &[&str] = &[
+    "prefs.display.preset_album_year",
+    "prefs.display.preset_artist_album",
+    "prefs.display.preset_album_disc",
+    "prefs.display.preset_album_artist",
+    "prefs.display.preset_genre",
+    "prefs.display.preset_year",
+    "prefs.display.preset_folder",
+    "prefs.display.preset_none",
+    "prefs.display.preset_custom",
+];
+
+/// The Grouping preset entry of `format`: its preset, else "Custom".
+fn group_preset_index(format: &str) -> usize {
+    let f = format.trim();
+    GROUP_PRESETS
+        .iter()
+        .position(|p| *p == f)
+        .unwrap_or(GROUP_PRESETS.len())
+}
+
 /// Display › the group header of the sample track for `format` ("" for no
 /// grouping), as the playlist formats it.
 pub fn group_preview(format: &str) -> String {
@@ -243,6 +277,16 @@ pub fn group_preview(format: &str) -> String {
 pub fn display() -> Vec<Row> {
     vec![
         Row::title("prefs.display.playlist"),
+        Row::combo(
+            "prefs.display.group_preset",
+            GROUP_PRESET_LABELS,
+            |v, _| group_preset_index(&v.settings.display.group_format),
+            |v, _, i| {
+                if let Some(p) = GROUP_PRESETS.get(i) {
+                    v.settings.display.group_format = (*p).to_string();
+                }
+            },
+        ),
         Row::text(
             "prefs.display.grouping",
             TextBox {
@@ -754,6 +798,35 @@ mod tests {
         );
         assert_eq!(group_preview("%genre%"), "Indie Rock");
         assert_eq!(group_preview("  "), "");
+        // Grouping presets (Faz 19): picking one writes its format; any other
+        // format shows as Custom, which keeps the text.
+        assert_eq!(GROUP_PRESETS.len() + 1, GROUP_PRESET_LABELS.len());
+        choose(display, "Grouping preset:", 1, &mut v, &info);
+        assert_eq!(v.settings.display.group_format, GROUP_PRESETS[1]);
+        assert_eq!(group_preset_index(&v.settings.display.group_format), 1);
+        choose(display, "Grouping preset:", 7, &mut v, &info);
+        assert_eq!(v.settings.display.group_format, "");
+        assert!(f.edit_text(row, "{genre}/{codec}", &mut v));
+        assert_eq!(group_preset_index(&v.settings.display.group_format), 8);
+        choose(display, "Grouping preset:", 8, &mut v, &info);
+        assert_eq!(v.settings.display.group_format, "{genre}/{codec}");
+        assert_eq!(
+            group_preset_index(
+                &crate::config::settings::Settings::default()
+                    .display
+                    .group_format
+            ),
+            0
+        );
+        assert_eq!(
+            group_preview(GROUP_PRESETS[2]),
+            "Northern Static \u{2013} Low Tide Radio (2019)"
+        );
+        assert_eq!(group_preview(GROUP_PRESETS[5]), "2019");
+        assert_eq!(
+            group_preview(GROUP_PRESETS[6]),
+            "C:\\Music\\Northern Static\\Low Tide Radio"
+        );
         toggle(display, "Cursor follows playback", &mut v);
         assert!(!v.settings.display.cursor_follows_playback);
         choose(display, "Font size:", 2, &mut v, &info);

@@ -16,6 +16,7 @@ use crate::ui::widgets::controls::{self, ButtonLook};
 
 pub mod about;
 pub mod autoplaylist;
+pub mod column;
 pub mod equalizer;
 pub mod format;
 pub mod location;
@@ -48,6 +49,14 @@ pub enum Action {
         name: String,
         query: String,
         sort: String,
+    },
+    /// Custom column window › OK: add (`id` `None`) or change a user-defined
+    /// column (Faz 19).
+    SaveCustomColumn {
+        id: Option<u32>,
+        name: String,
+        template: String,
+        align: crate::playlist::columns::ColumnAlign,
     },
     /// Preferences › Library: show the folder picker and add the folder.
     PickFolder,

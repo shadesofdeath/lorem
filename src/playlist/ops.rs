@@ -249,7 +249,7 @@ pub fn sort_preset(
 }
 
 /// Stable sort by a key computed once per item.
-fn sort_by_cached<K: Ord>(items: &[u32], descending: bool, key: impl Fn(u32) -> K) -> Vec<u32> {
+pub fn sort_by_cached<K: Ord>(items: &[u32], descending: bool, key: impl Fn(u32) -> K) -> Vec<u32> {
     let mut keyed: Vec<(K, u32)> = items.iter().map(|&id| (key(id), id)).collect();
     if descending {
         keyed.sort_by(|a, b| b.0.cmp(&a.0));
