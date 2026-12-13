@@ -272,10 +272,10 @@ fn shuffle(items: &[u32], seed: u64) -> Vec<u32> {
 
 /// xorshift64 generator; the seed is scrambled with SplitMix64 so nearby
 /// seeds give unrelated sequences.
-struct XorShift(u64);
+pub(crate) struct XorShift(u64);
 
 impl XorShift {
-    fn new(seed: u64) -> XorShift {
+    pub(crate) fn new(seed: u64) -> XorShift {
         let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -284,7 +284,7 @@ impl XorShift {
         XorShift(if z == 0 { 0x9E37_79B9_7F4A_7C15 } else { z })
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x << 13;
         x ^= x >> 7;
@@ -294,7 +294,7 @@ impl XorShift {
     }
 
     /// A value in `0..n` (`n > 0`) by multiply-shift.
-    fn below(&mut self, n: u64) -> u64 {
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
         ((u128::from(self.next_u64()) * u128::from(n)) >> 64) as u64
     }
 }

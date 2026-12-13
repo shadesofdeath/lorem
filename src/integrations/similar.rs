@@ -8,6 +8,8 @@
 //! * Offline: [`rank_local`] orders library artists by genre overlap, era and
 //!   plays — the fallback without a key or a connection, and for artists
 //!   Last.fm does not know.
+//! * [`radio_queue`] builds the radio's queue from the seed and the similar
+//!   artists found in the library ([`similar_keys`]): pure, no network.
 //!
 //! A request carries nothing but the seed artist's name and the API key. Send
 //! it through [`limited`] (Last.fm allows about five requests per second);
@@ -24,6 +26,8 @@ use crate::library::track::TrackInfo;
 use crate::net::http::{self, Http, NetError, Request};
 use crate::net::limit::{LimitedHttp, RateLimiter, DEFAULT_RETRY_AFTER, MAX_DEFER};
 use crate::net::url;
+use crate::playlist::ops::XorShift;
+use crate::playlist::smart_shuffle::{self, Candidate};
 use crate::tags::musicbrainz::fold_for_match;
 
 /// Last.fm web service root.
@@ -533,6 +537,222 @@ fn popularity(plays: u64, max_plays: u64) -> f32 {
         return 0.0;
     }
     ((plays as f64).ln_1p() / (max_plays as f64).ln_1p()) as f32
+}
+
+// -- Similar-artist radio -------------------------------------------------------------
+
+/// Where a similar-artist radio starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadioSeed {
+    /// An artist, by [`smart_shuffle::artist_key`].
+    Artist(u64),
+    /// A track, by [`Candidate::id`]: its artist seeds the radio; the track itself
+    /// (playing already) is left out.
+    Track(i64),
+}
+
+/// How [`radio_queue`] fills the queue.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RadioOptions {
+    /// Tracks in the queue.
+    pub len: usize,
+    /// Weight of the seed artist beside the similar artists' match scores (0–1):
+    /// 1 = as much as a perfect match.
+    pub seed_weight: f32,
+    /// Similar artists matching less than this are left out.
+    pub min_similarity: f32,
+    /// Most similar artists in one queue (the best matches; the seed comes on top).
+    pub max_artists: usize,
+    /// Tracks played less than this many seconds before `shuffle.now` are left out
+    /// while there are enough others.
+    pub recent_secs: i64,
+    /// Spacing, weights and "now" of the order.
+    pub shuffle: smart_shuffle::Options,
+}
+
+impl Default for RadioOptions {
+    fn default() -> RadioOptions {
+        RadioOptions {
+            len: 50,
+            seed_weight: 1.0,
+            min_similarity: 0.05,
+            max_artists: 30,
+            recent_secs: 2 * 86_400,
+            shuffle: smart_shuffle::Options::default(),
+        }
+    }
+}
+
+/// The artist names of library tracks to give [`match_library`] or (as profile
+/// names) [`rank_local`], so that [`similar_keys`] finds the artists
+/// [`Candidate::from_track`] gives the tracks: each track's artist tag's first
+/// value (album artist when blank), each artist once, first spelling seen.
+pub fn radio_artists<'a>(tracks: impl IntoIterator<Item = &'a TrackInfo>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for track in tracks {
+        let tag = if track.artist.trim().is_empty() {
+            &track.album_artist
+        } else {
+            &track.artist
+        };
+        let Some(first) = crate::library::db::split_values(tag).first().copied() else {
+            continue;
+        };
+        let key = smart_shuffle::artist_key(first);
+        if key != 0 && seen.insert(key) {
+            names.push(first.to_string());
+        }
+    }
+    names
+}
+
+/// `(library index, score)` pairs of [`match_library`] or [`rank_local`] as
+/// `(artist key, score)` for [`radio_queue`]; `library` is the list they indexed.
+pub fn similar_keys(matches: &[(usize, f32)], library: &[String]) -> Vec<(u64, f32)> {
+    matches
+        .iter()
+        .filter_map(|&(i, score)| {
+            let key = smart_shuffle::artist_key(library.get(i)?);
+            (key != 0).then_some((key, score))
+        })
+        .collect()
+}
+
+/// The radio's queue: up to `opts.len` track ids (`Candidate::id`) of the seed
+/// artist and the similar artists (`similar`: artist key and match score, as from
+/// [`similar_keys`]), in a smart-shuffled order.
+///
+/// * Each artist's share of the queue follows its weight: the seed's is
+///   `seed_weight`, a similar artist's its score (at least `min_similarity`, the
+///   best `max_artists`, an artist listed twice counts once with its best score).
+///   Artists without tracks give their share to the others.
+/// * Tracks in `exclude` (the current queue, say), repeated ids and the seed track
+///   are left out, and so are tracks played in the last `recent_secs` unless fewer
+///   than `len` tracks would be left.
+/// * Within an artist, tracks are drawn by [`smart_shuffle::weight`]; the order
+///   keeps artists and albums apart ([`smart_shuffle::shuffle_weighted`]).
+///
+/// Deterministic for `rng_seed`; no network, no database.
+pub fn radio_queue(
+    seed: RadioSeed,
+    similar: &[(u64, f32)],
+    tracks: &[Candidate],
+    exclude: &[i64],
+    opts: &RadioOptions,
+    rng_seed: u64,
+) -> Vec<i64> {
+    if opts.len == 0 || tracks.is_empty() {
+        return Vec::new();
+    }
+    let (seed_artist, seed_track) = match seed {
+        RadioSeed::Artist(key) => (key, None),
+        RadioSeed::Track(id) => (
+            tracks.iter().find(|c| c.id == id).map_or(0, |c| c.artist),
+            Some(id),
+        ),
+    };
+
+    // Artist weights: the seed first, then the best matches.
+    let mut matched: Vec<(u64, f32)> = Vec::new();
+    for &(key, score) in similar {
+        if key == 0 || key == seed_artist || score.is_nan() || score < opts.min_similarity {
+            continue;
+        }
+        match matched.iter_mut().find(|(k, _)| *k == key) {
+            Some(entry) => entry.1 = entry.1.max(score),
+            None => matched.push((key, score)),
+        }
+    }
+    matched.sort_by(|a, b| b.1.total_cmp(&a.1));
+    matched.truncate(opts.max_artists);
+    let mut artists: Vec<(u64, f64)> = Vec::with_capacity(matched.len() + 1);
+    if seed_artist != 0 && opts.seed_weight > 0.0 {
+        artists.push((seed_artist, f64::from(opts.seed_weight)));
+    }
+    artists.extend(matched.iter().map(|&(k, s)| (k, f64::from(s))));
+    let slot: HashMap<u64, usize> = artists
+        .iter()
+        .enumerate()
+        .map(|(i, &(k, _))| (k, i))
+        .collect();
+
+    // Each artist's tracks: fresh ones, and recently played ones in reserve.
+    let mut skip: HashSet<i64> = exclude.iter().copied().collect();
+    skip.extend(seed_track);
+    let now = opts.shuffle.now;
+    let recent = |c: &Candidate| {
+        now > 0 && c.last_played > 0 && now.saturating_sub(c.last_played) < opts.recent_secs
+    };
+    let mut fresh: Vec<Vec<usize>> = vec![Vec::new(); artists.len()];
+    let mut reserve: Vec<Vec<usize>> = vec![Vec::new(); artists.len()];
+    let mut fresh_count = 0;
+    for (i, c) in tracks.iter().enumerate() {
+        let Some(&a) = slot.get(&c.artist) else {
+            continue;
+        };
+        if !skip.insert(c.id) {
+            continue;
+        }
+        if recent(c) {
+            reserve[a].push(i);
+        } else {
+            fresh[a].push(i);
+            fresh_count += 1;
+        }
+    }
+    if fresh_count < opts.len {
+        for (f, r) in fresh.iter_mut().zip(reserve.iter_mut()) {
+            f.append(r);
+        }
+    }
+    let total: f64 = artists
+        .iter()
+        .zip(&fresh)
+        .filter(|(_, pool)| !pool.is_empty())
+        .map(|(&(_, w), _)| w)
+        .sum();
+    if total <= 0.0 {
+        return Vec::new();
+    }
+
+    // Draw about twice each artist's share, so that the order has room to space
+    // them; each track then weighs its artist's share split by track weight.
+    let mut rng = XorShift::new(rng_seed);
+    let mut picked: Vec<Candidate> = Vec::new();
+    let mut weights: Vec<f64> = Vec::new();
+    for (&(_, artist_weight), pool) in artists.iter().zip(&fresh) {
+        if pool.is_empty() {
+            continue;
+        }
+        let share = artist_weight / total;
+        let quota = ((2.0 * opts.len as f64 * share).ceil() as usize).clamp(1, pool.len());
+        let mut raced: Vec<(f64, usize, f64)> = pool
+            .iter()
+            .map(|&i| {
+                let w = tracks
+                    .get(i)
+                    .map_or(1.0, |c| smart_shuffle::weight(c, &opts.shuffle));
+                let u = ((rng.next_u64() >> 11) + 1) as f64 / (1u64 << 53) as f64;
+                (-u.ln() / w, i, w)
+            })
+            .collect();
+        raced.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        raced.truncate(quota);
+        let sum: f64 = raced.iter().map(|r| r.2).sum();
+        for (_, i, w) in raced {
+            if let Some(&c) = tracks.get(i) {
+                picked.push(c);
+                weights.push(share * w / sum);
+            }
+        }
+    }
+    let order = smart_shuffle::shuffle_weighted(&picked, &weights, &opts.shuffle, rng.next_u64());
+    order
+        .into_iter()
+        .take(opts.len)
+        .filter_map(|i| picked.get(i).map(|c| c.id))
+        .collect()
 }
 
 #[cfg(test)]
