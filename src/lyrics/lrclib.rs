@@ -111,16 +111,17 @@ impl From<NetError> for LrclibError {
 
 /// Looks up lyrics for the playing track (README §13.2).
 ///
-/// 1. `GET /api/get?artist_name=&track_name=&album_name=&duration=` with the
-///    duration clamped to 1–3600 s (`album_name` is left out when `album` is
-///    blank, so an unknown album cannot spoil the signature match);
+/// 1. `GET /api/get?artist_name=&track_name=&album_name=&duration=`
+///    (`album_name` is left out when `album` is blank, so an unknown album
+///    cannot spoil the signature match);
 /// 2. on 404, `GET /api/search?track_name=&artist_name=` and the first record
 ///    within ±2 s of `duration_s` whose [`normalize_title`] equals the
 ///    title's. A `duration_s` of 0 (unknown) skips the duration check.
 ///
 /// 429 at either step yields [`Lookup::RateLimited`]. A blank title is
-/// `NotFound` without a request; a blank artist skips step 1 (where
-/// `artist_name` is mandatory). `ua` is sent as the User-Agent
+/// `NotFound` without a request; a blank artist or a duration outside the
+/// API's 1–3600 s skips step 1 (`artist_name` and a valid `duration` are
+/// mandatory there). `ua` is sent as the User-Agent
 /// (README: `Lorem/<version> (https://github.com/…)`).
 pub fn get(
     http: &dyn Http,
@@ -134,7 +135,7 @@ pub fn get(
     if title.is_empty() {
         return Ok(Lookup::NotFound);
     }
-    if !artist.is_empty() {
+    if !artist.is_empty() && (1..=3600).contains(&duration_s) {
         let resp = send(http, ua, &get_path(artist, title, album, duration_s))?;
         match resp.status {
             404 => {}
@@ -473,7 +474,16 @@ mod tests {
         assert!(
             matches!(get(&mock, UA, "Q", "Relay", "", 0).unwrap(), Lookup::Found(r) if r.id == 9)
         );
-        assert!(mock.requests()[0].url.ends_with("&duration=1"));
+        // No signature lookup without a valid duration: straight to the search.
+        let reqs = mock.requests();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].url.starts_with("https://lrclib.net/api/search?"));
+        mock.clear_requests();
+        assert!(matches!(
+            get(&mock, UA, "Q", "Relay", "", 3601).unwrap(),
+            Lookup::NotFound
+        ));
+        assert_eq!(mock.request_count(), 1);
     }
 
     #[test]

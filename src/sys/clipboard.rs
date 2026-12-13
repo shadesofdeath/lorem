@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
-use windows::Win32::Globalization::{MultiByteToWideChar, CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+use windows::Win32::Globalization::{MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
@@ -121,7 +121,8 @@ fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-/// ANSI (active code page) to UTF-16.
+/// ANSI to UTF-16, in the system's ANSI code page (old programs' `CF_HDROP`
+/// lists; this process's own `CP_ACP` is UTF-8).
 fn ansi_to_wide(s: &[u8]) -> Vec<u16> {
     if s.is_ascii() {
         return s.iter().map(|&b| u16::from(b)).collect();
@@ -130,14 +131,15 @@ fn ansi_to_wide(s: &[u8]) -> Vec<u16> {
         return Vec::new();
     }
     let flags = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
+    let cp = super::text::system_code_page();
     // SAFETY: size query on a valid byte slice whose length fits in an i32.
-    let n = unsafe { MultiByteToWideChar(CP_ACP, flags, s, None) };
+    let n = unsafe { MultiByteToWideChar(cp, flags, s, None) };
     if n <= 0 {
         return Vec::new();
     }
     let mut buf = vec![0u16; n as usize];
     // SAFETY: `buf` has room for the `n` units reported by the size query.
-    let n = unsafe { MultiByteToWideChar(CP_ACP, flags, s, Some(&mut buf)) };
+    let n = unsafe { MultiByteToWideChar(cp, flags, s, Some(&mut buf)) };
     buf.truncate(n.max(0) as usize);
     buf
 }

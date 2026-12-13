@@ -17,6 +17,7 @@ use super::{from_wide, wide, SysResult};
 use crate::geom::Rect;
 
 const EM_SETSEL: u32 = 0x00B1;
+const EM_SCROLLCARET: u32 = 0x00B7;
 const EM_SETMARGINS: u32 = 0x00D3;
 const EM_SETREADONLY: u32 = 0x00CF;
 const EM_SETCUEBANNER: u32 = 0x1501;
@@ -181,6 +182,28 @@ impl Edit {
         // SAFETY: EM_SETSEL with plain integers.
         unsafe {
             SendMessageW(self.hwnd, EM_SETSEL, WPARAM(0), LPARAM(-1));
+        }
+    }
+
+    /// Selects UTF-16 positions `start..end` (`end` −1: to the end of the text);
+    /// `start == end` just places the caret.
+    pub fn set_selection(&self, start: i32, end: i32) {
+        // SAFETY: EM_SETSEL with plain integers (sign-extended like the C API).
+        unsafe {
+            SendMessageW(
+                self.hwnd,
+                EM_SETSEL,
+                WPARAM(start as isize as usize),
+                LPARAM(end as isize),
+            );
+        }
+    }
+
+    /// Scrolls the caret into view.
+    pub fn scroll_caret(&self) {
+        // SAFETY: EM_SCROLLCARET takes no arguments.
+        unsafe {
+            SendMessageW(self.hwnd, EM_SCROLLCARET, WPARAM(0), LPARAM(0));
         }
     }
 

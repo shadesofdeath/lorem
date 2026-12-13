@@ -82,7 +82,45 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
     let f = compute_frame(gfx, &m, &u, w, h);
     u.art = art_image(gfx, &m, &f);
     fill_thumbs(gfx, &m, &mut u);
+    if o.fixture {
+        let view = f.b.as_ref().map(|b| b.lyrics_text);
+        demo_lyrics(&m, &mut u, view);
+    }
     (m, u)
+}
+
+/// The demo's lyrics panel (§13.4): Ek B's `Harbour Lights.lrc` for the
+/// playing track (at 1:23 the active line is "but the tide keeps finding me"),
+/// `No lyrics for this track` for the others. `view`: the text area (scrolling).
+pub fn demo_lyrics(m: &Model, u: &mut UiState, view: Option<crate::geom::Rect>) {
+    use crate::lyrics::resolve::{Found, Outcome, Query, Source};
+    let Some((id, t)) = art_track(m).and_then(|id| Some((id, m.track(id)?))) else {
+        u.lyrics.start(0, String::new());
+        return;
+    };
+    u.lyrics.start(id, Query::from_track(t).key());
+    let outcome = match crate::app::fixture::demo_lyrics(t) {
+        Some(text) => {
+            let lyrics = crate::lyrics::lrc::parse(text);
+            Outcome::Found(Found {
+                source: Source::LrcFile,
+                synced: lyrics.synced,
+                lyrics,
+                text: text.to_string(),
+                path: None,
+            })
+        }
+        None => Outcome::NotFound,
+    };
+    u.lyrics.show(&outcome, outcome.label(), 0);
+    let playing = m
+        .now
+        .as_ref()
+        .filter(|n| n.track == id && m.status != PlayStatus::Stopped);
+    if let (Some(v), Some(n)) = (view, playing) {
+        let scale = u.scale;
+        u.lyrics.update(n.position_ms, 0, v.h, scale);
+    }
 }
 
 /// Renders the 32×32 group covers of the active playlist (layout B) that are
@@ -310,9 +348,51 @@ fn demo_selection(m: &Model) -> Vec<std::sync::Arc<crate::library::track::TrackI
 /// Pattern shown by `--dialog format-from-file-name` (fits the demo's file names).
 pub const DEMO_PATTERN: &str = "%tracknumber% %title%";
 
+/// Records shown by `--dialog lyrics-search`: an answer for Harbour Lights,
+/// the exact match first (synced, Ek B lyrics), one without synced lyrics.
+fn demo_lyrics_records() -> Vec<crate::lyrics::lrclib::LrclibRecord> {
+    use crate::app::fixture::LYRICS_HARBOUR_LIGHTS;
+    use crate::lyrics::lrclib::LrclibRecord;
+    let plain = crate::lyrics::lrc::parse(LYRICS_HARBOUR_LIGHTS)
+        .lines
+        .into_iter()
+        .map(|l| l.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let record = |id, title: &str, album: &str, duration, synced: Option<&str>| LrclibRecord {
+        id,
+        track_name: title.into(),
+        artist_name: "Northern Static".into(),
+        album_name: album.into(),
+        duration,
+        instrumental: false,
+        plain_lyrics: Some(plain.clone()),
+        synced_lyrics: synced.map(String::from),
+    };
+    // LRCLIB order; the dialog sorts them by distance from 4:56.
+    vec![
+        record(
+            3,
+            "Harbour Lights (Acoustic)",
+            "Low Tide Radio (Deluxe Edition)",
+            312.0,
+            Some(LYRICS_HARBOUR_LIGHTS),
+        ),
+        record(
+            1,
+            "Harbour Lights",
+            "Low Tide Radio",
+            296.0,
+            Some(LYRICS_HARBOUR_LIGHTS),
+        ),
+        record(2, "Harbour Lights", "Coastline Sessions", 297.0, None),
+    ]
+}
+
 /// `--dialog library-search | new-autoplaylist | preferences[:Page] |
-/// properties[:Details] | properties-readonly | format-from-file-name`: the
-/// dialog's client area at its default size.
+/// properties[:Details] | properties-readonly | format-from-file-name |
+/// lyrics-search | lyrics-editor | lyrics`: the dialog's client area at its default
+/// size (`lyrics`: layout A's Lyrics window).
 fn render_dialog(
     gfx: &Gfx,
     spec: &str,
@@ -323,6 +403,19 @@ fn render_dialog(
     use crate::sys::SysError;
     let (name, page) = spec.split_once(':').unwrap_or((spec, ""));
     match name.trim().to_ascii_lowercase().as_str() {
+        // Layout A's Lyrics window (§7.7) at its default size.
+        "lyrics" => {
+            let mut panel = u.lyrics.clone();
+            let view = crate::app::lyrics_window::default_view(u.scale);
+            let playing = m
+                .now
+                .as_ref()
+                .filter(|n| n.track == panel.track && m.status != PlayStatus::Stopped);
+            if let Some(n) = playing {
+                panel.update(n.position_ms, 0, view.h, u.scale);
+            }
+            crate::app::lyrics_window::snapshot(gfx, &u.t, u.scale, &panel)
+        }
         "library-search" => {
             let tracks = demo_search(m, DEMO_QUERY).map_err(SysError::msg)?;
             search::snapshot(
@@ -391,6 +484,22 @@ fn render_dialog(
                 .unwrap_or_default();
             crate::app::dialogs::format::snapshot(gfx, &u.t, u.scale, &paths, DEMO_PATTERN)
         }
+        "lyrics-search" => {
+            use crate::app::dialogs::lyrics_search::{self, SearchInit};
+            let init = SearchInit {
+                artist: "Northern Static".into(),
+                title: "Harbour Lights".into(),
+                album: "Low Tide Radio".into(),
+                duration_ms: 296_000,
+            };
+            lyrics_search::snapshot(gfx, &u.t, u.scale, &init, demo_lyrics_records(), Some(0))
+        }
+        "lyrics-editor" => crate::app::dialogs::lyrics_editor::snapshot(
+            gfx,
+            &u.t,
+            u.scale,
+            crate::app::fixture::LYRICS_HARBOUR_LIGHTS,
+        ),
         other => Err(SysError::msg(format!("unknown dialog {other:?}"))),
     }
 }
@@ -858,6 +967,32 @@ pub const MATRIX: &[(&str, &str)] = &[
         "dialog-format-from-file-name-dark",
         "--theme dark --dialog format-from-file-name",
     ),
+    // Faz 10: lyrics windows.
+    (
+        "dialog-lyrics-search-light",
+        "--theme light --dialog lyrics-search",
+    ),
+    (
+        "dialog-lyrics-search-dark",
+        "--theme dark --dialog lyrics-search",
+    ),
+    (
+        "dialog-lyrics-search-150",
+        "--theme light --scale 1.5 --dialog lyrics-search",
+    ),
+    (
+        "dialog-lyrics-editor-light",
+        "--theme light --dialog lyrics-editor",
+    ),
+    (
+        "dialog-lyrics-editor-dark",
+        "--theme dark --dialog lyrics-editor",
+    ),
+    (
+        "dialog-lyrics-window-light",
+        "--theme light --dialog lyrics",
+    ),
+    ("dialog-lyrics-window-dark", "--theme dark --dialog lyrics"),
 ];
 
 /// Snapshots kept as golden images in `tests/golden/` (§20.3).

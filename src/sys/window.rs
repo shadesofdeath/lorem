@@ -1675,10 +1675,18 @@ unsafe extern "system" fn edit_subclass(
         }
         WM_CHAR => {
             // Enter / Tab / Esc / Ctrl+Backspace in a single-line EDIT beep or insert junk.
+            // A multi-line EDIT keeps Enter; plain Tab moves the focus (the parent
+            // handles the forwarded key), so its character is dropped too.
             let c = wp.0 as u32;
             let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
             let multiline = style & 0x0004 != 0; // ES_MULTILINE
-            if c == 0x1B || c == 0x7F || c == 0x01 || (!multiline && (c == 0x0D || c == 0x09)) {
+            let tab_moves_focus = c == 0x09 && !current_mods().ctrl;
+            if c == 0x1B
+                || c == 0x7F
+                || c == 0x01
+                || (!multiline && (c == 0x0D || c == 0x09))
+                || (multiline && tab_moves_focus)
+            {
                 return LRESULT(0);
             }
         }

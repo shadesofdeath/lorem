@@ -22,6 +22,13 @@ pub struct MenuEnv<'a> {
     pub lyrics_visible: bool,
 }
 
+/// What the lyrics commands can act on: the panel's track (§13.4).
+fn lyrics_state(e: &MenuEnv) -> (bool, bool) {
+    use crate::ui::lyrics::Content;
+    let l = &e.u.lyrics;
+    (l.track != 0, l.track != 0 && l.content == Content::Text)
+}
+
 impl MenuEnv<'_> {
     fn item(&self, label: &str, cmd: Cmd) -> Item {
         Item::cmd(label, cmd).key(self.keys.label_for(cmd))
@@ -60,6 +67,18 @@ fn has_selection(m: &Model) -> bool {
     m.active_playlist()
         .map(|p| p.selected_count() > 0)
         .unwrap_or(false)
+}
+
+/// The row menu's track (focused, else first selected) is the lyrics panel's.
+fn focus_is_lyrics(e: &MenuEnv) -> bool {
+    let id = e.m.active_playlist().and_then(|p| {
+        let i = p
+            .focus
+            .filter(|&i| p.is_selected(i))
+            .or_else(|| p.first_selected())?;
+        p.items.get(i).copied()
+    });
+    id.is_some_and(|id| id == e.u.lyrics.track)
 }
 
 fn editable(m: &Model) -> bool {
@@ -237,14 +256,68 @@ fn tagging_menu(e: &MenuEnv, enabled: bool) -> Menu {
     ])
 }
 
+/// Library › Lyrics and the row menu's Lyrics submenu: they act on the track
+/// of the lyrics panel (`enabled`: the menu's own condition, such as the row
+/// menu's right-clicked track being that track).
 fn lyrics_menu(e: &MenuEnv, enabled: bool) -> Menu {
+    let (track, text) = lyrics_state(e);
     Menu::new(vec![
         e.item("&Search lyrics\u{2026}", Cmd::LyricsSearch)
-            .enabled(enabled),
-        e.item("Save as .&lrc", Cmd::LyricsSaveLrc).enabled(enabled),
-        e.item("&Embed in tags", Cmd::LyricsEmbed).enabled(enabled),
+            .enabled(enabled && track),
+        e.item("Save as .&lrc", Cmd::LyricsSaveLrc)
+            .enabled(enabled && text),
+        e.item("&Embed in tags", Cmd::LyricsEmbed)
+            .enabled(enabled && text && lyrics_file(e)),
         e.item("&Edit lyrics\u{2026}", Cmd::LyricsEdit)
-            .enabled(enabled),
+            .enabled(enabled && track),
+    ])
+}
+
+/// The panel's track has its own audio file (lyrics can be embedded).
+fn lyrics_file(e: &MenuEnv) -> bool {
+    e.m.track(e.u.lyrics.track)
+        .is_some_and(|t| t.subsong == 0 && !t.is_stream() && !t.path.is_empty())
+}
+
+/// Lyrics panel context menu (§13.4).
+pub fn lyrics_context(e: &MenuEnv) -> Menu {
+    use crate::ui::lyrics::FontSize;
+    let l = &e.u.lyrics;
+    let (track, text) = lyrics_state(e);
+    let synced = l.synced();
+    let fonts = [
+        ("&Small", FontSize::Small),
+        ("&Medium", FontSize::Medium),
+        ("&Large", FontSize::Large),
+    ];
+    let font = Menu::new(
+        fonts
+            .iter()
+            .enumerate()
+            .map(|(i, (label, f))| Item::cmd(label, Cmd::LyricsFont(i as u8)).checked(l.font == *f))
+            .collect(),
+    );
+    let align = Menu::new(vec![
+        Item::cmd("&Left", Cmd::LyricsAlign(0)).checked(!l.center),
+        Item::cmd("&Center", Cmd::LyricsAlign(1)).checked(l.center),
+    ]);
+    Menu::new(vec![
+        Item::cmd("Offset &+0.5 s", Cmd::LyricsOffsetUp).enabled(synced),
+        Item::cmd("Offset &\u{2212}0.5 s", Cmd::LyricsOffsetDown).enabled(synced),
+        Item::cmd("&Reset offset", Cmd::LyricsOffsetReset).enabled(synced && l.offset_ms != 0),
+        Item::sep(),
+        e.item("&Search lyrics\u{2026}", Cmd::LyricsSearch)
+            .enabled(track),
+        e.item("&Edit lyrics\u{2026}", Cmd::LyricsEdit)
+            .enabled(track),
+        e.item("Save as .&lrc", Cmd::LyricsSaveLrc).enabled(text),
+        e.item("Em&bed in tags", Cmd::LyricsEmbed)
+            .enabled(text && lyrics_file(e)),
+        Item::cmd("&Copy", Cmd::LyricsCopy).enabled(text),
+        Item::sep(),
+        Item::sub("&Font size", font),
+        Item::sub("&Alignment", align),
+        Item::cmd("Rel&oad", Cmd::LyricsReload).enabled(track),
     ])
 }
 
@@ -305,7 +378,7 @@ pub fn row_context(e: &MenuEnv) -> Menu {
         Item::sub("R&ating", Menu::new(rating)).enabled(sel),
         Item::sub("Replay&Gain", rg_menu(e, sel)).enabled(sel),
         Item::sub("&Tagging", tagging_menu(e, sel)).enabled(sel),
-        Item::sub("&Lyrics", lyrics_menu(e, sel)).enabled(sel),
+        Item::sub("&Lyrics", lyrics_menu(e, sel && focus_is_lyrics(e))).enabled(sel),
         Item::sep(),
         e.item("Pr&operties", Cmd::Properties).enabled(sel),
     ])

@@ -894,6 +894,101 @@ pub fn split_values(joined: &str) -> Vec<&str> {
     out
 }
 
+// -- Lyrics cache and offsets (README §10.1, §13.2, §13.4) --------------------------
+
+impl Db {
+    /// The `lyrics_cache` entry for `key` ([`crate::lyrics::key`]), expired or not;
+    /// [`crate::lyrics::CachedLyrics::is_expired`] decides whether it still counts.
+    pub fn lyrics_cached(&self, key: &str) -> Result<Option<crate::lyrics::CachedLyrics>, String> {
+        self.conn
+            .prepare_cached(
+                "SELECT source, synced, plain, instrumental, not_found, fetched_at \
+                 FROM lyrics_cache WHERE key = ?1",
+            )
+            .db()?
+            .query_row([key], |r| {
+                let flag = |i: usize| r.get::<_, Option<i64>>(i).map(|v| v.unwrap_or(0) != 0);
+                Ok(crate::lyrics::CachedLyrics {
+                    source: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    synced: r.get(1)?,
+                    plain: r.get(2)?,
+                    instrumental: flag(3)?,
+                    not_found: flag(4)?,
+                    fetched_at: r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                })
+            })
+            .optional()
+            .db()
+    }
+
+    /// Stores the `lyrics_cache` entry for `key`, replacing an earlier one.
+    pub fn put_lyrics(&self, key: &str, entry: &crate::lyrics::CachedLyrics) -> Result<(), String> {
+        self.conn
+            .prepare_cached(
+                "INSERT INTO lyrics_cache(key, source, synced, plain, instrumental, not_found, fetched_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(key) DO UPDATE SET source = excluded.source, synced = excluded.synced,
+                   plain = excluded.plain, instrumental = excluded.instrumental,
+                   not_found = excluded.not_found, fetched_at = excluded.fetched_at",
+            )
+            .db()?
+            .execute(params![
+                key,
+                entry.source,
+                entry.synced,
+                entry.plain,
+                entry.instrumental,
+                entry.not_found,
+                entry.fetched_at
+            ])
+            .db()?;
+        Ok(())
+    }
+
+    /// Empties `lyrics_cache` (Preferences › Lyrics); offsets are kept. Returns the
+    /// number of entries removed.
+    pub fn clear_lyrics_cache(&self) -> Result<usize, String> {
+        self.conn.execute("DELETE FROM lyrics_cache", []).db()
+    }
+
+    /// The user's lyrics offset for `key` in milliseconds (positive = lyrics earlier);
+    /// 0 when none is stored.
+    pub fn lyrics_offset(&self, key: &str) -> Result<i32, String> {
+        let ms: Option<i64> = self
+            .conn
+            .prepare_cached("SELECT offset_ms FROM lyrics_offsets WHERE key = ?1")
+            .db()?
+            .query_row([key], |r| r.get::<_, Option<i64>>(0))
+            .optional()
+            .db()?
+            .flatten();
+        Ok(ms.map_or(0, |v| {
+            i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
+        }))
+    }
+
+    /// Stores the user's lyrics offset for `key`; 0 deletes the row.
+    pub fn set_lyrics_offset(&self, key: &str, offset_ms: i32) -> Result<(), String> {
+        if offset_ms == 0 {
+            self.conn
+                .prepare_cached("DELETE FROM lyrics_offsets WHERE key = ?1")
+                .db()?
+                .execute([key])
+                .db()?;
+        } else {
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO lyrics_offsets(key, offset_ms) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET offset_ms = excluded.offset_ms",
+                )
+                .db()?
+                .execute(params![key, offset_ms])
+                .db()?;
+        }
+        Ok(())
+    }
+}
+
 // -- Internals ----------------------------------------------------------------------
 
 /// Short error text for database failures.

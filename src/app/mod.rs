@@ -9,6 +9,8 @@ pub mod fixture;
 pub mod gui;
 pub mod library;
 pub mod loader;
+pub mod lyricist;
+pub mod lyrics_window;
 pub mod menus;
 pub mod model;
 pub mod playback;

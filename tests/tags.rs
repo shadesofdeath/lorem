@@ -1156,3 +1156,54 @@ fn utf16_covers_survive_id3v23_writes() {
     .expect("embed");
     assert_eq!(front_covers(&path), vec![other]);
 }
+
+/// "Embed in tags" (§13.4) goes through the tag writer as `Edit::Lyrics`:
+/// synced LRC (with its offset) becomes USLT + SYLT in MP3 and `LYRICS` in FLAC,
+/// next to ordinary field edits of the same batch; an empty text removes it.
+#[test]
+fn lyrics_are_embedded_through_the_tag_writer() {
+    use lorem::lyrics::embedded;
+    let tmp = Temp::new("lyrics");
+    let lrc = "[ti:Harbour Lights]\n[offset:500]\n[00:12.00]Salt on the window\n[00:19.00]counting the ferries\n";
+    let mp3 = tmp.path("a.mp3");
+    fixtures::write_mp3_silent(&mp3, 2, 40).expect("mp3");
+    let flac = tmp.path("a.flac");
+    flac_fixture(&flac);
+    for path in [&mp3, &flac] {
+        let edits = vec![
+            set("title", &["Harbour Lights"]),
+            Edit::Lyrics {
+                text: lrc.to_string(),
+            },
+        ];
+        write::write(path, &edits).expect("write");
+        let e = embedded::read(path).expect("embedded lyrics");
+        assert!(e.synced, "{}", path.display());
+        let times: Vec<Option<u32>> = e.lyrics.lines.iter().map(|l| l.time_ms).collect();
+        // SYLT times carry the offset; the LRC text keeps `[offset:]`.
+        let shifted = times == [Some(11_500), Some(18_500)];
+        let tagged = times == [Some(12_000), Some(19_000)] && e.lyrics.meta.offset_ms == 500;
+        assert!(shifted || tagged, "{}: {times:?}", path.display());
+        assert_eq!(read(path).expect("read").title, "Harbour Lights");
+        // Lyrics alone, then removed.
+        write::write(
+            path,
+            &[Edit::Lyrics {
+                text: "plain words".into(),
+            }],
+        )
+        .expect("plain");
+        let e = embedded::read(path).expect("plain lyrics");
+        assert!(!e.synced);
+        assert_eq!(e.text, "plain words");
+        write::write(
+            path,
+            &[Edit::Lyrics {
+                text: String::new(),
+            }],
+        )
+        .expect("remove");
+        assert!(embedded::read(path).is_none(), "{}", path.display());
+        assert_eq!(read(path).expect("read").title, "Harbour Lights");
+    }
+}

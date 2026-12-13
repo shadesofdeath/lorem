@@ -10,6 +10,7 @@ pub mod icons;
 pub mod layout;
 pub mod layout_a;
 pub mod layout_b;
+pub mod lyrics;
 pub mod menu;
 pub mod paint;
 pub mod snapshot;

@@ -303,3 +303,129 @@ fn pixels_tag_dialogs() {
     assert_eq!(at(&p, 68, 20), 0x4DB6AC, "focused pattern box");
     assert_eq!(at(&p, 12, 100), 0x33353A, "list frame");
 }
+
+#[test]
+fn pixels_b_synced_lyrics() {
+    use lorem::ui::layout_b;
+    // §13.4 at 1:23 of Harbour Lights (Ek B): the active line is drawn in the
+    // accent (Semibold) with its middle at a third of the lyrics view; the other
+    // lines use text.secondary and no accent.
+    let view = layout_b::compute(1280, 769, &layout_b::State::default()).lyrics_text;
+    assert_eq!(view, Rect::new(990, 384, 280, 355));
+    for (theme, accent, secondary) in [
+        (ThemeMode::Dark, 0x4DB6AC, 0x909299),
+        (ThemeMode::Light, 0x0078D7, 0x6D6D6D),
+    ] {
+        let o = SnapshotOpts {
+            layout: LayoutKind::Advanced,
+            theme,
+            state: PlayStatus::Playing,
+            ..Default::default()
+        };
+        let p = render(&o);
+        let mut accent_rows = Vec::new();
+        let mut secondary_rows = Vec::new();
+        for y in view.y..view.y + view.h {
+            for x in view.x..view.x + view.w {
+                let c = at(&p, x as u32, y as u32);
+                if c == accent {
+                    accent_rows.push(y);
+                } else if c == secondary {
+                    secondary_rows.push(y);
+                }
+            }
+        }
+        let (Some(&top), Some(&bottom)) = (accent_rows.first(), accent_rows.last()) else {
+            panic!("{theme:?}: no accent pixels in the lyrics view");
+        };
+        assert!(
+            bottom - top < 22,
+            "{theme:?}: the accent spans one line ({top}..{bottom})"
+        );
+        let third = view.y + view.h / 3;
+        assert!(
+            (top..=bottom).contains(&third)
+                || (top - third).abs() <= 11
+                || (bottom - third).abs() <= 11,
+            "{theme:?}: the active line ({top}..{bottom}) sits at a third ({third})"
+        );
+        assert!(
+            secondary_rows.iter().any(|&y| y < top - 11)
+                && secondary_rows.iter().any(|&y| y > bottom + 11),
+            "{theme:?}: lines above and below the active one use text.secondary"
+        );
+    }
+}
+
+#[test]
+fn pixels_lyrics_dialogs() {
+    // Search lyrics: 640×440, Artist box focused, three results with the first
+    // selected while the list is not focused, Use is the default button.
+    for (theme, bg, accent, border, line, header, selected, surface, thumb) in [
+        (
+            ThemeMode::Light,
+            0xF0F0F0,
+            0x0078D7,
+            0xADADAD,
+            0xD9D9D9,
+            0xFFFFFF,
+            0xD9D9D9,
+            0xFFFFFF,
+            0xCDCDCD,
+        ),
+        (
+            ThemeMode::Dark,
+            0x222327,
+            0x4DB6AC,
+            0x3A3C41,
+            0x33353A,
+            0x26272B,
+            0x2C2E33,
+            0x1A1B1E,
+            0x3A3C42,
+        ),
+    ] {
+        let o = SnapshotOpts {
+            theme,
+            dialog: Some("lyrics-search".into()),
+            ..Default::default()
+        };
+        let p = render(&o);
+        assert_eq!((p.0, p.1.len()), (640, 640 * 440), "640×440 client");
+        assert_eq!(at(&p, 2, 2), bg);
+        // Artist box (68, 12) focused; Title box (382, 12) not.
+        assert_eq!(at(&p, 150, 12), accent, "focused Artist box");
+        assert_eq!(at(&p, 68, 20), accent, "focused Artist box");
+        assert_eq!(at(&p, 450, 12), border, "Title box");
+        assert_eq!(at(&p, 580, 39), border, "Search button");
+        // Results list (12, 74, 392×319): header 20 px from y 75, rows of 19 px.
+        assert_eq!(at(&p, 12, 200), line, "list frame");
+        assert_eq!(at(&p, 100, 77), header, "list header");
+        assert_eq!(at(&p, 300, 97), selected, "selected row (list not focused)");
+        assert_eq!(at(&p, 300, 117), surface, "unselected row");
+        assert_eq!(at(&p, 300, 300), surface, "empty list area");
+        // Preview (416, 74, 212×319) with its scrollbar thumb at the top.
+        assert_eq!(at(&p, 627, 200), line, "preview frame");
+        assert_eq!(at(&p, 500, 77), header, "preview header");
+        assert_eq!(at(&p, 621, 120), thumb, "preview scroll thumb");
+        // Use (472, 405) is the default button: accent border; Cancel is not.
+        assert_eq!(at(&p, 500, 405), accent, "Use default border");
+        assert_eq!(at(&p, 580, 405), border, "Cancel border");
+
+        // Edit lyrics: 520×480, the text box focused, Save the default button.
+        let o = SnapshotOpts {
+            theme,
+            dialog: Some("lyrics-editor".into()),
+            ..Default::default()
+        };
+        let p = render(&o);
+        assert_eq!((p.0, p.1.len()), (520, 520 * 480), "520×480 client");
+        assert_eq!(at(&p, 2, 2), bg);
+        assert_eq!(at(&p, 200, 12), accent, "focused text box");
+        assert_eq!(at(&p, 12, 200), accent, "focused text box");
+        assert_eq!(at(&p, 400, 300), surface, "text box surface");
+        assert_eq!(at(&p, 498, 100), thumb, "text box scroll thumb");
+        assert_eq!(at(&p, 380, 445), accent, "Save default border");
+        assert_eq!(at(&p, 470, 445), border, "Cancel border");
+    }
+}

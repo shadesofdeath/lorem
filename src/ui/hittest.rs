@@ -85,7 +85,7 @@ pub fn hit_test(m: &Model, u: &UiState, f: &Frame, x: i32, y: i32) -> Hit {
             return Hit::RightSplit;
         }
         let hs = b.hsplit;
-        if Rect::new(hs.x, hs.y - tol, hs.w, hs.h + 2 * tol).contains(x, y) {
+        if hs.h > 0 && Rect::new(hs.x, hs.y - tol, hs.w, hs.h + 2 * tol).contains(x, y) {
             return Hit::HSplit;
         }
         if b.search.contains(x, y) {
@@ -113,6 +113,11 @@ pub fn hit_test(m: &Model, u: &UiState, f: &Frame, x: i32, y: i32) -> Hit {
         }
         if b.art.contains(x, y) {
             return Hit::Art;
+        }
+        if b.lyrics_text.contains(x, y) {
+            if let Some(i) = u.lyrics.line_at(y - b.lyrics_text.y, s) {
+                return Hit::LyricsLine(i);
+            }
         }
         if b.lyrics_header.contains(x, y) || b.lyrics.contains(x, y) {
             return Hit::Lyrics;

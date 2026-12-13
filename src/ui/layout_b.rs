@@ -38,6 +38,8 @@ pub struct State {
     pub right_w: i32,
     pub art_h: i32,
     pub status_visible: bool,
+    /// View › Lyrics: the lyrics panel under the art (hidden: the art fills the pane).
+    pub lyrics_visible: bool,
     pub scale: f32,
 }
 
@@ -48,6 +50,7 @@ impl Default for State {
             right_w: RIGHT_DEFAULT,
             art_h: ART_DEFAULT,
             status_visible: true,
+            lyrics_visible: true,
             scale: 1.0,
         }
     }
@@ -181,11 +184,32 @@ pub fn compute(w: i32, h: i32, st: &State) -> Rects {
     );
 
     let right = Rect::new(right_x, body.y, (w - right_x).max(0), body.h);
-    let art = Rect::new(right.x, right.y, right.w, px(art_height(body.h, st), s));
+    let art_h = if st.lyrics_visible {
+        px(art_height(body.h, st), s)
+    } else {
+        right.h
+    };
+    let art = Rect::new(right.x, right.y, right.w, art_h);
     let img = (art.w.min(art.h) - 2 * px(ART_PAD, s)).max(0);
-    let art_image = art.center_box(img, img);
-    let hsplit = Rect::new(right.x, art.bottom(), right.w, split);
-    let lyrics_header = Rect::new(right.x, hsplit.bottom(), right.w, px(LYRICS_HEADER_H, s));
+    let art_image = if st.lyrics_visible {
+        art.center_box(img, img)
+    } else {
+        // Lyrics hidden: the cover stays at the top of the pane.
+        let pad = (art.w - img) / 2;
+        Rect::new(art.x + pad, art.y + pad, img, img)
+    };
+    let hsplit = Rect::new(
+        right.x,
+        art.bottom(),
+        right.w,
+        if st.lyrics_visible { split } else { 0 },
+    );
+    let header_h = if st.lyrics_visible {
+        px(LYRICS_HEADER_H, s)
+    } else {
+        0
+    };
+    let lyrics_header = Rect::new(right.x, hsplit.bottom(), right.w, header_h);
     let lyrics = Rect::new(
         right.x,
         lyrics_header.bottom(),
@@ -193,7 +217,11 @@ pub fn compute(w: i32, h: i32, st: &State) -> Rects {
         (body.bottom() - lyrics_header.bottom()).max(0),
     );
     let (lv, lh) = (px(LYRICS_PAD.0, s), px(LYRICS_PAD.1, s));
-    let lyrics_text = lyrics.inset(lv, lh, lv, lh);
+    let lyrics_text = if st.lyrics_visible {
+        lyrics.inset(lv, lh, lv, lh)
+    } else {
+        lyrics
+    };
     Rects {
         chrome: c,
         library,

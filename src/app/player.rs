@@ -199,6 +199,11 @@ impl Player {
         Some((pl, i, track))
     }
 
+    /// Track of the prepared gapless follow-up.
+    pub fn next_track(&self) -> Option<u32> {
+        self.pending.map(|p| p.track)
+    }
+
     /// Recomputes the gapless follow-up after the model changed (queue, order mode,
     /// stop after current, playlist edits).
     pub fn refresh_next(&mut self, m: &Model, rng: &mut Rng) {

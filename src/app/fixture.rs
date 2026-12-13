@@ -221,6 +221,12 @@ pub const LYRICS_HARBOUR_LIGHTS: &str = "[ar:Northern Static]
 [04:31.00](the kettle\u{2019}s low hum)
 ";
 
+/// The demo's lyrics: Ek B's `Harbour Lights.lrc` for Harbour Lights, none for
+/// the other tracks.
+pub fn demo_lyrics(t: &crate::library::track::TrackInfo) -> Option<&'static str> {
+    (t.title == "Harbour Lights" && t.artist == "Northern Static").then_some(LYRICS_HARBOUR_LIGHTS)
+}
+
 pub const MUSIC_ROOT: &str = "C:\\Music";
 
 fn ext(codec: &str) -> &'static str {

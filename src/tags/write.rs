@@ -27,6 +27,12 @@ pub enum Edit {
     Cover {
         data: Vec<u8>,
     },
+    /// Replaces the embedded lyrics (§13.4 "Embed in tags") with `text`: LRC text
+    /// is stored as synced lyrics (plus an ID3v2 `SYLT` frame), anything else as
+    /// plain text; an empty text removes them.
+    Lyrics {
+        text: String,
+    },
 }
 
 /// The front cover picture for `data` (error when it is not an image).
@@ -68,7 +74,7 @@ fn apply_edit(map: &mut FieldMap, edit: &Edit) -> Result<(), String> {
     let (raw, values) = match edit {
         Edit::Set { name, values } => (name, clean(values)),
         Edit::Remove { name } => (name, Vec::new()),
-        Edit::Cover { .. } => return Ok(()),
+        Edit::Cover { .. } | Edit::Lyrics { .. } => return Ok(()),
     };
     let Some(name) = fields::canonical_name(raw) else {
         return Err(format!("Cannot write tags: invalid field name \"{raw}\""));
@@ -114,6 +120,10 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
             _ => None,
         })
         .transpose()?;
+    let lyrics = edits.iter().rev().find_map(|e| match e {
+        Edit::Lyrics { text } => Some(text.as_str()),
+        _ => None,
+    });
     // Fields shown from another tag (or none) are copied into the primary tag whole.
     let seed = loaded.primary.is_none() || !from_primary;
     let changed: BTreeSet<String> = shown
@@ -123,7 +133,10 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
         .cloned()
         .collect();
     if changed.is_empty() && cover.is_none() {
-        return Ok(());
+        return match lyrics {
+            Some(text) => write_lyrics(path, text),
+            None => Ok(()),
+        };
     }
     let ft = loaded.file_type;
     let v23 = matches!(&loaded.primary, Some(Native::Id3v2(t)) if t.original_version() == Id3v2Version::V3);
@@ -155,7 +168,23 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
     {
         sync_id3v1(path, &target).map_err(|e| native::io_message(&e, "Cannot write tags"))?;
     }
-    Ok(())
+    match lyrics {
+        Some(text) => write_lyrics(path, text),
+        None => Ok(()),
+    }
+}
+
+/// Embedded lyrics through [`crate::lyrics::embedded::write`]; its short
+/// reasons become the sentence-case ones the rest of the writer reports.
+fn write_lyrics(path: &Path, text: &str) -> Result<(), String> {
+    let lyrics = crate::lyrics::lrc::parse(text);
+    crate::lyrics::embedded::write(path, &lyrics, lyrics.synced, text).map_err(|e| {
+        let mut c = e.chars();
+        match c.next() {
+            Some(first) => first.to_uppercase().chain(c).collect(),
+            None => e,
+        }
+    })
 }
 
 /// Latin-1 byte for ID3v1 (Turkish letters without a Latin-1 form lose their marks).

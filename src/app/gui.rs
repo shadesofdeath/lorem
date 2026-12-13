@@ -7,12 +7,16 @@ use super::commands::Cmd;
 use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
 use super::dialogs::autoplaylist::AutoplaylistDialog;
 use super::dialogs::format::{self as format_dlg, FormatDialog};
+use super::dialogs::lyrics_editor::LyricsEditorDialog;
+use super::dialogs::lyrics_search::{LyricsSearchDialog, SearchInit};
 use super::dialogs::prefs::PrefsWindow;
 use super::dialogs::properties::{self as props_dlg, PropertiesWindow};
 use super::dialogs::search::SearchWindow;
 use super::dialogs::{self as dlg, Action};
 use super::library::{LibEvent, Library, APP_LIBRARY};
 use super::loader::{AddMode, Loader};
+use super::lyricist::{LyricsEvent, LyricsLoader, APP_LYRICS};
+use super::lyrics_window::LyricsWindow;
 use super::model::{Model, PlayStatus};
 use super::player::Player;
 use super::tagger::{TagEvent, Tagger, APP_TAGS};
@@ -220,8 +224,23 @@ pub struct Gui {
     /// known to have no cover.
     thumbs_pending: HashSet<(u64, u32)>,
     thumbs_missing: HashSet<u64>,
-    /// Shared HTTP client (album art; later lyrics, radio, scrobbling).
+    /// Shared HTTP client (album art, lyrics; later radio, scrobbling).
     http: Option<Arc<dyn crate::net::http::Http>>,
+    /// Lyrics thread (§13; the demo fixture answers from Ek B instead).
+    lyrics: Option<LyricsLoader>,
+    /// Layout A's Lyrics window (View › Lyrics).
+    lyrics_win: Option<LyricsWindow>,
+    /// Its last rect, kept for `state.toml` (also after it is gone).
+    lyrics_rect: Option<crate::config::state::WindowState>,
+    /// Search lyrics… and Edit lyrics… dialogs, and the track they act on
+    /// (the lyrics panel's when they opened).
+    lyrics_search: Option<LyricsSearchDialog>,
+    lyrics_editor: Option<LyricsEditorDialog>,
+    search_target: Option<crate::lyrics::resolve::Query>,
+    editor_target: Option<crate::lyrics::resolve::Query>,
+    lyrics_seq: u64,
+    /// The main window is closing: owned windows are not opened again.
+    closing: bool,
 }
 
 /// Which dialog window an event belongs to.
@@ -234,6 +253,10 @@ enum DialogKind {
     /// The Properties window's Tools menu popup.
     PropsPopup,
     Format,
+    /// Layout A's Lyrics window.
+    Lyrics,
+    LyricsSearch,
+    LyricsEditor,
 }
 
 impl Gui {
@@ -632,6 +655,15 @@ impl Gui {
         if let Some(w) = self.format.as_mut() {
             w.retheme(&env);
         }
+        if let Some(w) = self.lyrics_search.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.lyrics_editor.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = &self.lyrics_win {
+            w.retheme(&self.ctl.u.t);
+        }
     }
 
     fn apply_titlebar(&self) {
@@ -963,6 +995,10 @@ impl Gui {
             Cmd::SaveCover => self.save_cover(),
             Cmd::CopyCover => self.copy_cover(),
             Cmd::EmbedCover => self.embed_cover(),
+            Cmd::LyricsSaveLrc => self.save_lrc(),
+            Cmd::LyricsEmbed => self.embed_lyrics(),
+            Cmd::LyricsSearch => self.open_lyrics_search(),
+            Cmd::LyricsEdit => self.open_lyrics_editor(),
             Cmd::FormatFromFileName => {
                 let paths: Vec<String> = self
                     .ctl
@@ -1116,6 +1152,7 @@ impl Gui {
     }
 
     fn apply(&mut self) {
+        self.sync_lyrics_window();
         let fx: Effects = self.ctl.take_effects();
         if fx.relayout {
             self.update_grip();
@@ -1218,6 +1255,17 @@ impl Gui {
                 log_error!("clipboard: {e}");
             }
         }
+        if let Some(text) = fx.clipboard_text {
+            if let Err(e) = clipboard::set(self.main, &[], &text, None) {
+                log_error!("clipboard: {e}");
+            }
+        }
+        if fx.lyrics_window {
+            if let Some(w) = &self.lyrics_win {
+                w.win().invalidate();
+            }
+        }
+        let demo = self.lyrics_jobs(fx.lyrics);
         match fx.inline_edit {
             Some(InlineEdit::Show { rect, text }) => self.show_rename(rect, &text),
             Some(InlineEdit::Hide) => {
@@ -1240,6 +1288,408 @@ impl Gui {
         }
         // Group headers scrolled into view need their thumbnails.
         self.request_thumbs();
+        if !demo.is_empty() {
+            for (seq, key, res) in demo {
+                self.ctl.lyrics_shown(seq, &key, &res, 0);
+            }
+            self.apply();
+        }
+    }
+
+    // ----- lyrics (§13) -------------------------------------------------------
+
+    /// Hands lyrics work to the lyrics thread. Without one (demo fixture) the
+    /// lookups are answered at once from Ek B; those answers are returned.
+    fn lyrics_jobs(
+        &mut self,
+        jobs: Vec<crate::app::controller::LyricsJob>,
+    ) -> Vec<(u64, String, crate::lyrics::resolve::Resolution)> {
+        use crate::app::controller::LyricsJob;
+        use crate::lyrics::resolve::Options;
+        let mut demo = Vec::new();
+        let now = crate::sys::time::unix_now();
+        for job in jobs {
+            let Some(l) = &self.lyrics else {
+                if let LyricsJob::Show { seq, query, .. } = job {
+                    demo.push((seq, query.key(), self.demo_lyrics(&query)));
+                }
+                continue;
+            };
+            let mut opts = Options::from_settings(&self.settings.lyrics, now);
+            match job {
+                LyricsJob::Show {
+                    seq,
+                    query,
+                    online,
+                    refresh,
+                } => {
+                    opts.online &= online && self.http.is_some();
+                    opts.refresh = refresh;
+                    l.show(seq, query, opts);
+                }
+                LyricsJob::Prefetch { query } => {
+                    opts.online &= self.http.is_some();
+                    l.prefetch(query, opts);
+                }
+                LyricsJob::Offset { key, offset_ms } => l.set_offset(key, offset_ms),
+            }
+        }
+        demo
+    }
+
+    /// The demo fixture's lyrics (Ek B) for a lookup.
+    fn demo_lyrics(&self, q: &crate::lyrics::resolve::Query) -> crate::lyrics::resolve::Resolution {
+        use crate::lyrics::resolve::{Found, Outcome, Resolution, Source};
+        let text = self
+            .ctl
+            .m
+            .store
+            .iter()
+            .find(|t| t.title == q.title && t.artist == q.artist)
+            .and_then(|t| crate::app::fixture::demo_lyrics(t));
+        let outcome = match text {
+            Some(text) => {
+                let lyrics = crate::lyrics::lrc::parse(text);
+                Outcome::Found(Found {
+                    source: Source::LrcFile,
+                    synced: lyrics.synced,
+                    lyrics,
+                    text: text.to_string(),
+                    path: None,
+                })
+            }
+            None => Outcome::NotFound,
+        };
+        Resolution {
+            outcome,
+            retry_after_s: None,
+            error: None,
+        }
+    }
+
+    fn lyrics_events(&mut self) {
+        let events = match &self.lyrics {
+            Some(l) => l.take(),
+            None => return,
+        };
+        for e in events {
+            match e {
+                LyricsEvent::Shown {
+                    seq,
+                    key,
+                    resolution,
+                    offset_ms,
+                } => self.ctl.lyrics_shown(seq, &key, &resolution, offset_ms),
+                LyricsEvent::Searched { seq, result } => self.lyrics_searched(seq, result),
+                LyricsEvent::Remembered { key, outcome, .. } => match outcome {
+                    Ok(o) => self.ctl.lyrics_remembered(&key, &o),
+                    Err(e) => self.ctl.message(format!("Cannot store the lyrics: {e}")),
+                },
+            }
+        }
+        self.apply();
+    }
+
+    /// LRCLIB results of the search dialog's query `seq`.
+    fn lyrics_searched(
+        &mut self,
+        seq: u64,
+        result: Result<Vec<crate::lyrics::lrclib::LrclibRecord>, String>,
+    ) {
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        if let Some(w) = self.lyrics_search.as_mut() {
+            w.set_results(&env, seq, result);
+        }
+    }
+
+    /// Library › Lyrics › Search lyrics… for the lyrics panel's track.
+    fn open_lyrics_search(&mut self) {
+        let Some(q) = self.ctl.lyrics_query().cloned() else {
+            return;
+        };
+        if let Some(w) = self.lyrics_search.take() {
+            if self.search_target.as_ref() == Some(&q) {
+                w.activate();
+                self.lyrics_search = Some(w);
+                return;
+            }
+            w.win().destroy();
+        }
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let init = SearchInit {
+            artist: q.artist.clone(),
+            title: q.title.clone(),
+            album: q.album.clone(),
+            duration_ms: q.duration_ms,
+        };
+        self.lyrics_search = LyricsSearchDialog::open(self.main, &env, init);
+        self.search_target = Some(q);
+    }
+
+    /// Library › Lyrics › Edit lyrics…: the panel's lyrics (LRC when synced).
+    fn open_lyrics_editor(&mut self) {
+        let Some(q) = self.ctl.lyrics_query().cloned() else {
+            return;
+        };
+        if let Some(w) = self.lyrics_editor.take() {
+            if self.editor_target.as_ref() == Some(&q) {
+                w.activate();
+                self.lyrics_editor = Some(w);
+                return;
+            }
+            w.win().destroy();
+        }
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let text = match self.ctl.u.lyrics.content {
+            crate::ui::lyrics::Content::Text => self.ctl.u.lyrics.text.clone(),
+            _ => String::new(),
+        };
+        self.lyrics_editor = LyricsEditorDialog::open(self.main, &env, &text);
+        self.editor_target = Some(q);
+    }
+
+    /// Edit lyrics › Save: lyrics read from the tags are written back into them,
+    /// lyrics read from a file rewrite that file, and anything else becomes the
+    /// `.lrc` next to the audio file (else in the global lyrics folder). The
+    /// panel shows the new text at once.
+    fn save_edited_lyrics(&mut self, text: String) {
+        use crate::lyrics::resolve::Source;
+        let Some(q) = self.editor_target.clone() else {
+            return;
+        };
+        let key = q.key();
+        let (source, file) = if self.ctl.u.lyrics.key == key {
+            (
+                self.ctl.u.lyrics.source,
+                self.ctl.u.lyrics.source_path.clone(),
+            )
+        } else {
+            (None, None)
+        };
+        if let (Some(Source::Embedded), Some(path)) = (source, &q.path) {
+            let path = path.to_string_lossy().into_owned();
+            let batch = vec![(
+                path,
+                vec![crate::tags::write::Edit::Lyrics { text: text.clone() }],
+            )];
+            self.ctl.write_tags(batch);
+            self.ctl
+                .lyrics_edited(&key, &text, Source::Embedded, q.path.clone());
+            return;
+        }
+        let saved = match (source, file) {
+            (Some(s @ (Source::LrcFile | Source::TxtFile | Source::GlobalFolder)), Some(f)) => {
+                crate::lyrics::local::save_text(&f, &text).map(|()| (s, f))
+            }
+            _ => {
+                let folder = self.settings.lyrics.global_folder.trim().to_string();
+                let global = (!folder.is_empty()).then(|| std::path::PathBuf::from(folder));
+                crate::lyrics::local::save_lrc(
+                    q.path.as_deref(),
+                    &q.artist,
+                    &q.title,
+                    &text,
+                    global.as_deref(),
+                )
+                .map(|f| {
+                    let beside = q
+                        .path
+                        .as_ref()
+                        .is_some_and(|a| a.with_extension("lrc") == f);
+                    (
+                        if beside {
+                            Source::LrcFile
+                        } else {
+                            Source::GlobalFolder
+                        },
+                        f,
+                    )
+                })
+            }
+        };
+        match saved {
+            Ok((source, path)) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.ctl.lyrics_edited(&key, &text, source, Some(path));
+                self.ctl.message(format!("Lyrics saved: {name}"));
+            }
+            Err(e) => self.ctl.message(format!("Cannot save lyrics: {e}")),
+        }
+    }
+
+    /// Opens / closes layout A's Lyrics window to match View › Lyrics.
+    fn sync_lyrics_window(&mut self) {
+        use crate::ui::state::LayoutKind;
+        if self.closing {
+            return;
+        }
+        let want = self.ctl.u.layout == LayoutKind::Classic && self.ctl.env.lyrics_visible;
+        match (want, self.lyrics_win.is_some()) {
+            (true, false) => match LyricsWindow::open(
+                self.main,
+                &self.ctl.u.t,
+                self.lyrics_rect
+                    .as_ref()
+                    .unwrap_or(&self.state.lyrics_window),
+            ) {
+                Some(w) => {
+                    let view = w.view();
+                    self.lyrics_win = Some(w);
+                    self.ctl.set_lyrics_window(Some(view));
+                }
+                None => self.ctl.env.lyrics_visible = false,
+            },
+            (false, true) => {
+                if let Some(p) = self.lyrics_win.as_ref().and_then(|w| w.placement()) {
+                    self.lyrics_rect = Some(p);
+                }
+                if let Some(w) = self.lyrics_win.take() {
+                    w.close();
+                }
+                self.ctl.set_lyrics_window(None);
+            }
+            _ => {}
+        }
+    }
+
+    /// Events of the Lyrics window: drawing, size, wheel, clicks, its menu.
+    fn lyrics_window_event(&mut self, ev: Event) -> Option<isize> {
+        let w = self.lyrics_win.as_mut()?;
+        match ev {
+            Event::Paint => {
+                let scale = self.ctl.u.scale;
+                w.paint(
+                    &self.gfx,
+                    self.software,
+                    &self.ctl.u.t,
+                    scale,
+                    &self.ctl.u.lyrics,
+                );
+                Some(0)
+            }
+            Event::Size {
+                w: cw,
+                h: ch,
+                minimized,
+                ..
+            } => {
+                if !minimized {
+                    w.resized(cw, ch);
+                    let view = w.view();
+                    self.lyrics_rect = w.placement().or(self.lyrics_rect);
+                    self.ctl.set_lyrics_window(Some(view));
+                }
+                None
+            }
+            Event::Moved => {
+                self.lyrics_rect = w.placement().or(self.lyrics_rect);
+                None
+            }
+            Event::DpiChanged { .. } => {
+                w.dpi_changed();
+                let view = w.view();
+                self.ctl.set_lyrics_window(Some(view));
+                None
+            }
+            Event::Wheel { delta, .. } => {
+                self.ctl.lyrics_wheel(delta);
+                Some(0)
+            }
+            Event::MouseDown {
+                button: window::MouseButton::Left,
+                y,
+                ..
+            } => {
+                let view = w.view();
+                if let Some(i) = self.ctl.u.lyrics.line_at(y - view.y, self.ctl.u.scale) {
+                    self.ctl.lyrics_click(i);
+                }
+                Some(0)
+            }
+            Event::MouseUp {
+                button: window::MouseButton::Right,
+                x,
+                y,
+                ..
+            } => {
+                let (sx, sy) = w.win().client_to_screen(x, y);
+                let (mx, my) = self.main.screen_to_client(sx, sy);
+                self.ctl.open_lyrics_menu(&self.gfx, mx, my);
+                Some(0)
+            }
+            Event::Close => {
+                // Closing the window turns View › Lyrics off.
+                self.ctl.env.lyrics_visible = false;
+                self.save_state();
+                Some(0)
+            }
+            Event::Destroy => {
+                self.lyrics_win = None;
+                self.ctl.set_lyrics_window(None);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Library › Lyrics › Save as .lrc (§13.4): next to the audio file, else in
+    /// the global lyrics folder.
+    fn save_lrc(&mut self) {
+        let Some(text) = self.ctl.lyrics_export() else {
+            return;
+        };
+        let Some(q) = self.ctl.lyrics_query().cloned() else {
+            return;
+        };
+        let folder = self.settings.lyrics.global_folder.trim().to_string();
+        let global = (!folder.is_empty()).then(|| std::path::PathBuf::from(folder));
+        match crate::lyrics::local::save_lrc(
+            q.path.as_deref(),
+            &q.artist,
+            &q.title,
+            &text,
+            global.as_deref(),
+        ) {
+            Ok(path) => {
+                self.ctl.lyrics_offset_saved();
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.ctl.message(format!("Lyrics saved: {name}"));
+            }
+            Err(e) => self.ctl.message(format!("Cannot save lyrics: {e}")),
+        }
+    }
+
+    /// Library › Lyrics › Embed in tags (§13.4) through the tag writer (held
+    /// back while the file plays).
+    fn embed_lyrics(&mut self) {
+        let Some(text) = self.ctl.lyrics_export() else {
+            return;
+        };
+        let Some(path) = self.ctl.lyrics_query().and_then(|q| q.path.clone()) else {
+            return;
+        };
+        let path = path.to_string_lossy().into_owned();
+        let batch = vec![(path, vec![crate::tags::write::Edit::Lyrics { text }])];
+        self.ctl.lyrics_offset_saved();
+        self.ctl.write_tags(batch);
     }
 
     /// Writes `state.toml` (window placement + view + resume point) if it changed.
@@ -1253,6 +1703,12 @@ impl Gui {
             st.window.set_rect(pl.rect, self.main.dpi());
         }
         st.window.maximized = pl.maximized;
+        if let Some(p) = self.lyrics_win.as_ref().and_then(|w| w.placement()) {
+            self.lyrics_rect = Some(p);
+        }
+        if let Some(p) = self.lyrics_rect {
+            st.lyrics_window = p;
+        }
         if st != self.state {
             match st.save(&paths.state_file()) {
                 Ok(()) => self.state = st,
@@ -1350,6 +1806,12 @@ impl Gui {
             Some(DialogKind::PropsPopup)
         } else if self.format.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Format)
+        } else if self.lyrics_win.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Lyrics)
+        } else if self.lyrics_search.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::LyricsSearch)
+        } else if self.lyrics_editor.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::LyricsEditor)
         } else {
             None
         }
@@ -1380,6 +1842,11 @@ impl Gui {
             }
             return None;
         }
+        if which == DialogKind::Lyrics {
+            let r = self.lyrics_window_event(ev);
+            self.apply();
+            return r;
+        }
         if let Event::Destroy = ev {
             match which {
                 DialogKind::Search => self.search = None,
@@ -1387,7 +1854,9 @@ impl Gui {
                 DialogKind::Prefs => self.prefs = None,
                 DialogKind::Props => self.props = None,
                 DialogKind::Format => self.format = None,
-                DialogKind::PropsPopup => {}
+                DialogKind::LyricsSearch => self.lyrics_search = None,
+                DialogKind::LyricsEditor => self.lyrics_editor = None,
+                DialogKind::PropsPopup | DialogKind::Lyrics => {}
             }
             return None;
         }
@@ -1413,7 +1882,15 @@ impl Gui {
                 .format
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
-            DialogKind::PropsPopup => None,
+            DialogKind::LyricsSearch => self
+                .lyrics_search
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::LyricsEditor => self
+                .lyrics_editor
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::PropsPopup | DialogKind::Lyrics => None,
         };
         if !out.is_empty() {
             for a in out {
@@ -1494,6 +1971,17 @@ impl Gui {
                     w.apply_pattern(&env, &p);
                 }
             }
+            Action::LyricsSearch { seq, query } => match &self.lyrics {
+                Some(l) => l.search(seq, query),
+                None => self.lyrics_searched(seq, Err("LRCLIB: no connection".to_string())),
+            },
+            Action::LyricsUse(record) => {
+                if let (Some(l), Some(q)) = (&self.lyrics, self.search_target.clone()) {
+                    self.lyrics_seq += 1;
+                    l.remember(self.lyrics_seq, q, record, crate::sys::time::unix_now());
+                }
+            }
+            Action::LyricsSave(text) => self.save_edited_lyrics(text),
         }
     }
 
@@ -1719,6 +2207,12 @@ impl Gui {
                 self.art_events();
                 Some(0)
             }
+            Event::App {
+                msg: APP_LYRICS, ..
+            } => {
+                self.lyrics_events();
+                Some(0)
+            }
             Event::EditKey { ctl, vk, .. }
                 if self.rename_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
             {
@@ -1841,7 +2335,17 @@ impl Gui {
                 self.apply_theme();
                 None
             }
+            Event::Close => {
+                // DefWindowProc destroys the window; its owned windows (the
+                // Lyrics window) go first and must not be opened again.
+                self.closing = true;
+                if let Some(p) = self.lyrics_win.as_ref().and_then(|w| w.placement()) {
+                    self.lyrics_rect = Some(p);
+                }
+                None
+            }
             Event::Destroy => {
+                self.closing = true;
                 self.save_all();
                 let dialogs = [
                     self.search.as_ref().map(|w| w.win()),
@@ -1849,6 +2353,9 @@ impl Gui {
                     self.prefs.as_ref().map(|w| w.win()),
                     self.format.as_ref().map(|w| w.win()),
                     self.props.as_ref().map(|w| w.win()),
+                    self.lyrics_win.take().map(|w| w.win()),
+                    self.lyrics_search.as_ref().map(|w| w.win()),
+                    self.lyrics_editor.as_ref().map(|w| w.win()),
                 ];
                 for w in dialogs.into_iter().flatten() {
                     w.destroy();
@@ -1863,8 +2370,9 @@ impl Gui {
                     }
                 }
                 self.tagger = None;
-                // The art thread ends after its current lookup, unwaited.
+                // The art and lyrics threads end after their current lookup, unwaited.
                 self.art = None;
+                self.lyrics = None;
                 // Stops the library threads (and the folder watcher).
                 self.library = None;
                 self.drop_target = None;
@@ -2007,7 +2515,17 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         thumbs_pending: HashSet::new(),
         thumbs_missing: HashSet::new(),
         http: None,
+        lyrics: None,
+        lyrics_win: None,
+        lyrics_rect: None,
+        lyrics_search: None,
+        lyrics_editor: None,
+        search_target: None,
+        editor_target: None,
+        lyrics_seq: 0,
+        closing: false,
     };
+    gui.ctl.lyrics_enabled = true;
     if saving {
         gui.http = match crate::sys::winhttp::WinHttp::new() {
             Ok(h) => Some(Arc::new(h)),
@@ -2025,6 +2543,14 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
             Arc::new(RateLimiter::musicbrainz()),
         ));
         gui.art_cache = Some(cache);
+        gui.lyrics = Some(LyricsLoader::start(
+            Some(main.poster()),
+            Some(paths.library_db()),
+            gui.http.clone(),
+            Arc::new(crate::net::limit::RateLimiter::new(
+                std::time::Duration::from_secs(1),
+            )),
+        ));
     }
     if saving {
         gui.library = Some(Library::start(&paths.library_db(), Some(main.poster())));

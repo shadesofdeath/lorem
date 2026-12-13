@@ -1,7 +1,7 @@
 //! Self-drawn dialog windows (§7.7): Library search, New autoplaylist,
-//! Preferences, Properties and Format from file name. Each owns its window and
-//! render target; the application routes the window's events to it and carries
-//! out the [`Action`]s it returns.
+//! Preferences, Properties, Format from file name, Lyrics search and Lyrics
+//! editor. Each owns its window and render target; the application routes the
+//! window's events to it and carries out the [`Action`]s it returns.
 
 use super::controller::SendMode;
 use crate::geom::{Color, Rect};
@@ -15,6 +15,8 @@ use crate::ui::widgets::controls::{self, ButtonLook};
 
 pub mod autoplaylist;
 pub mod format;
+pub mod lyrics_editor;
+pub mod lyrics_search;
 pub mod prefs;
 pub mod properties;
 pub mod search;
@@ -49,6 +51,16 @@ pub enum Action {
     OpenFormat(Vec<String>),
     /// The pattern chosen in Format from file name for the Properties window.
     FormatPattern(String),
+    /// Lyrics search: run LRCLIB search number `seq` (`/api/search?q=`) and
+    /// hand the answer to `LyricsSearchDialog::set_results`.
+    LyricsSearch {
+        seq: u64,
+        query: String,
+    },
+    /// Lyrics search › Use: the record picked for the track.
+    LyricsUse(crate::lyrics::lrclib::LrclibRecord),
+    /// Lyrics editor › Save: the edited text (LF line ends).
+    LyricsSave(String),
 }
 
 /// What dialogs need from the application while handling an event.
@@ -77,8 +89,27 @@ impl DialogWin {
         resizable: bool,
         t: &Tokens,
     ) -> Option<DialogWin> {
+        Self::create_kind(
+            owner,
+            title,
+            client,
+            min,
+            WindowKind::Dialog { resizable },
+            t,
+        )
+    }
+
+    /// [`DialogWin::create`] with another window kind (the Lyrics tool window).
+    pub fn create_kind(
+        owner: WindowId,
+        title: &str,
+        client: (i32, i32),
+        min: (i32, i32),
+        kind: WindowKind,
+        t: &Tokens,
+    ) -> Option<DialogWin> {
         let win = window::create(&WindowSpec {
-            kind: WindowKind::Dialog { resizable },
+            kind,
             title,
             owner: Some(owner),
             client_size: client,

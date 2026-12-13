@@ -21,6 +21,8 @@ pub struct State {
     pub layout: LayoutState,
     pub view: ViewState,
     pub resume: ResumeState,
+    /// `[lyrics_window]`: layout A's Lyrics window (§7.7), restored rect.
+    pub lyrics_window: WindowState,
 }
 
 /// `[window]`: the restored (not maximized) window rect in physical pixels,
@@ -103,7 +105,10 @@ pub struct LayoutState {
 pub struct ViewState {
     pub status_bar: bool,
     pub always_on_top: bool,
+    /// Layout A: the Lyrics window is open.
     pub lyrics_visible: bool,
+    /// Layout B: the lyrics panel under the album art is shown.
+    pub lyrics_panel: bool,
 }
 
 impl Default for ViewState {
@@ -112,6 +117,7 @@ impl Default for ViewState {
             status_bar: true,
             always_on_top: false,
             lyrics_visible: false,
+            lyrics_panel: true,
         }
     }
 }
@@ -198,6 +204,7 @@ mod tests {
             status_bar: false,
             always_on_top: true,
             lyrics_visible: true,
+            lyrics_panel: false,
         };
         s.resume = ResumeState {
             playlist: 2,

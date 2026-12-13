@@ -3,7 +3,7 @@
 mod dsd;
 pub mod fields;
 pub mod filename;
-mod flac;
+pub(crate) mod flac;
 mod mp4;
 mod native;
 pub mod read;

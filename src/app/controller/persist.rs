@@ -246,6 +246,14 @@ impl Controller {
             self.u.group_format = s.display.group_format.clone();
             self.u.invalidate_lists();
         }
+        use crate::config::settings::{LyricsAlign, LyricsFont};
+        self.u.lyrics.font = match s.display.lyrics_font {
+            LyricsFont::Small => crate::ui::lyrics::FontSize::Small,
+            LyricsFont::Medium => crate::ui::lyrics::FontSize::Medium,
+            LyricsFont::Large => crate::ui::lyrics::FontSize::Large,
+        };
+        self.u.lyrics.center = s.display.lyrics_align == LyricsAlign::Center;
+        self.lyrics_prefetch_on = s.lyrics.prefetch_next;
     }
 
     /// The settings with the values the user changed in the window.
@@ -267,6 +275,17 @@ impl Controller {
         if let Some(v) = crate::config::settings::TreeView::parse(self.u.tree.view().key()) {
             s.display.tree_view = v;
         }
+        use crate::config::settings::{LyricsAlign, LyricsFont};
+        s.display.lyrics_font = match self.u.lyrics.font {
+            crate::ui::lyrics::FontSize::Small => LyricsFont::Small,
+            crate::ui::lyrics::FontSize::Medium => LyricsFont::Medium,
+            crate::ui::lyrics::FontSize::Large => LyricsFont::Large,
+        };
+        s.display.lyrics_align = if self.u.lyrics.center {
+            LyricsAlign::Center
+        } else {
+            LyricsAlign::Left
+        };
         s
     }
 
@@ -294,6 +313,7 @@ impl Controller {
         self.u.b.status_visible = st.view.status_bar;
         self.env.always_on_top = st.view.always_on_top;
         self.env.lyrics_visible = st.view.lyrics_visible;
+        self.u.b.lyrics_visible = st.view.lyrics_panel;
     }
 
     /// `state.toml` contents the controller knows (the window layer adds the
@@ -308,6 +328,7 @@ impl Controller {
         st.view.status_bar = self.u.status_visible;
         st.view.always_on_top = self.env.always_on_top;
         st.view.lyrics_visible = self.env.lyrics_visible;
+        st.view.lyrics_panel = self.u.b.lyrics_visible;
         st.resume = match &self.m.now {
             Some(n) if self.m.status != PlayStatus::Stopped && !n.info.is_stream() => ResumeState {
                 playlist: n.playlist.unwrap_or(self.m.active),

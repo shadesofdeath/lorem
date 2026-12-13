@@ -118,8 +118,8 @@ pub struct UiState {
     pub native_search: bool,
     /// 32×32 group covers of layout B, most recently used first (§7.5: at most 64).
     pub thumbs: Vec<(u64, PixelImage)>,
-    /// Lyrics header source label (right side).
-    pub lyrics_source: String,
+    /// The lyrics panel (§13.4; layout B's right pane, layout A's window).
+    pub lyrics: crate::ui::lyrics::LyricsPanel,
 }
 
 /// Cover thumbnails kept for layout B group headers.
@@ -169,7 +169,7 @@ impl UiState {
             search_focused: false,
             native_search: false,
             thumbs: Vec::new(),
-            lyrics_source: String::new(),
+            lyrics: crate::ui::lyrics::LyricsPanel::default(),
         }
     }
 

@@ -29,12 +29,14 @@ use crate::ui::widgets::{listview, menubar, props};
 
 mod edit;
 mod library;
+mod lyrics;
 mod persist;
 mod tags;
 mod transfer;
 mod tree;
 pub use edit::{min_col_width, MIN_COL_W};
 pub use library::SendMode;
+pub use lyrics::{LyricsJob, PREFETCH_MS, TIMER_LYRICS};
 pub use persist::{Persist, TIMER_AUTOSAVE, TIMER_STATE};
 pub use tags::{taggable, QUEUED};
 pub use transfer::{ClipData, PasteData};
@@ -99,6 +101,8 @@ pub enum MenuSource {
     Tree,
     /// The search box above the tree (layout B): the tree view menu.
     Search,
+    /// The lyrics panel (layout B) or Lyrics window (layout A).
+    Lyrics,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -168,6 +172,12 @@ pub struct Effects {
     pub tag_writes: Vec<crate::app::tagger::Batch>,
     /// Fresh information of files whose tags were written (library records).
     pub tagged: Vec<crate::library::track::TrackInfo>,
+    /// Work for the lyrics thread.
+    pub lyrics: Vec<LyricsJob>,
+    /// Layout A's Lyrics window must repaint.
+    pub lyrics_window: bool,
+    /// Plain text for the clipboard (Copy lyrics).
+    pub clipboard_text: Option<String>,
 }
 
 /// The tab rename box (§15: native EDIT over the tab).
@@ -289,6 +299,13 @@ pub struct Controller {
     search_menu_refocus: bool,
     /// Tag writes waiting for their file to stop playing (§11).
     tag_deferred: crate::app::tagger::Batch,
+    /// Lyrics lookups are wanted (the window has a lyrics thread).
+    pub lyrics_enabled: bool,
+    /// `[lyrics] prefetch_next`.
+    pub lyrics_prefetch_on: bool,
+    /// Layout A's Lyrics window is open: its text area (its own client pixels).
+    pub lyrics_window: Option<Rect>,
+    lyr: lyrics::LyricsTrack,
 }
 
 fn default_clock() -> u64 {
@@ -331,12 +348,19 @@ impl Controller {
             tree_pending: None,
             search_menu_refocus: false,
             tag_deferred: Vec::new(),
+            lyrics_enabled: false,
+            lyrics_prefetch_on: true,
+            lyrics_window: None,
+            lyr: lyrics::LyricsTrack::default(),
         };
         c.ensure_playlist_ids();
         c
     }
 
     pub fn take_effects(&mut self) -> Effects {
+        if self.lyrics_enabled {
+            self.sync_lyrics();
+        }
         std::mem::take(&mut self.fx)
     }
 
@@ -349,6 +373,9 @@ impl Controller {
         self.f = frame::compute(&self.m, &self.u, w, h, &measure);
         self.clamp_scroll();
         self.clamp_tree_scroll();
+        if let Some(v) = self.lyrics_view() {
+            self.u.lyrics.resized(v.h, s);
+        }
     }
 
     fn relayout(&mut self, gfx: &Gfx) {
@@ -772,7 +799,7 @@ impl Controller {
             | Hit::ScrollTrack
             | Hit::Tab(_)
             | Hit::TabStrip => Some(Pane::List),
-            Hit::Art | Hit::Props | Hit::Lyrics => Some(Pane::Side),
+            Hit::Art | Hit::Props | Hit::Lyrics | Hit::LyricsLine(_) => Some(Pane::Side),
             Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty | Hit::Search => Some(Pane::Tree),
             _ => None,
         }
@@ -784,6 +811,7 @@ impl Controller {
         }
         let s = self.u.scale;
         match h {
+            Hit::LyricsLine(i) => self.lyrics_click(i),
             Hit::MenuBar(i) => {
                 self.open_menubar(gfx, i, false);
                 self.drag = Drag::MenuPress;
@@ -1100,6 +1128,7 @@ impl Controller {
                 }
             }
             Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty => self.tree_wheel(delta),
+            Hit::Lyrics | Hit::LyricsLine(_) => self.lyrics_wheel(delta),
             Hit::Props => {
                 let max = self.props_max_scroll();
                 let row = px(props::ROW_H, self.u.scale);
@@ -1175,6 +1204,7 @@ impl Controller {
                 }
             }
             TIMER_POSITION => self.tick_position(),
+            TIMER_LYRICS => self.lyrics_timer_fired(),
             TIMER_DRAG_SCROLL => self.drag_scroll_tick(gfx),
             TIMER_AUTOSAVE => {
                 self.fx.timers.push((TIMER_AUTOSAVE, None));
@@ -1266,7 +1296,10 @@ impl Controller {
             device: self.env.device,
             can_undo: self.undo_state().0,
             can_redo: self.undo_state().1,
-            lyrics_visible: self.env.lyrics_visible,
+            lyrics_visible: match self.u.layout {
+                LayoutKind::Advanced => self.u.b.lyrics_visible,
+                LayoutKind::Classic => self.env.lyrics_visible,
+            },
         }
     }
 
@@ -1371,6 +1404,9 @@ impl Controller {
                     MenuSource::Art,
                     menus::art_context(self.u.art.is_some(), sel),
                 )
+            }
+            Hit::Lyrics | Hit::LyricsLine(_) => {
+                (MenuSource::Lyrics, menus::lyrics_context(&self.menu_env()))
             }
             _ => return,
         };
@@ -2059,6 +2095,7 @@ impl Controller {
         self.ensure_focus_visible();
         self.fx.art = true;
         self.redraw_all();
+        self.lyrics_layout_changed();
     }
 
     /// Keeps the focused row of the active playlist on screen (row heights
@@ -2390,7 +2427,24 @@ impl Controller {
                 }
             }
             Cmd::NewPlaylist => self.new_playlist(gfx, "New Playlist", Vec::new()),
+            Cmd::Lyrics => {
+                if self.u.layout == LayoutKind::Advanced {
+                    self.u.b.lyrics_visible = !self.u.b.lyrics_visible;
+                    self.relayout(gfx);
+                    self.fx.art = true;
+                    self.fx.save_state = true;
+                    self.redraw_all();
+                    self.lyrics_layout_changed();
+                } else {
+                    // The window opens / closes it (it follows this flag).
+                    self.env.lyrics_visible = !self.env.lyrics_visible;
+                    self.fx.save_state = true;
+                }
+            }
             _ => {
+                if self.exec_lyrics(cmd) {
+                    return;
+                }
                 if !self.exec_edit(gfx, cmd) {
                     self.fx.platform.push(cmd);
                 }

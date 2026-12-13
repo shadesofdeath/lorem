@@ -312,20 +312,18 @@ fn paint_right_pane(cx: &Ctx, m: &Model, u: &UiState, b: &layout_b::Rects) {
     let lh = b.lyrics_header;
     let pad = cx.px(10);
     let text_r = Rect::new(lh.x + pad, lh.y, (lh.w - 2 * pad).max(0), lh.h - 1);
+    if lh.h <= 0 {
+        return;
+    }
     cx.c.text("Lyrics", text_r, &cx.style_w(t.text_secondary, W_SEMIBOLD));
-    if !u.lyrics_source.is_empty() {
+    if !u.lyrics.label.is_empty() {
         cx.c.text(
-            &u.lyrics_source,
+            &u.lyrics.label,
             text_r,
             &cx.style(t.text_secondary).align(Align::Right),
         );
     }
     cx.c.hline(lh.x, lh.bottom() - 1, lh.w, t.line);
-    if crate::ui::snapshot::art_track(m).is_some() {
-        cx.c.text(
-            "No lyrics for this track",
-            b.lyrics_text,
-            &cx.style(t.text_secondary).align(Align::Center),
-        );
-    }
+    let _ = m;
+    crate::ui::lyrics::paint(cx, b.lyrics_text, &u.lyrics);
 }

@@ -80,6 +80,18 @@ pub enum Cmd {
     LyricsSaveLrc,
     LyricsEmbed,
     LyricsEdit,
+    /// Lyrics panel menu (§13.4): offset +0.5 s / −0.5 s / back to 0.
+    LyricsOffsetUp,
+    LyricsOffsetDown,
+    LyricsOffsetReset,
+    /// The lyrics lines as text, without times.
+    LyricsCopy,
+    /// Lyrics text size: 0 Small, 1 Medium, 2 Large.
+    LyricsFont(u8),
+    /// Lyrics alignment: 0 Left, 1 Center.
+    LyricsAlign(u8),
+    /// Looks the lyrics up again (LRCLIB is asked even when the cache answers).
+    LyricsReload,
     // Help
     CheckUpdates,
     About,
