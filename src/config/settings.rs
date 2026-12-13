@@ -190,6 +190,16 @@ config_enum! {
 }
 
 config_enum! {
+    /// `output.dsd_output` (Faz 27): DSD converted to PCM, or sent to the DAC
+    /// as DoP (DSD over PCM) in exclusive mode.
+    pub enum DsdMode {
+        #[default]
+        Pcm = "pcm",
+        Dop = "dop",
+    }
+}
+
+config_enum! {
     /// `playback.replaygain` (README §8.1): `smart` uses the album gain while
     /// an album plays in order, the track gain otherwise.
     pub enum ReplayGainMode {
@@ -334,6 +344,8 @@ pub struct OutputSettings {
     pub exclusive: bool,
     /// Output buffer, milliseconds ([`limits::BUFFER_MS`]).
     pub buffer_ms: u32,
+    /// DSD playback (Faz 27).
+    pub dsd_output: DsdMode,
 }
 
 impl OutputSettings {
@@ -354,6 +366,7 @@ impl Default for OutputSettings {
             device: OutputSettings::DEFAULT_DEVICE.to_owned(),
             exclusive: false,
             buffer_ms: 100,
+            dsd_output: DsdMode::Pcm,
         }
     }
 }
@@ -1081,10 +1094,44 @@ client_id = ""
 
     #[test]
     fn readme_schema_is_the_default() {
+        let r = from_text(&full_schema());
+        assert_eq!(r.settings, Settings::default());
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert!(
+            !r.needs_write,
+            "every schema key is in the README block or in BEYOND_README"
+        );
+        // The README block alone lacks only the later keys, which are added.
         let r = from_text(README_SCHEMA);
         assert_eq!(r.settings, Settings::default());
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
-        assert!(!r.needs_write, "every schema key is in the README block");
+        assert_eq!(r.needs_write, !BEYOND_README.is_empty());
+    }
+
+    /// Keys added after README §17.1 by the user-requested phases (Faz 19–31):
+    /// (the README line they follow, the line).
+    const BEYOND_README: [(&str, &str); 1] = [("buffer_ms = 100\n", "dsd_output = \"pcm\"\n")];
+
+    /// The README schema with the later keys in place.
+    fn full_schema() -> String {
+        let mut s = README_SCHEMA.to_string();
+        for (after, line) in BEYOND_README {
+            assert!(s.contains(after), "{after}");
+            s = s.replacen(after, &format!("{after}{line}"), 1);
+        }
+        s
+    }
+
+    #[test]
+    fn dsd_output_is_read_and_checked() {
+        let r = from_text("[output]\ndsd_output = \"dop\"\n");
+        assert_eq!(r.settings.output.dsd_output, DsdMode::Dop);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let r = from_text("[output]\ndsd_output = \"native\"\n");
+        assert_eq!(r.settings.output.dsd_output, DsdMode::Pcm);
+        assert!(!r.warnings.is_empty());
+        let text = toml::to_string(&Settings::default()).expect("serialize");
+        assert!(text.contains("dsd_output = \"pcm\""), "{text}");
     }
 
     #[test]
@@ -1149,6 +1196,7 @@ client_id = ""
                 device: "{0.0.0.00000000}.{9a2c-41}".to_owned(),
                 exclusive: true,
                 buffer_ms: 250,
+                dsd_output: DsdMode::Dop,
             },
             dsp: DspSettings {
                 eq_enabled: true,

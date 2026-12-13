@@ -119,6 +119,7 @@ impl Gui {
                 }
                 Reapply::Output => {
                     self.sync_output_env();
+                    self.ctl.set_dsd_output(self.settings.output.dsd_output);
                     self.ctl
                         .set_output(OutputKind::configured(&self.settings.output), false);
                 }

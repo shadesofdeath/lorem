@@ -275,3 +275,15 @@
 - Testler: 1754/1754 + 10 yoksayılan (`LOREM_NULL_OUTPUT=1 cargo test --all`; toplu etiket motoru birleştirmesi dahil); Faz 23'e ait yeni: `ui::widgets::linelist` (3), `app::health` (3: kategoriler ve klasör kapağı sorgusu, dosya bulguları ve albüm DR sırası, önbellek gidiş-dönüşü ve değişen dosyanın düşmesi), `dialogs::health` (2: konu/açıklama metinleri, iki dilde bütün metinler), `tests/health_center.rs` (3: gerçek FLAC/WAV, yarıda kesilmiş ve bozuk dosyayla iş parçacıklı denetim, önbelleğin sonraki çalıştırmada kullanılması, durdurmada denetlenenlerin saklanması, pencere komutu); clippy `-D warnings` ve rustfmt temiz; x86_64 release ✔.
 - Yerelleştirme: 966 anahtar (EN ve TR aynı; +75).
 - Açık TODO: yok
+
+## Faz 27 — DSD'yi DAC'a doğrudan (DoP) — TAMAMLANDI
+- Kapsam: kullanıcının 13 Aralık seçimindeki "DSD'yi DAC'a doğrudan (DoP)". Motor (ham DSF/DSDIFF okuyucu, DoP 1.1 paketleyici, motorda DoP yolu ve PCM'e geri dönüş) ajan dalında yazılıp birleştirildi; bu faz ayarı, tercih satırını, durum metinlerini ve çevirileri ekledi.
+- Ayar: `settings.toml` `[output] dsd_output = "pcm" | "dop"` (varsayılan `pcm`; tanınmayan değer uyarıyla varsayılana döner). README §17.1 şemasına sonradan eklenen anahtarlar testte `BEYOND_README` listesinde; README'nin kopyası birebir kalıyor.
+- Tercihler › Output: "Send DSD to the DAC as DoP" onay kutusu ve altında "Needs exclusive mode and a DoP-capable DAC." Değişiklik çıkışı yeniden açar; çalan DSD parçası bulunduğu yerden yeni yolla sürer.
+- DoP çalarken: "Signal path" satırı "Bit-perfect: yes (DSD64 · DoP)"; PCM'e dönüştürülen DSD "Bit-perfect: no (DSD is converted to PCM)". Ses düzeyi ipucu DoP'ta sabit olduğunu söylüyor (sessize alma çalışır). Aygıt DoP'u reddederse durum çubuğunda bir kez "DoP unavailable: <neden>".
+- Hata düzeltmesi (genel): motorun çıkış uyarıları ("Exclusive mode unavailable: …", "Output device not found…") Türkçe arayüzde İngilizce görünüyordu; artık `player::warning_text` ile çevriliyor, WASAPI nedenleri (aygıt kullanımda, biçim desteklenmiyor…) dahil.
+- Gerçek DoP DAC'ı bu makinede yok: motor testleri sanal aygıtla (`tests/dop.rs`, 10 test: 176,4 kHz/24-in-32 bit-perfect, paketli 24/32 bit, DSD128 mono DFF, DSD256, 48 kHz ailesi, reddedilince PCM'e kesintisiz dönüş, DoP↔PCM geçişleri, duraklat/ara, sessize alma, ses iş parçacığında sıfır bellek ayırma).
+- Ekran görüntüleri (`docs/snapshots/faz-27/`): Tercihler › Output light/dark.
+- Testler: 1781/1781 + 10 yoksayılan (`LOREM_NULL_OUTPUT=1 cargo test --all`); Faz 27'ye ait yeni: DoP motoru (13 birim + 1 çıkış + 10 entegrasyon), `dsd_output` okuma/doğrulama, tercih satırı, yeniden uygulama listesi, DSD bit-perfect metni, çıkış uyarısı çevirisi; clippy `-D warnings` ve rustfmt temiz; x86_64 release ✔.
+- Yerelleştirme: 984 anahtar (EN ve TR aynı; +18).
+- Açık TODO: yok

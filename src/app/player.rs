@@ -222,7 +222,40 @@ pub fn reason_text(reason: &str) -> &str {
         "channels are remixed" => t!("player.channels_remixed"),
         "device format is narrower than the source" => t!("player.format_narrower"),
         "source is wider than 24 bits" => t!("player.source_wider"),
+        // DSD (Faz 27).
+        "DSD is converted to PCM" => t!("player.dsd_converted"),
+        "unsupported DSD rate" => t!("player.dsd_rate"),
+        // Exclusive mode refused (WASAPI).
+        "device in use" => t!("player.device_in_use"),
+        "not allowed for this device" => t!("player.exclusive_not_allowed"),
+        "no supported format" => t!("player.no_supported_format"),
+        "buffer size not supported" => t!("player.buffer_not_supported"),
+        "CPU usage too high" => t!("player.cpu_too_high"),
+        "audio service not running" => t!("player.audio_service"),
+        "device not available" => t!("player.device_not_available"),
+        "device not found" => t!("player.device_not_found"),
+        "device error" => t!("player.device_error"),
         other => other,
+    }
+}
+
+/// An output warning of the engine in the interface language: exclusive mode
+/// or DoP refused (with the reason), the chosen device missing.
+pub fn warning_text(w: &str) -> String {
+    use crate::audio::{dop, engine, output};
+    let reason = |prefix: &str| {
+        w.strip_prefix(prefix)
+            .and_then(|r| r.strip_prefix(": "))
+            .map(|r| reason_text(r).to_string())
+    };
+    if let Some(r) = reason(output::EXCLUSIVE_UNAVAILABLE) {
+        t!("player.exclusive_unavailable", reason = r)
+    } else if let Some(r) = reason(dop::DOP_UNAVAILABLE) {
+        t!("player.dop_unavailable", reason = r)
+    } else if w == engine::DEVICE_MISSING {
+        t!("player.device_missing").to_string()
+    } else {
+        w.to_string()
     }
 }
 
@@ -261,6 +294,20 @@ impl Player {
 
     pub fn has_backend(&self) -> bool {
         self.backend.is_some()
+    }
+
+    /// DSD playback (Faz 27): tracks opened from now on; a following
+    /// [`Player::set_output`] restarts a loaded track with it.
+    pub fn set_dsd_output(&mut self, mode: crate::audio::dop::DsdOutput) {
+        if let Some(b) = self.backend.as_mut() {
+            b.set_dsd_output(mode);
+        }
+    }
+
+    /// How the audible track reaches the device when it is a DSD file.
+    pub fn dsd_path(&self) -> Option<crate::audio::dop::DsdPath> {
+        let token = self.cur?.token;
+        self.backend.as_ref()?.dsd_path(token)
     }
 
     /// Identity of the current play: changes whenever playback (re)starts or
@@ -577,7 +624,7 @@ impl Player {
                     m.device = Some(device);
                     out.status_changed = true;
                 }
-                out.messages.extend(warning);
+                out.messages.extend(warning.map(|w| warning_text(&w)));
             }
             Event::Stream { token, name, title } => {
                 let Some(entry) = self.known(token) else {
@@ -804,6 +851,40 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    fn output_warnings_are_translated() {
+        use crate::i18n::{text_in, Lang};
+        // The tests run in English (the process language is shared); the
+        // Turkish table has the same keys.
+        assert_eq!(
+            warning_text("Exclusive mode unavailable: device in use"),
+            "Exclusive mode unavailable: device in use"
+        );
+        assert_eq!(
+            warning_text("DoP unavailable: unsupported DSD rate"),
+            "DoP unavailable: unsupported DSD rate"
+        );
+        assert_eq!(
+            warning_text(crate::audio::engine::DEVICE_MISSING),
+            crate::audio::engine::DEVICE_MISSING
+        );
+        // Unknown reasons and texts pass through.
+        assert_eq!(
+            warning_text("DoP unavailable: something new"),
+            "DoP unavailable: something new"
+        );
+        assert_eq!(warning_text("Something else"), "Something else");
+        for key in [
+            "player.exclusive_unavailable",
+            "player.dop_unavailable",
+            "player.device_missing",
+            "player.device_in_use",
+            "player.dsd_converted",
+        ] {
+            assert_ne!(text_in(Lang::Tr, key), text_in(Lang::En, key), "{key}");
+        }
+    }
 
     #[derive(Debug, Clone, PartialEq)]
     enum Call {

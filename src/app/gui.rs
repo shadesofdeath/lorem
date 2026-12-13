@@ -786,6 +786,7 @@ impl Gui {
     fn output_changed(&mut self) {
         self.save_settings_now();
         self.sync_output_env();
+        self.ctl.set_dsd_output(self.settings.output.dsd_output);
         self.ctl
             .set_output(OutputKind::configured(&self.settings.output), false);
         self.apply();
@@ -3603,7 +3604,11 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     };
     if !args.fixture_demo {
         match Engine::new(OutputKind::configured(&settings.output), notify) {
-            Ok(e) => ctl.player = Player::new(Some(Box::new(e))),
+            Ok(mut e) => {
+                use crate::audio::engine::Backend;
+                e.set_dsd_output(super::controller::dsd_output(settings.output.dsd_output));
+                ctl.player = Player::new(Some(Box::new(e)));
+            }
             Err(e) => log_error!("audio engine: {e}"),
         }
     }

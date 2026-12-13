@@ -603,6 +603,9 @@ impl Controller {
 
     fn tooltip_text(&self, h: Hit) -> Option<String> {
         match h {
+            Hit::Volume | Hit::VolumeIcon if self.m.dsd.as_ref().is_some_and(|d| d.dop) => {
+                Some(t!("controller.volume_dop").to_string())
+            }
             Hit::Volume | Hit::VolumeIcon => Some(volume_tooltip(self.m.volume_db)),
             Hit::Button(i) => BUTTONS.get(i).map(|b| {
                 match b {
@@ -2325,6 +2328,12 @@ impl Controller {
     /// Output settings changed or the device under them did (§8.1): the track goes on
     /// on the new device from its position; `resume` also restarts playback that a
     /// device loss paused.
+    /// DSD playback (Faz 27); takes effect with the next [`Controller::set_output`]
+    /// (which restarts a loaded track) or the next track.
+    pub fn set_dsd_output(&mut self, mode: crate::config::settings::DsdMode) {
+        self.player.set_dsd_output(dsd_output(mode));
+    }
+
     pub fn set_output(&mut self, kind: crate::audio::output::OutputKind, resume: bool) {
         let now = (self.clock)();
         self.player.tick(&mut self.m, now);
@@ -2340,6 +2349,11 @@ impl Controller {
     /// The engine reported something (track change, error, end, device loss).
     pub fn audio_wake(&mut self, gfx: &Gfx) {
         let out = self.player.poll(&mut self.m, &mut self.rng);
+        let dsd = self.player.dsd_path();
+        if self.m.dsd != dsd {
+            self.m.dsd = dsd;
+            self.dirty_status();
+        }
         for msg in out.messages {
             self.message(msg);
         }
@@ -2671,6 +2685,16 @@ pub fn menubar_mnemonic(c: char) -> Option<usize> {
 /// Tooltip of the volume slider (§7.3) in the interface language: `Volume:
 /// -2.9 dB` (one decimal, never `-0.0`, like `gain::format_volume_tooltip`) or
 /// `Volume: muted`.
+/// The engine's DSD mode for the setting.
+pub fn dsd_output(mode: crate::config::settings::DsdMode) -> crate::audio::dop::DsdOutput {
+    use crate::audio::dop::DsdOutput;
+    use crate::config::settings::DsdMode;
+    match mode {
+        DsdMode::Pcm => DsdOutput::Pcm,
+        DsdMode::Dop => DsdOutput::Dop,
+    }
+}
+
 fn volume_tooltip(db: f32) -> String {
     if db.is_nan() || db == f32::NEG_INFINITY {
         return t!("controller.volume_muted").to_string();

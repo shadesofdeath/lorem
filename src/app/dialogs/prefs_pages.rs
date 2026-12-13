@@ -11,8 +11,8 @@
 use super::prefs_form::{text, AppInfo, Choices, Row, Slider, TextBox, CHECK_INDENT};
 use super::{PrefsCmd, PrefsValues};
 use crate::config::settings::{
-    limits, Language, Layout, LyricsAlign, LyricsFont, OutputSettings, Render, ReplayGainMode,
-    Theme, TreeView,
+    limits, DsdMode, Language, Layout, LyricsAlign, LyricsFont, OutputSettings, Render,
+    ReplayGainMode, Theme, TreeView,
 };
 use crate::i18n::Lang;
 use crate::library::track::TrackInfo;
@@ -503,6 +503,17 @@ pub fn output() -> Vec<Row> {
             |v| v.settings.output.exclusive,
             |v, on| v.settings.output.exclusive = on,
         ),
+        // Faz 27: DSD files straight to the DAC (DoP needs exclusive mode).
+        Row::check(
+            "prefs.output.dop",
+            |v| v.settings.output.dsd_output == DsdMode::Dop,
+            |v, on| {
+                v.settings.output.dsd_output = if on { DsdMode::Dop } else { DsdMode::Pcm };
+            },
+        ),
+        Row::line("prefs.output.dop_hint")
+            .secondary()
+            .indent(CHECK_INDENT),
         Row::slider(
             "prefs.output.buffer",
             Slider {
@@ -968,6 +979,11 @@ mod tests {
         assert_eq!(v.settings.output.device, "{gone}");
         toggle(output, "Exclusive mode", &mut v);
         assert!(v.settings.output.exclusive);
+        assert_eq!(v.settings.output.dsd_output, DsdMode::Pcm);
+        toggle(output, "Send DSD to the DAC as DoP", &mut v);
+        assert_eq!(v.settings.output.dsd_output, DsdMode::Dop);
+        toggle(output, "Send DSD to the DAC as DoP", &mut v);
+        assert_eq!(v.settings.output.dsd_output, DsdMode::Pcm);
         assert_eq!(slider_value(output, "Buffer:", &v), (100, "100 ms".into()));
         key(output, "Buffer:", VK_HOME, &mut v);
         assert_eq!(v.settings.output.buffer_ms, 50);

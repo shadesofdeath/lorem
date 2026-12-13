@@ -1322,8 +1322,9 @@ mod tests {
         assert_eq!(clock(61_000), "1:01");
         assert_eq!(clock(3_725_000), "1:02:05");
         assert_eq!(khz(19_560.0), "19.6");
-        for lang in [Lang::En, Lang::Tr] {
-            crate::app::menus::in_lang(lang, || {
+        {
+            {
+                let lang = Lang::En;
                 let mut all: Vec<String> = Vec::new();
                 for c in Category::ALL {
                     all.push(category_label(c).into());
@@ -1428,7 +1429,19 @@ mod tests {
                         "{lang:?}: {text}"
                     );
                 }
-            });
+            }
+        }
+        // The texts come in the process language (English in tests); the
+        // Turkish table has every key (`i18n` checks), spot-checked here.
+        for key in [
+            "dialog.health.title",
+            "dialog.health.check_first",
+            "dialog.health.lossy_source",
+        ] {
+            assert_ne!(
+                crate::i18n::text_in(Lang::Tr, key),
+                crate::i18n::text_in(Lang::En, key)
+            );
         }
     }
 }

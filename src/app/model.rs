@@ -115,6 +115,8 @@ pub struct Model {
     pub audio: AudioPrefs,
     /// What the open output device receives (Preferences › Output "Bit-perfect").
     pub device: Option<crate::audio::output::DeviceFormat>,
+    /// How the audible DSD track reaches the device (Faz 27; `None` for PCM).
+    pub dsd: Option<crate::audio::dop::DsdPath>,
     /// Queue entries: (playlist index, item index).
     pub queue: Vec<(usize, usize)>,
     pub stop_after_current: bool,
@@ -176,6 +178,7 @@ impl Model {
             speed: 1.0,
             audio: AudioPrefs::default(),
             device: None,
+            dsd: None,
             queue: Vec::new(),
             stop_after_current: false,
             keep_stop_after_current: false,
@@ -295,6 +298,20 @@ impl Model {
     /// format that holds every source bit.
     pub fn bit_perfect_text(&self, eq: bool) -> String {
         use crate::audio::output::{bit_perfect, PathState, StreamHint};
+        let dsd = self.dsd.as_ref().filter(|_| self.now.is_some());
+        if let (Some(d), Some(dev)) = (dsd, self.device) {
+            // DoP bypasses every DSP stage; a converted DSD track is not
+            // bit-perfect whatever the settings.
+            if dev.exclusive || d.dop {
+                return match d.bit_perfect() {
+                    Ok(()) => crate::t!("player.bit_perfect_dop", path = d.label()),
+                    Err(reason) => crate::t!(
+                        "player.bit_perfect_no",
+                        reason = super::player::reason_text(reason)
+                    ),
+                };
+            }
+        }
         let verdict = match (self.device, &self.now) {
             (Some(d), _) if !d.exclusive => Err("shared mode"),
             (None, _) | (_, None) => Err("nothing is playing"),
@@ -465,6 +482,48 @@ mod tests {
         );
         assert_eq!(m.set_stream_meta(id, None, Some("")), (true, false));
         assert_eq!(m.now.as_ref().and_then(|n| n.stream_title.clone()), None);
+    }
+
+    #[test]
+    fn dsd_tracks_report_their_path() {
+        use crate::audio::dop::DsdPath;
+        let mut m = Model::demo(PlayStatus::Playing);
+        m.volume_db = -12.0;
+        let device = DeviceFormat {
+            rate: 176_400,
+            channels: 2,
+            sample: SampleFormat::I32,
+            exclusive: true,
+        };
+        m.device = Some(device);
+        let mut path = DsdPath {
+            token: 1,
+            dsd_rate: 2_822_400,
+            channels: 2,
+            dop: true,
+            rate: 176_400,
+            fallback: None,
+        };
+        m.dsd = Some(path.clone());
+        // DoP bypasses volume and every DSP stage.
+        assert_eq!(
+            m.bit_perfect_text(true),
+            "Bit-perfect: yes (DSD64 \u{b7} DoP)"
+        );
+        path.dop = false;
+        path.rate = 88_200;
+        path.fallback = Some("unsupported DSD rate");
+        m.dsd = Some(path);
+        assert_eq!(
+            m.bit_perfect_text(false),
+            "Bit-perfect: no (DSD is converted to PCM)"
+        );
+        // In shared mode the general verdict comes first.
+        m.device = Some(DeviceFormat {
+            exclusive: false,
+            ..device
+        });
+        assert_eq!(m.bit_perfect_text(false), "Bit-perfect: no (shared mode)");
     }
 
     #[test]

@@ -327,6 +327,11 @@ mod tests {
             &[Reapply::Output],
         ),
         (
+            "output.dsd_output",
+            |s| s.output.dsd_output = crate::config::settings::DsdMode::Dop,
+            &[Reapply::Output],
+        ),
+        (
             "output.buffer_ms",
             |s| s.output.buffer_ms = 250,
             &[Reapply::Output],
