@@ -20,6 +20,8 @@ stopped = "Durduruldu."
 paused = "(duraklatıldı)"
 tracks.one = "{count} parça"
 tracks.other = "{count} parça"
+# The playing chapter (Faz 24).
+chapter = "Bölüm {n}/{count}"
 
 # Layout A side panels and layout B right pane.
 [panel]
@@ -563,6 +565,12 @@ file_invalid = "playlists.toml geçersizdi ({reason}); yedek: playlists.toml.bak
 queued = "Etiket güncellemesi sırada (dosya kullanımda)"
 cannot_write = "Etiketler yazılamıyor: {name} ({reason})"
 and_more = "{text} ve {count} dosya daha"
+# Ratings and play counts kept in tags (Faz 24).
+no_stats = "Seçili parçaların yazılacak puanı ya da çalma sayısı yok"
+stats_nothing.one = "{count} dosyanın etiketleri okundu: yeni bir şey yok"
+stats_nothing.other = "{count} dosyanın etiketleri okundu: yeni bir şey yok"
+stats_imported = "Etiketlerden: puan {ratings}, çalma sayısı {plays}"
+stats_failed = "{text}; okunamayan dosya: {count}"
 
 # Radio messages (§14).
 [radio]
@@ -1076,6 +1084,21 @@ exclusive = "Özel &mod"
 seek = "&Konum"
 seek_back = "5 s &geri"
 seek_forward = "5 s &ileri"
+sleep = "Uyku &zamanlayıcısı"
+sleep_off = "&Kapalı"
+sleep_15 = "&15 dakika"
+sleep_30 = "&30 dakika"
+sleep_45 = "&45 dakika"
+sleep_60 = "&60 dakika"
+sleep_90 = "&90 dakika"
+sleep_after_track = "&Parça bitince"
+# A running countdown: "&30 minutes (23:41 left)".
+sleep_left = "{label} ({time} kaldı)"
+chapters = "&Bölümler"
+next_chapter = "&Sonraki bölüm"
+previous_chapter = "Ö&nceki bölüm"
+# A chapter without a title in Playback › Chapters.
+chapter_n = "Bölüm {n}"
 
 [menu.library]
 title = "&Kitaplık"
@@ -1085,6 +1108,16 @@ rescan = "Kitaplığı &yeniden tara"
 configure = "&Klasörleri yapılandır…"
 health_center = "&Sağlık merkezi…"
 organize = "Kitaplık dosyalarını &düzenle…"
+smart = "Akıllı &listeler"
+
+# Library › Smart playlists (Faz 24); the new playlist takes the label as its name.
+[menu.smart]
+most_played = "&En çok çalınanlar"
+recently_added = "&Son eklenenler"
+never_played = "&Hiç çalınmayanlar"
+top_rated = "En &yüksek puanlılar"
+recently_played = "Son ç&alınanlar"
+forgotten = "&Unutulan favoriler"
 
 [menu.help]
 title = "&Yardım"
@@ -1103,6 +1136,8 @@ remove = "ReplayGain bilgisini &kaldır"
 title = "&Etiketleme"
 auto_track_number = "&Otomatik parça numarası"
 format_from_file_name = "Dosya adından &etiketle…"
+import_stats = "Puan ve çalma sayılarını etiketlerden &içe aktar"
+export_stats = "Puan ve çalma sayılarını etiketlere &yaz"
 
 [menu.lyrics]
 title = "&Şarkı sözleri"
@@ -1196,6 +1231,15 @@ save_lyrics_failed = "Şarkı sözleri kaydedilemiyor: {error}"
 lrclib_offline = "LRCLIB: bağlantı yok"
 scanning = "Kitaplık taranıyor… {done} / {total}"
 autoplaylist_failed = "Otomatik çalma listesi: {error}"
+# Faz 24: a long track continues where it was left.
+resumed = "Kaldığı yerden: {time}"
+# Playback › Sleep timer (Faz 24).
+sleep_set.one = "Uyku zamanlayıcısı: çalma {minutes} dakika sonra duraklatılacak"
+sleep_set.other = "Uyku zamanlayıcısı: çalma {minutes} dakika sonra duraklatılacak"
+sleep_after_track = "Uyku zamanlayıcısı: çalma bu parça bitince duracak"
+sleep_off = "Uyku zamanlayıcısı kapatıldı"
+sleep_paused = "Uyku zamanlayıcısı: çalma duraklatıldı"
+sleep_stopped = "Uyku zamanlayıcısı: çalma durduruldu"
 
 # Preferences › Keyboard Shortcuts (§17.2). The commands are named after their
 # menu items ([menu.*]); {chord} is a key combination such as Ctrl+O (key names

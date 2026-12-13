@@ -20,6 +20,8 @@ stopped = "Stopped."
 paused = "(paused)"
 tracks.one = "{count} track"
 tracks.other = "{count} tracks"
+# The playing chapter (Faz 24).
+chapter = "Chapter {n}/{count}"
 
 # Layout A side panels and layout B right pane.
 [panel]
@@ -563,6 +565,12 @@ file_invalid = "playlists.toml was invalid ({reason}); backup: playlists.toml.ba
 queued = "Tag update queued (file in use)"
 cannot_write = "Cannot write tags: {name} ({reason})"
 and_more = "{text} and {count} more"
+# Ratings and play counts kept in tags (Faz 24).
+no_stats = "The selected tracks have no rating or play count to write"
+stats_nothing.one = "Read the tags of {count} file: nothing new"
+stats_nothing.other = "Read the tags of {count} files: nothing new"
+stats_imported = "From tags: ratings {ratings}, play counts {plays}"
+stats_failed = "{text}; files that could not be read: {count}"
 
 # Radio messages (§14).
 [radio]
@@ -1076,6 +1084,21 @@ exclusive = "E&xclusive mode"
 seek = "See&k"
 seek_back = "&Back 5 s"
 seek_forward = "&Forward 5 s"
+sleep = "S&leep timer"
+sleep_off = "&Off"
+sleep_15 = "&15 minutes"
+sleep_30 = "&30 minutes"
+sleep_45 = "&45 minutes"
+sleep_60 = "&60 minutes"
+sleep_90 = "&90 minutes"
+sleep_after_track = "&End of current track"
+# A running countdown: "&30 minutes (23:41 left)".
+sleep_left = "{label} ({time} left)"
+chapters = "C&hapters"
+next_chapter = "&Next chapter"
+previous_chapter = "&Previous chapter"
+# A chapter without a title in Playback › Chapters.
+chapter_n = "Chapter {n}"
 
 [menu.library]
 title = "&Library"
@@ -1085,6 +1108,16 @@ rescan = "Res&can library"
 configure = "Configure &folders…"
 health_center = "&Health center…"
 organize = "&Organize library files…"
+smart = "Smart &playlists"
+
+# Library › Smart playlists (Faz 24); the new playlist takes the label as its name.
+[menu.smart]
+most_played = "&Most played"
+recently_added = "Recently &added"
+never_played = "&Never played"
+top_rated = "&Top rated"
+recently_played = "Recently &played"
+forgotten = "&Forgotten favorites"
 
 [menu.help]
 title = "&Help"
@@ -1103,6 +1136,8 @@ remove = "&Remove ReplayGain info"
 title = "&Tagging"
 auto_track_number = "&Auto track number"
 format_from_file_name = "&Format from file name…"
+import_stats = "&Import ratings and play counts from tags"
+export_stats = "&Write ratings and play counts to tags"
 
 [menu.lyrics]
 title = "&Lyrics"
@@ -1196,6 +1231,15 @@ save_lyrics_failed = "Cannot save lyrics: {error}"
 lrclib_offline = "LRCLIB: no connection"
 scanning = "Scanning library… {done} / {total}"
 autoplaylist_failed = "Autoplaylist: {error}"
+# Faz 24: a long track continues where it was left.
+resumed = "Resuming at {time}"
+# Playback › Sleep timer (Faz 24).
+sleep_set.one = "Sleep timer: playback pauses in {minutes} minute"
+sleep_set.other = "Sleep timer: playback pauses in {minutes} minutes"
+sleep_after_track = "Sleep timer: playback stops when this track ends"
+sleep_off = "Sleep timer off"
+sleep_paused = "Sleep timer: playback paused"
+sleep_stopped = "Sleep timer: playback stopped"
 
 # Preferences › Keyboard Shortcuts (§17.2). The commands are named after their
 # menu items ([menu.*]); {chord} is a key combination such as Ctrl+O (key names

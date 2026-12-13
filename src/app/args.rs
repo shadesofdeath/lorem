@@ -41,6 +41,8 @@ pub struct SnapshotOpts {
     pub alt: bool,
     /// `--waveform`: the playing track's seekbar shows a demo waveform (Faz 25).
     pub waveform: bool,
+    /// `--chapters`: the playing demo track has chapter marks (Faz 24).
+    pub chapters: bool,
 }
 
 impl Default for SnapshotOpts {
@@ -70,6 +72,7 @@ impl Default for SnapshotOpts {
             tree_view: None,
             alt: false,
             waveform: false,
+            chapters: false,
         }
     }
 }
@@ -271,6 +274,9 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Args {
             }
             "--waveform" => {
                 snap.get_or_insert_with(SnapshotOpts::default).waveform = true;
+            }
+            "--chapters" => {
+                snap.get_or_insert_with(SnapshotOpts::default).chapters = true;
             }
             "--alt" => {
                 snap.get_or_insert_with(SnapshotOpts::default).alt = true;

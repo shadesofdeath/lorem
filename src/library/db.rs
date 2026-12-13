@@ -945,6 +945,35 @@ impl Db {
         stmt.query_row(params![key, when_unix], stats_from_row).db()
     }
 
+    /// Sets the play count (an import from tags, Faz 24); the dates stay. A row
+    /// left without plays or rating is removed.
+    pub fn set_play_count(&self, key: &str, plays: u32) -> Result<(), String> {
+        let key = self.canonical_key(key)?.unwrap_or_else(|| key.to_owned());
+        if plays > 0 {
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO stats(key, play_count, first_played, last_played, rating)
+                     VALUES (?1, ?2, NULL, NULL, NULL)
+                     ON CONFLICT(key) DO UPDATE SET play_count = excluded.play_count",
+                )
+                .db()?
+                .execute(params![key, plays])
+                .db()?;
+            return Ok(());
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).db()?;
+        tx.execute("UPDATE stats SET play_count = 0 WHERE key = ?1", [&key])
+            .db()?;
+        // As in `set_rating`: a row without rating, skips or listens goes.
+        tx.execute(
+            "DELETE FROM stats WHERE key = ?1 AND COALESCE(rating, 0) = 0
+               AND skip_count = 0 AND NOT EXISTS (SELECT 1 FROM play_keys WHERE key = ?1)",
+            [&key],
+        )
+        .db()?;
+        tx.commit().db()
+    }
+
     /// Sets the rating (clamped to 5); 0 clears it.
     pub fn set_rating(&self, key: &str, rating: u8) -> Result<(), String> {
         let key = self.canonical_key(key)?.unwrap_or_else(|| key.to_owned());

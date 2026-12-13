@@ -121,6 +121,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         volume_frac: volume_frac(m.volume_db),
         volume: thumb(Hit::Volume, u.volume_drag, true),
         waveform: u.waveform.as_deref().filter(|_| u.waveform_seekbar),
+        chapters: &chapter_fracs(m),
     };
     toolbar::draw(&cx, f.chrome.toolbar, &f.toolbar, &tv);
 
@@ -392,4 +393,17 @@ fn paint_lyrics_panel(cx: &Ctx, u: &UiState, l: &LyricsRects) {
     }
     cx.c.hline(lh.x, lh.bottom() - 1, lh.w, t.line);
     crate::ui::lyrics::paint(cx, l.text, &u.lyrics);
+}
+
+/// Chapter starts of the playing track as fractions of its length, for the
+/// seekbar's gaps (Faz 24; the start of the track has none).
+fn chapter_fracs(m: &Model) -> Vec<f32> {
+    let Some(n) = m.now.as_ref().filter(|n| n.duration_ms > 0) else {
+        return Vec::new();
+    };
+    m.chapters()
+        .iter()
+        .filter(|c| c.start_ms > 0 && c.start_ms < n.duration_ms)
+        .map(|c| c.start_ms as f32 / n.duration_ms as f32)
+        .collect()
 }

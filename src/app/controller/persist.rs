@@ -339,7 +339,7 @@ impl Controller {
                 }
                 Reapply::Volume => {
                     if playback::set_volume_db(&mut self.m, s.playback.volume_db) {
-                        self.player.set_volume(self.m.volume_db);
+                        self.player.set_volume(self.m.engine_volume_db());
                         self.dirty(self.f.toolbar.volume);
                     }
                 }

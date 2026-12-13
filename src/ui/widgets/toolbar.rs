@@ -35,6 +35,8 @@ pub struct ToolbarView<'a> {
     pub volume: ThumbState,
     /// The playing track's waveform (View › Waveform seekbar).
     pub waveform: Option<&'a Waveform>,
+    /// Chapter starts as fractions of the track (Faz 24).
+    pub chapters: &'a [f32],
 }
 
 fn icon_for(b: Button) -> &'static [crate::sys::d2d::Shape] {
@@ -97,8 +99,15 @@ pub fn draw(cx: &Ctx, bar: Rect, l: &ToolbarLayout, v: &ToolbarView) {
     match v.waveform {
         Some(w) if v.seek != ThumbState::Disabled && !w.is_empty() => {
             draw_waveform(cx, l.seek, w, v.seek_frac, v.seek);
+            draw_chapter_gaps(cx, l.seek, v.chapters, None);
         }
-        _ => draw_slider(cx, l.seek, v.seek_frac, v.seek),
+        _ => {
+            draw_slider(cx, l.seek, v.seek_frac, v.seek);
+            if v.seek != ThumbState::Disabled {
+                let parts = crate::ui::layout::slider_parts(l.seek, v.seek_frac, cx.s);
+                draw_chapter_gaps(cx, l.seek, v.chapters, Some(parts));
+            }
+        }
     }
     cx.icon(volume_icon(v.volume_frac), l.volume_icon, t.icon);
     draw_slider(cx, l.volume, v.volume_frac, v.volume);
@@ -160,6 +169,33 @@ pub fn draw_waveform(cx: &Ctx, hit: Rect, w: &Waveform, frac: f32, st: ThumbStat
     if matches!(st, ThumbState::Hover | ThumbState::Drag) {
         let lw = cx.px(2).max(1);
         cx.c.fill(Rect::new(head - lw / 2, hit.y, lw, hit.h), t.text);
+    }
+}
+
+/// Chapter starts (fractions of the track) as 2 px gaps in the seekbar
+/// (Faz 24): through the slider track (`slider`: its parts; not under the
+/// thumb), or through the waveform's bars. Positions follow the thumb's
+/// travel, like clicks.
+pub fn draw_chapter_gaps(
+    cx: &Ctx,
+    hit: Rect,
+    chapters: &[f32],
+    slider: Option<crate::ui::layout::SliderParts>,
+) {
+    if chapters.is_empty() {
+        return;
+    }
+    let d = cx.px(SLIDER_THUMB);
+    let travel = (hit.w - d).max(0);
+    let g = cx.px(2).max(1);
+    for &f in chapters {
+        let x = hit.x + d / 2 + (travel as f32 * f.clamp(0.0, 1.0)).round() as i32;
+        let gap = match slider {
+            Some(p) if x + g > p.knob.x && x - g < p.knob.right() => continue,
+            Some(p) => Rect::new(x - g / 2, p.track.y, g, p.track.h),
+            None => Rect::new(x - g / 2, hit.y, g, hit.h),
+        };
+        cx.c.fill(gap, cx.t.chrome_bg);
     }
 }
 

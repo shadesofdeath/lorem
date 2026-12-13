@@ -24,6 +24,8 @@ pub struct MenuEnv<'a> {
     pub can_undo: bool,
     pub can_redo: bool,
     pub lyrics_visible: bool,
+    /// Time left on the sleep timer's countdown (Faz 24).
+    pub sleep_left_ms: Option<u64>,
 }
 
 /// What the lyrics commands can act on: the panel's track (§13.4).
@@ -52,6 +54,15 @@ fn lang() -> Lang {
 /// The text of `key` (a `[menu.*]` label) in the menus' language.
 fn tx(key: &'static str) -> &'static str {
     crate::i18n::text_in(lang(), key)
+}
+
+/// A menu label without its access key marks (`Recently &added` → `Recently
+/// added`; `&&` stays one `&`).
+pub fn plain_label(label: &str) -> String {
+    label
+        .replace("&&", "\u{1}")
+        .replace('&', "")
+        .replace('\u{1}', "&")
 }
 
 #[cfg(test)]
@@ -256,6 +267,9 @@ fn playback(e: &MenuEnv) -> Menu {
             Cmd::CursorFollowsPlayback,
         )
         .checked(m.cursor_follows_playback),
+        Item::sub(tx("menu.playback.sleep"), sleep_menu(e)),
+        Item::sub(tx("menu.playback.chapters"), chapters_menu(e))
+            .enabled(!e.m.chapters().is_empty()),
         Item::sep(),
         Item::sub(tx("menu.playback.speed"), Menu::new(speed_items)),
         e.item(tx("menu.playback.equalizer"), Cmd::Equalizer),
@@ -274,6 +288,86 @@ fn playback(e: &MenuEnv) -> Menu {
             ]),
         ),
     ])
+}
+
+/// Playback › Sleep timer (Faz 24): Off, the countdowns (the running one
+/// checked, with the time left) and End of current track.
+fn sleep_menu(e: &MenuEnv) -> Menu {
+    let s = &e.m.sleep;
+    let off = s.minutes == 0 && !s.after_track;
+    let mut items = vec![e
+        .item(tx("menu.playback.sleep_off"), Cmd::Sleep(0))
+        .checked(off)];
+    items.push(Item::sep());
+    for (minutes, key) in crate::app::controller::SLEEP_MINUTES.iter().zip([
+        "menu.playback.sleep_15",
+        "menu.playback.sleep_30",
+        "menu.playback.sleep_45",
+        "menu.playback.sleep_60",
+        "menu.playback.sleep_90",
+    ]) {
+        let on = s.minutes == *minutes;
+        let label = match e.sleep_left_ms.filter(|_| on) {
+            Some(left) => crate::i18n::format(
+                tx("menu.playback.sleep_left"),
+                &[
+                    ("label", &tx(key)),
+                    (
+                        "time",
+                        &crate::util::text::format_duration(left.div_ceil(1000) * 1000),
+                    ),
+                ],
+            ),
+            None => tx(key).to_string(),
+        };
+        items.push(e.item(&label, Cmd::Sleep(*minutes)).checked(on));
+    }
+    items.push(Item::sep());
+    items.push(
+        e.item(tx("menu.playback.sleep_after_track"), Cmd::SleepAfterTrack)
+            .checked(s.after_track),
+    );
+    Menu::new(items)
+}
+
+/// Most chapters listed in Playback › Chapters: the ones around the playing
+/// chapter when a file has more.
+const MENU_CHAPTERS: usize = 30;
+
+/// Playback › Chapters (Faz 24): Next / Previous chapter and the chapters
+/// (number, title, start time), the playing one checked.
+fn chapters_menu(e: &MenuEnv) -> Menu {
+    let list = e.m.chapters();
+    let cur = e.m.chapter_at();
+    let mut items = vec![
+        e.item(tx("menu.playback.next_chapter"), Cmd::NextChapter)
+            .enabled(cur.is_some_and(|i| i + 1 < list.len())),
+        e.item(tx("menu.playback.previous_chapter"), Cmd::PreviousChapter)
+            .enabled(cur.is_some()),
+    ];
+    if !list.is_empty() {
+        items.push(Item::sep());
+    }
+    let first = cur
+        .unwrap_or(0)
+        .saturating_sub(MENU_CHAPTERS / 2)
+        .min(list.len().saturating_sub(MENU_CHAPTERS));
+    for (i, c) in list.iter().enumerate().skip(first).take(MENU_CHAPTERS) {
+        let title = if c.title.trim().is_empty() {
+            crate::i18n::format(tx("menu.playback.chapter_n"), &[("n", &(i + 1))])
+        } else {
+            format!("{}. {}", i + 1, c.title.trim())
+        };
+        items.push(
+            Item::cmd(
+                &title.replace('&', "&&"),
+                Cmd::Chapter(i.min(u16::MAX as usize) as u16),
+            )
+            .key(crate::util::text::format_duration(c.start_ms))
+            .checked(cur == Some(i)),
+        );
+    }
+    Menu::new(items)
 }
 
 /// The label of a playback order in Playback › Order and the order combo.
@@ -318,6 +412,11 @@ fn tagging_menu(e: &MenuEnv, enabled: bool) -> Menu {
             Cmd::FormatFromFileName,
         )
         .enabled(enabled),
+        Item::sep(),
+        e.item(tx("menu.tagging.import_stats"), Cmd::ImportTagStats)
+            .enabled(enabled),
+        e.item(tx("menu.tagging.export_stats"), Cmd::ExportTagStats)
+            .enabled(enabled),
     ])
 }
 
@@ -399,11 +498,23 @@ fn library(e: &MenuEnv) -> Menu {
         e.item(tx("menu.library.configure"), Cmd::ConfigureFolders),
         e.item(tx("menu.library.health_center"), Cmd::HealthCenter),
         e.item(tx("menu.library.organize"), Cmd::OrganizeLibrary),
+        Item::sub(tx("menu.library.smart"), smart_menu(e)),
         Item::sep(),
         Item::sub(tx("menu.replaygain.title"), rg_menu(e, sel)),
         Item::sub(tx("menu.tagging.title"), tagging_menu(e, sel)),
         Item::sub(tx("menu.lyrics.title"), lyrics_menu(e, sel || playing)),
     ])
+}
+
+/// Library › Smart playlists (Faz 24): each item adds its autoplaylist.
+fn smart_menu(e: &MenuEnv) -> Menu {
+    Menu::new(
+        crate::app::controller::SMART_PLAYLISTS
+            .iter()
+            .enumerate()
+            .map(|(i, (key, ..))| e.item(tx(key), Cmd::SmartPlaylist(i as u8)))
+            .collect(),
+    )
 }
 
 fn help(e: &MenuEnv) -> Menu {
@@ -635,6 +746,7 @@ mod tests {
             can_undo: true,
             can_redo: true,
             lyrics_visible: true,
+            sleep_left_ms: None,
         };
         let custom = CustomColumns::new(&[crate::playlist::columns::CustomColumnDef {
             id: 1,

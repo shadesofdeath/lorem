@@ -29,19 +29,24 @@ use crate::ui::state::{LayoutKind, Pane, UiState};
 use crate::ui::theme::ThemeMode;
 use crate::ui::widgets::{listview, menubar, props};
 
+mod chapters;
 mod edit;
 mod library;
 mod lyrics;
 mod persist;
 mod radio;
+mod resume;
 mod scrobble;
+mod sleep;
 mod tags;
 mod transfer;
 mod tree;
+pub use chapters::APP_CHAPTERS;
 pub use edit::{min_col_width, MIN_COL_W};
-pub use library::SendMode;
+pub use library::{SendMode, SMART_PLAYLISTS};
 pub use lyrics::{LyricsJob, PREFETCH_MS, TIMER_LYRICS};
 pub use persist::{Persist, TIMER_AUTOSAVE, TIMER_STATE};
+pub use sleep::{fade_gain_db, SLEEP_FADE_MS, SLEEP_FLOOR_DB, SLEEP_MINUTES};
 pub use tags::{taggable, QUEUED};
 pub use transfer::{ClipData, PasteData};
 pub use tree::{library_order, TreeAction, LIBRARY_SELECTION};
@@ -54,6 +59,8 @@ pub const TIMER_MESSAGE: usize = 4;
 pub const TIMER_POSITION: usize = 5;
 /// Auto-scroll while dragging rows above / below the list.
 pub const TIMER_DRAG_SCROLL: usize = 6;
+/// Sleep timer countdown and fade (Faz 24).
+pub const TIMER_SLEEP: usize = 10;
 
 /// Tooltip delay (§7.3).
 pub const TOOLTIP_DELAY_MS: u32 = 500;
@@ -167,12 +174,17 @@ pub struct Effects {
     pub clipboard: Option<ClipData>,
     /// Time to write `state.toml` (every 30 s, §8.1).
     pub save_state: bool,
+    /// Resume points changed: `positions.tsv` is written (Faz 24).
+    pub save_positions: bool,
     /// Plays to count in the library: (`path#subsong`, Unix time).
     pub played: Vec<(String, i64)>,
     /// "Now playing" / scrobble events for the scrobbler thread (§16).
     pub scrobble: Vec<crate::integrations::scrobble::ScrobbleEvent>,
     /// Ratings to store in the library: (keys, rating 0–5).
     pub rated: Vec<(Vec<String>, u8)>,
+    /// Library › Tagging › Import ratings and play counts: (key, path) to read
+    /// (Faz 24).
+    pub import_tag_stats: Vec<(String, String)>,
     /// Tracks whose play statistics should be read from the library.
     pub stats_wanted: Vec<String>,
     /// Autoplaylists to (re)query: (file id, query, sort).
@@ -286,6 +298,10 @@ pub struct Controller {
     pub converter: crate::transcode::convert::Settings,
     /// The file organizer window's choices (Faz 22, `state.toml` `[organizer]`).
     pub organizer: crate::app::dialogs::organize::Settings,
+    /// Resume points of long tracks (Faz 24, `positions.tsv`).
+    pub positions: crate::app::positions::Positions,
+    /// The playing long track: (id, key, duration, last position).
+    resume_left: Option<(u32, String, u64, u64)>,
     pub menu_delay_ms: u32,
     /// Wheel lines per notch (`u32::MAX` = page).
     pub wheel_lines: u32,
@@ -355,6 +371,8 @@ impl Controller {
             env: Env::default(),
             converter: crate::transcode::convert::Settings::default(),
             organizer: crate::app::dialogs::organize::Settings::default(),
+            positions: crate::app::positions::Positions::default(),
+            resume_left: None,
             menu_delay_ms: 400,
             wheel_lines: 3,
             fx: Effects::default(),
@@ -739,7 +757,7 @@ impl Controller {
     fn set_volume_frac(&mut self, frac: f32) {
         let db = gain::slider_to_db(frac);
         if playback::set_volume_db(&mut self.m, db) {
-            self.player.set_volume(self.m.volume_db);
+            self.player.set_volume(self.m.engine_volume_db());
             self.dirty(self.f.toolbar.volume);
             if self.tooltip_on || self.drag == Drag::Volume {
                 self.show_tooltip(Hit::Volume);
@@ -1334,6 +1352,7 @@ impl Controller {
                 }
             }
             TIMER_POSITION => self.tick_position(),
+            TIMER_SLEEP => self.sleep_tick(gfx),
             TIMER_LYRICS => self.lyrics_timer_fired(),
             TIMER_DRAG_SCROLL => self.drag_scroll_tick(gfx),
             TIMER_AUTOSAVE => {
@@ -1440,6 +1459,7 @@ impl Controller {
             device: self.env.device,
             can_undo: self.undo_state().0,
             can_redo: self.undo_state().1,
+            sleep_left_ms: self.sleep_left_ms(),
             lyrics_visible: if self.u.lyrics_in_window() {
                 self.env.lyrics_visible
             } else if self.u.layout == LayoutKind::Custom {
@@ -2309,9 +2329,11 @@ impl Controller {
     /// Brings the engine in line with the model after a transport command: a new
     /// track starts, playing ⇄ paused follows, or playback stops.
     fn engine_follow(&mut self, started: bool) {
+        self.sleep_resume();
         if self.m.now.is_none() || self.m.status == PlayStatus::Stopped {
             self.player.stop();
         } else if started {
+            self.resume_long_track();
             self.player.start(&self.m, &mut self.rng);
             self.note_stream_start();
         } else {
@@ -2369,6 +2391,10 @@ impl Controller {
             self.dirty(self.f.rows);
         }
         if out.track_changed {
+            // A gapless start of a long track continues at its resume point.
+            if self.resume_long_track() {
+                self.player.seek(&self.m, (self.clock)());
+            }
             self.note_stream_start();
             self.after_playback(gfx);
         } else if out.status_changed {
@@ -2390,6 +2416,7 @@ impl Controller {
         }
         self.check_play();
         self.track_scrobble();
+        self.watch_resume();
         let playing = self.player.has_backend() && self.m.status == PlayStatus::Playing;
         match (playing, self.m.now.as_ref()) {
             (true, Some(n)) => {
@@ -2538,7 +2565,7 @@ impl Controller {
             Cmd::VolumeUp | Cmd::VolumeDown => {
                 let d = if cmd == Cmd::VolumeUp { 1.0 } else { -1.0 };
                 if playback::volume_step(&mut self.m, d) {
-                    self.player.set_volume(self.m.volume_db);
+                    self.player.set_volume(self.m.engine_volume_db());
                     self.dirty(self.f.toolbar.volume);
                 }
             }
@@ -2551,6 +2578,12 @@ impl Controller {
                 self.m.stop_after_current = !self.m.stop_after_current;
                 self.player.refresh_next(&self.m, &mut self.rng);
             }
+            Cmd::Sleep(minutes) => self.set_sleep(minutes),
+            Cmd::SmartPlaylist(i) => self.create_smart_playlist(gfx, usize::from(i)),
+            Cmd::Chapter(i) => self.go_to_chapter(usize::from(i)),
+            Cmd::NextChapter => self.next_chapter(),
+            Cmd::PreviousChapter => self.previous_chapter(),
+            Cmd::SleepAfterTrack => self.sleep_after_track(),
             Cmd::CursorFollowsPlayback => {
                 self.m.cursor_follows_playback = !self.m.cursor_follows_playback
             }
@@ -2757,6 +2790,221 @@ mod tests {
         c.layout(gfx, 1280, 769);
         c.take_effects();
         c
+    }
+
+    static SLEEP_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000);
+
+    fn sleep_clock() -> u64 {
+        SLEEP_NOW.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Playback › Sleep timer (Faz 24): the countdown fades the engine volume
+    /// over its last half minute, pauses at the end and gives the volume back
+    /// when playback resumes; End of current track and Off replace it.
+    #[test]
+    fn sleep_timer_fades_pauses_and_wakes() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let _com = ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        let mut c = controller(&gfx);
+        c.clock = sleep_clock;
+        SLEEP_NOW.store(1_000, SeqCst);
+        let vol = c.m.volume_db;
+        let message = |c: &Controller| c.u.message.as_ref().map(|m| m.0.clone());
+        c.exec(&gfx, Cmd::Sleep(15));
+        assert_eq!(c.m.sleep.minutes, 15);
+        assert_eq!(c.sleep_left_ms(), Some(15 * 60_000));
+        assert_eq!(
+            message(&c).as_deref(),
+            Some("Sleep timer: playback pauses in 15 minutes")
+        );
+        // The countdown waits at most a minute at a time.
+        assert!(c
+            .take_effects()
+            .timers
+            .contains(&(TIMER_SLEEP, Some(60_000))));
+        SLEEP_NOW.store(1_000 + 5 * 60_000, SeqCst);
+        c.timer(&gfx, TIMER_SLEEP);
+        assert_eq!(c.m.sleep.gain_db, 0.0);
+        // Half way through the fade: a quarter of the floor.
+        SLEEP_NOW.store(1_000 + 15 * 60_000 - SLEEP_FADE_MS / 2, SeqCst);
+        c.timer(&gfx, TIMER_SLEEP);
+        assert!((c.m.sleep.gain_db - SLEEP_FLOOR_DB / 4.0).abs() < 0.01);
+        assert!(c.m.engine_volume_db() < vol);
+        assert_eq!(c.m.volume_db, vol, "the volume setting stays");
+        assert_eq!(c.m.status, PlayStatus::Playing);
+        // The end: paused, the gain kept down through the pause.
+        SLEEP_NOW.store(1_000 + 15 * 60_000, SeqCst);
+        c.timer(&gfx, TIMER_SLEEP);
+        assert_eq!(c.m.status, PlayStatus::Paused);
+        assert_eq!(c.m.sleep.minutes, 0);
+        assert_eq!(c.m.sleep.gain_db, SLEEP_FLOOR_DB);
+        assert_eq!(message(&c).as_deref(), Some("Sleep timer: playback paused"));
+        // Resuming brings the volume back.
+        c.exec(&gfx, Cmd::Pause);
+        assert_eq!(c.m.status, PlayStatus::Playing);
+        assert_eq!(c.m.sleep.gain_db, 0.0);
+        assert_eq!(c.m.engine_volume_db(), vol);
+        // End of current track replaces a countdown; Off ends both.
+        c.exec(&gfx, Cmd::Sleep(30));
+        c.exec(&gfx, Cmd::SleepAfterTrack);
+        assert!(c.m.sleep.after_track);
+        assert_eq!((c.m.sleep.minutes, c.sleep_left_ms()), (0, None));
+        c.exec(&gfx, Cmd::Sleep(0));
+        assert!(!c.m.sleep.after_track);
+        assert_eq!(message(&c).as_deref(), Some("Sleep timer off"));
+    }
+
+    /// Library › Tagging › Write ratings and play counts (Faz 24): only what
+    /// the library has goes to the tags; Import hands (key, path) to the window.
+    #[test]
+    fn tag_statistics_export_and_import_requests() {
+        use crate::tags::write::Edit;
+        let _com = ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        let mut c = controller(&gfx);
+        let playing = c.m.now.as_ref().and_then(|n| n.item);
+        let rows: Vec<usize> = (0..40).filter(|i| Some(*i) != playing).take(2).collect();
+        let pl = c.m.active;
+        let ids: Vec<u32> = rows.iter().map(|&i| c.m.playlists[pl].items[i]).collect();
+        for (id, (rating, plays)) in ids.iter().zip([(4u8, 0u32), (0, 0)]) {
+            let mut t = crate::library::track::TrackInfo::clone(c.m.store.get(*id).expect("track"));
+            t.rating = rating;
+            t.play_count = plays;
+            c.m.store.upsert(t);
+        }
+        let p = &mut c.m.playlists[pl];
+        p.clear_selection();
+        for &i in &rows {
+            p.set_selected(i, true);
+        }
+        let _ = c.take_effects();
+        c.exec(&gfx, Cmd::ExportTagStats);
+        let fx = c.take_effects();
+        let rated = c.m.store.get(ids[0]).expect("track").path.clone();
+        assert_eq!(fx.tag_writes.len(), 1);
+        assert_eq!(fx.tag_writes[0].len(), 1);
+        assert_eq!(fx.tag_writes[0][0].0, rated);
+        assert!(matches!(
+            fx.tag_writes[0][0].1.as_slice(),
+            [Edit::Stats {
+                rating: Some(4),
+                play_count: None
+            }]
+        ));
+        c.exec(&gfx, Cmd::ImportTagStats);
+        let fx = c.take_effects();
+        assert_eq!(fx.import_tag_stats.len(), 2);
+        assert_eq!(fx.import_tag_stats[0].1, rated);
+        // Nothing to write: a status message instead.
+        let id = ids[0];
+        let mut t = crate::library::track::TrackInfo::clone(c.m.store.get(id).expect("track"));
+        t.rating = 0;
+        c.m.store.upsert(t);
+        c.exec(&gfx, Cmd::ExportTagStats);
+        assert!(c.take_effects().tag_writes.is_empty());
+        assert_eq!(
+            c.u.message.as_ref().map(|m| m.0.as_str()),
+            Some("The selected tracks have no rating or play count to write")
+        );
+    }
+
+    /// Chapters (Faz 24): the playing chapter follows the position (status
+    /// bar too); Next / Previous chapter seek to chapter starts, Previous
+    /// restarting the chapter after its first seconds; another track's
+    /// chapters are not used.
+    #[test]
+    fn chapters_follow_the_position_and_seek() {
+        use crate::tags::chapters::Chapter;
+        let _com = ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        let mut c = controller(&gfx);
+        let track = c.m.now.as_ref().expect("playing").track;
+        let ch = |ms: u64, t: &str| Chapter {
+            start_ms: ms,
+            title: t.into(),
+        };
+        let pos = |c: &Controller| c.m.now.as_ref().map(|n| n.position_ms);
+        let set_pos = |c: &mut Controller, ms: u64| {
+            if let Some(n) = c.m.now.as_mut() {
+                n.position_ms = ms;
+            }
+        };
+        assert_eq!(c.m.chapter_at(), None);
+        c.set_chapters(track, vec![ch(0, "A"), ch(60_000, "B"), ch(120_000, "C")]);
+        set_pos(&mut c, 83_000);
+        assert_eq!(c.m.chapter_at(), Some(1));
+        assert!(crate::ui::fmt::status_left(&c.m).ends_with("| Chapter 2/3"));
+        c.exec(&gfx, Cmd::NextChapter);
+        assert_eq!(pos(&c), Some(120_000));
+        c.exec(&gfx, Cmd::NextChapter);
+        assert_eq!(pos(&c), Some(120_000), "nothing after the last");
+        c.exec(&gfx, Cmd::PreviousChapter);
+        assert_eq!(pos(&c), Some(60_000), "near a start: the one before");
+        set_pos(&mut c, 70_000);
+        c.exec(&gfx, Cmd::PreviousChapter);
+        assert_eq!(pos(&c), Some(60_000), "later: this chapter again");
+        c.exec(&gfx, Cmd::Chapter(0));
+        assert_eq!(pos(&c), Some(0));
+        c.exec(&gfx, Cmd::PreviousChapter);
+        assert_eq!(pos(&c), Some(0));
+        c.set_chapters(track + 1, vec![ch(0, "X"), ch(1_000, "Y")]);
+        assert!(c.m.chapters().is_empty());
+        assert_eq!(c.m.chapter_at(), None);
+    }
+
+    /// Resume points (Faz 24): a long track left in the middle continues
+    /// there when it is started again; restarting it while it plays, short
+    /// tracks and a finished track start from the beginning.
+    #[test]
+    fn long_tracks_continue_where_they_were_left() {
+        let _com = ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        let mut c = controller(&gfx);
+        let pl = c.m.active;
+        let playing = c.m.now.as_ref().and_then(|n| n.item);
+        let rows: Vec<usize> = (0..40).filter(|i| Some(*i) != playing).take(2).collect();
+        let (long, short) = (rows[0], rows[1]);
+        let long_id = c.m.playlists[pl].items[long];
+        let mut t = crate::library::track::TrackInfo::clone(c.m.store.get(long_id).expect("track"));
+        t.duration_ms = 60 * 60_000;
+        c.m.store.upsert(t);
+        let play = |c: &mut Controller, row: usize| {
+            c.m.playlists[pl].focus = Some(row);
+            c.exec(&gfx, Cmd::PlayFocused);
+        };
+        let pos = |c: &Controller| c.m.now.as_ref().map(|n| n.position_ms).unwrap_or(0);
+        play(&mut c, long);
+        assert_eq!(pos(&c), 0);
+        if let Some(n) = c.m.now.as_mut() {
+            n.position_ms = 25 * 60_000;
+        }
+        c.timer(&gfx, TIMER_POSITION);
+        let _ = c.take_effects();
+        // Another track: the long one's place is kept (and written).
+        play(&mut c, short);
+        assert!(c.take_effects().save_positions);
+        let key = c.m.store.get(long_id).expect("track").key();
+        assert_eq!(c.positions.get(&key), Some(25 * 60_000));
+        // Started again from the beginning: it continues there.
+        play(&mut c, long);
+        assert_eq!(pos(&c), 25 * 60_000);
+        assert_eq!(
+            c.u.message.as_ref().map(|m| m.0.as_str()),
+            Some("Resuming at 25:00")
+        );
+        // Restarted while it plays: from the beginning.
+        play(&mut c, long);
+        assert_eq!(pos(&c), 0);
+        // Left near its end: forgotten.
+        if let Some(n) = c.m.now.as_mut() {
+            n.position_ms = 60 * 60_000 - 5_000;
+        }
+        c.timer(&gfx, TIMER_POSITION);
+        play(&mut c, short);
+        assert_eq!(c.positions.get(&key), None);
+        play(&mut c, long);
+        assert_eq!(pos(&c), 0);
     }
 
     fn shown_tooltip(fx: &Effects) -> Option<&str> {

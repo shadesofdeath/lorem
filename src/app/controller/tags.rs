@@ -118,6 +118,65 @@ impl Controller {
         self.write_tags(crate::app::tagedit::auto_number_edits(&paths));
     }
 
+    /// Library › Tagging › Import ratings and play counts (Faz 24): the
+    /// window has the library read the selected files' tags.
+    pub(super) fn import_tag_stats(&mut self) {
+        let items: Vec<(String, String)> = self
+            .tag_selection()
+            .iter()
+            .filter(|t| taggable(t))
+            .map(|t| (t.key(), t.path.clone()))
+            .collect();
+        if !items.is_empty() {
+            self.fx.import_tag_stats.extend(items);
+        }
+    }
+
+    /// Library › Tagging › Write ratings and play counts (Faz 24): the
+    /// library's values into the selected files' tags; a track the library
+    /// has no rating or play count for leaves that tag as it is.
+    pub(super) fn export_tag_stats(&mut self) {
+        let batch: Batch = self
+            .tag_selection()
+            .iter()
+            .filter(|t| taggable(t) && (t.rating > 0 || t.play_count > 0))
+            .map(|t| {
+                let edit = crate::tags::write::Edit::Stats {
+                    rating: (t.rating > 0).then_some(t.rating.min(5)),
+                    play_count: (t.play_count > 0).then_some(t.play_count),
+                };
+                (t.path.clone(), vec![edit])
+            })
+            .collect();
+        if batch.is_empty() {
+            self.message(crate::t!("tags.no_stats"));
+            return;
+        }
+        self.write_tags(batch);
+    }
+
+    /// The import from tags finished (Faz 24): a status bar summary.
+    pub fn tag_stats_imported(&mut self, report: &crate::app::library::TagStatsReport) {
+        let text = if report.ratings == 0 && report.plays == 0 {
+            crate::tn!(
+                "tags.stats_nothing",
+                report.read as u64,
+                count = report.read
+            )
+        } else {
+            crate::t!(
+                "tags.stats_imported",
+                ratings = report.ratings,
+                plays = report.plays
+            )
+        };
+        self.message(if report.failed > 0 {
+            crate::t!("tags.stats_failed", text = text, count = report.failed)
+        } else {
+            text
+        });
+    }
+
     /// Results of the tag writer: the new tags reach the open playlists and the
     /// library; failures are reported in the status bar.
     pub fn tags_written(&mut self, results: Vec<(String, Result<TrackInfo, String>)>) {

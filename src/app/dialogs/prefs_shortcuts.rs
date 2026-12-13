@@ -68,6 +68,9 @@ const LAYOUT: &str = "menu.view.layout";
 const THEME: &str = "menu.view.theme";
 const ORDER: &str = "menu.playback.order";
 const SPEED: &str = "menu.playback.speed";
+const SLEEP: &str = "menu.playback.sleep";
+const SMART: &str = "menu.library.smart";
+const CHAPTERS: &str = "menu.playback.chapters";
 const SEEK: &str = "menu.playback.seek";
 const RG: &str = "menu.replaygain.title";
 const TAGGING: &str = "menu.tagging.title";
@@ -180,6 +183,42 @@ const NAMES: &[(&str, &[&str])] = &[
         "playback.cursor_follows",
         &[PLAYBACK, "menu.playback.cursor_follows"],
     ),
+    (
+        "playback.sleep_off",
+        &[PLAYBACK, SLEEP, "menu.playback.sleep_off"],
+    ),
+    (
+        "playback.sleep_15",
+        &[PLAYBACK, SLEEP, "menu.playback.sleep_15"],
+    ),
+    (
+        "playback.sleep_30",
+        &[PLAYBACK, SLEEP, "menu.playback.sleep_30"],
+    ),
+    (
+        "playback.sleep_45",
+        &[PLAYBACK, SLEEP, "menu.playback.sleep_45"],
+    ),
+    (
+        "playback.sleep_60",
+        &[PLAYBACK, SLEEP, "menu.playback.sleep_60"],
+    ),
+    (
+        "playback.sleep_90",
+        &[PLAYBACK, SLEEP, "menu.playback.sleep_90"],
+    ),
+    (
+        "playback.sleep_after_track",
+        &[PLAYBACK, SLEEP, "menu.playback.sleep_after_track"],
+    ),
+    (
+        "playback.next_chapter",
+        &[PLAYBACK, CHAPTERS, "menu.playback.next_chapter"],
+    ),
+    (
+        "playback.previous_chapter",
+        &[PLAYBACK, CHAPTERS, "menu.playback.previous_chapter"],
+    ),
     ("playback.speed_075", &[PLAYBACK, SPEED, "0.75\u{00D7}"]),
     ("playback.speed_100", &[PLAYBACK, SPEED, "1.00\u{00D7}"]),
     ("playback.speed_125", &[PLAYBACK, SPEED, "1.25\u{00D7}"]),
@@ -206,6 +245,30 @@ const NAMES: &[(&str, &[&str])] = &[
     ),
     ("library.organize", &[LIBRARY, "menu.library.organize"]),
     (
+        "library.smart_most_played",
+        &[LIBRARY, SMART, "menu.smart.most_played"],
+    ),
+    (
+        "library.smart_recently_added",
+        &[LIBRARY, SMART, "menu.smart.recently_added"],
+    ),
+    (
+        "library.smart_never_played",
+        &[LIBRARY, SMART, "menu.smart.never_played"],
+    ),
+    (
+        "library.smart_top_rated",
+        &[LIBRARY, SMART, "menu.smart.top_rated"],
+    ),
+    (
+        "library.smart_recently_played",
+        &[LIBRARY, SMART, "menu.smart.recently_played"],
+    ),
+    (
+        "library.smart_forgotten",
+        &[LIBRARY, SMART, "menu.smart.forgotten"],
+    ),
+    (
         "library.rg_scan_tracks",
         &[LIBRARY, RG, "menu.replaygain.scan_tracks"],
     ),
@@ -224,6 +287,14 @@ const NAMES: &[(&str, &[&str])] = &[
     (
         "library.format_from_file_name",
         &[LIBRARY, TAGGING, "menu.tagging.format_from_file_name"],
+    ),
+    (
+        "library.import_tag_stats",
+        &[LIBRARY, TAGGING, "menu.tagging.import_stats"],
+    ),
+    (
+        "library.export_tag_stats",
+        &[LIBRARY, TAGGING, "menu.tagging.export_stats"],
     ),
     (
         "library.lyrics_search",
@@ -1476,6 +1547,7 @@ mod tests {
             can_undo: true,
             can_redo: true,
             lyrics_visible: false,
+            sleep_left_ms: None,
         }
     }
 

@@ -110,6 +110,11 @@ impl Paths {
         self.data.join("organize")
     }
 
+    /// Resume points of long tracks (Faz 24).
+    pub fn positions_file(&self) -> PathBuf {
+        self.data.join("positions.tsv")
+    }
+
     /// Results of the health center's file checks (Faz 23).
     pub fn health_cache_file(&self) -> PathBuf {
         self.cache.join("health.tsv")

@@ -23,6 +23,7 @@ pub mod model;
 pub mod organizer;
 pub mod playback;
 pub mod player;
+pub mod positions;
 pub mod presence;
 pub mod radio;
 pub mod reapply;

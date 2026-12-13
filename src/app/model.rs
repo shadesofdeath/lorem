@@ -120,6 +120,10 @@ pub struct Model {
     /// Queue entries: (playlist index, item index).
     pub queue: Vec<(usize, usize)>,
     pub stop_after_current: bool,
+    /// Playback › Sleep timer (Faz 24; this session only).
+    pub sleep: SleepTimer,
+    /// Chapter marks of the playing track (Faz 24).
+    pub chapters: Chapters,
     /// Preferences › Playback: "Stop after current" stays on after it has
     /// stopped playback instead of switching itself off (§17.2).
     pub keep_stop_after_current: bool,
@@ -151,7 +155,64 @@ struct DurationKey {
     tracks: usize,
 }
 
+/// Playback › Sleep timer (Faz 24): pause after some minutes, or stop when the
+/// playing track ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SleepTimer {
+    /// The minutes chosen (0 = no countdown).
+    pub minutes: u16,
+    /// Clock tick (ms) at which playback pauses while `minutes > 0`.
+    pub at: u64,
+    /// Playback stops when the playing track ends (then this switches off).
+    pub after_track: bool,
+    /// dB added to the volume the engine gets: 0, or down to the fade's floor
+    /// over the last seconds of the countdown (back to 0 when playback resumes).
+    pub gain_db: f32,
+}
+
+/// The chapter marks of a track (Faz 24).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Chapters {
+    /// Store id of the track they belong to (0 = none).
+    pub track: u32,
+    /// Sorted by start.
+    pub list: Vec<crate::tags::chapters::Chapter>,
+}
+
 impl Model {
+    /// Chapters of the playing track (empty without any, or while the playing
+    /// track's are not read yet).
+    pub fn chapters(&self) -> &[crate::tags::chapters::Chapter] {
+        match &self.now {
+            Some(n) if n.track == self.chapters.track && self.status != PlayStatus::Stopped => {
+                &self.chapters.list
+            }
+            _ => &[],
+        }
+    }
+
+    /// The chapter the playing position is in (the first one before its start).
+    pub fn chapter_at(&self) -> Option<usize> {
+        let pos = self.now.as_ref()?.position_ms;
+        let list = self.chapters();
+        if list.is_empty() {
+            return None;
+        }
+        Some(
+            list.partition_point(|c| c.start_ms <= pos)
+                .saturating_sub(1),
+        )
+    }
+
+    /// The volume the engine plays at: the setting plus the sleep timer's fade.
+    pub fn engine_volume_db(&self) -> f32 {
+        if self.sleep.gain_db == 0.0 {
+            self.volume_db
+        } else {
+            self.volume_db + self.sleep.gain_db
+        }
+    }
+
     pub fn new() -> Model {
         Model {
             store: TrackStore::new(),
@@ -181,6 +242,8 @@ impl Model {
             dsd: None,
             queue: Vec::new(),
             stop_after_current: false,
+            sleep: SleepTimer::default(),
+            chapters: Chapters::default(),
             keep_stop_after_current: false,
             cursor_follows_playback: true,
             history: Vec::new(),

@@ -60,6 +60,22 @@ pub enum Cmd {
     Random,
     SetOrder(Order),
     StopAfterCurrent,
+    /// Playback › Sleep timer: pause after n minutes (0 = off; Faz 24).
+    Sleep(u16),
+    /// Playback › Sleep timer › End of current track.
+    SleepAfterTrack,
+    /// Library › Smart playlists: preset n of `SMART_PLAYLISTS` (Faz 24).
+    SmartPlaylist(u8),
+    /// Library › Tagging › Import ratings and play counts from tags (Faz 24).
+    ImportTagStats,
+    /// Library › Tagging › Write ratings and play counts to tags (Faz 24).
+    ExportTagStats,
+    /// Playback › Chapters › chapter n of the playing track (Faz 24).
+    Chapter(u16),
+    /// Playback › Chapters › Next chapter.
+    NextChapter,
+    /// Playback › Chapters › Previous chapter.
+    PreviousChapter,
     CursorFollowsPlayback,
     /// Playback speed in percent (75, 100, 125, 150).
     Speed(u16),
@@ -228,6 +244,23 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     ),
     (Cmd::SetOrder(Order::Shuffle), "playback.order_shuffle"),
     (Cmd::StopAfterCurrent, "playback.stop_after_current"),
+    (Cmd::Sleep(0), "playback.sleep_off"),
+    (Cmd::Sleep(15), "playback.sleep_15"),
+    (Cmd::Sleep(30), "playback.sleep_30"),
+    (Cmd::Sleep(45), "playback.sleep_45"),
+    (Cmd::Sleep(60), "playback.sleep_60"),
+    (Cmd::Sleep(90), "playback.sleep_90"),
+    (Cmd::SleepAfterTrack, "playback.sleep_after_track"),
+    (Cmd::NextChapter, "playback.next_chapter"),
+    (Cmd::PreviousChapter, "playback.previous_chapter"),
+    (Cmd::SmartPlaylist(0), "library.smart_most_played"),
+    (Cmd::SmartPlaylist(1), "library.smart_recently_added"),
+    (Cmd::SmartPlaylist(2), "library.smart_never_played"),
+    (Cmd::SmartPlaylist(3), "library.smart_top_rated"),
+    (Cmd::SmartPlaylist(4), "library.smart_recently_played"),
+    (Cmd::SmartPlaylist(5), "library.smart_forgotten"),
+    (Cmd::ImportTagStats, "library.import_tag_stats"),
+    (Cmd::ExportTagStats, "library.export_tag_stats"),
     (Cmd::CursorFollowsPlayback, "playback.cursor_follows"),
     (Cmd::Speed(75), "playback.speed_075"),
     (Cmd::Speed(100), "playback.speed_100"),

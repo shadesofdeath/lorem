@@ -80,6 +80,9 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
     if o.waveform {
         u.waveform = demo_waveform(&m);
     }
+    if o.chapters {
+        m.chapters = demo_chapters(&m);
+    }
     u.prepare(&m);
     let (w, h) = o.size;
     let f = compute_frame(gfx, &m, &u, w, h);
@@ -93,6 +96,34 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
         demo_lyrics(&m, &mut u, view);
     }
     (m, u)
+}
+
+/// Chapter marks for the playing demo track (`--chapters`, Faz 24): six
+/// parts, one of them untitled.
+pub fn demo_chapters(m: &Model) -> crate::app::model::Chapters {
+    use crate::tags::chapters::Chapter;
+    let Some(n) = m.now.as_ref() else {
+        return Default::default();
+    };
+    let d = n.duration_ms.max(1);
+    let parts = [
+        (0, "Intro"),
+        (12, "Harbour at Dawn"),
+        (31, "The Long Pier"),
+        (52, ""),
+        (70, "Lights Out"),
+        (88, "Coda"),
+    ];
+    crate::app::model::Chapters {
+        track: n.track,
+        list: parts
+            .iter()
+            .map(|&(pct, title)| Chapter {
+                start_ms: d * pct / 100,
+                title: title.to_string(),
+            })
+            .collect(),
+    }
 }
 
 /// A waveform for the playing demo track (`--waveform`, Faz 25): a song's
@@ -768,6 +799,34 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "a-light-waveform-scale-1.5",
         "--layout a --theme light --state playing --waveform --scale 1.5",
+    ),
+    (
+        "a-light-chapters",
+        "--layout a --theme light --state playing --chapters",
+    ),
+    (
+        "a-dark-chapters-waveform",
+        "--layout a --theme dark --state playing --chapters --waveform",
+    ),
+    (
+        "a-light-menu-chapters",
+        "--layout a --theme light --state playing --chapters --menu menubar:Playback --hover 160,268",
+    ),
+    (
+        "a-dark-menu-chapters-tr",
+        "--layout a --theme dark --state playing --chapters --lang tr --menu menubar:Playback --hover 300,268",
+    ),
+    (
+        "a-dark-menu-sleep",
+        "--layout a --theme dark --state playing --menu menubar:Playback --hover 160,246",
+    ),
+    (
+        "a-light-menu-smart",
+        "--layout a --theme light --state playing --menu menubar:Library --hover 240,173",
+    ),
+    (
+        "a-dark-menu-tagging",
+        "--layout a --theme dark --state playing --select 3,4 --menu menubar:Library --hover 240,224",
     ),
     ("a-dark-paused", "--layout a --theme dark --state paused"),
     ("a-dark-stopped", "--layout a --theme dark --state stopped"),

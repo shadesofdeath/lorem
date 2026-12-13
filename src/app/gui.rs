@@ -65,7 +65,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 mod desktop;
 mod language;
@@ -82,6 +82,9 @@ pub const APP_LOADED: u32 = 2;
 pub const APP_DIALOG: u32 = 3;
 
 /// What a file dialog returned.
+/// Chapters read by the chapters thread: (request number, track id, marks).
+type ChaptersRead = (u64, u32, Vec<crate::tags::chapters::Chapter>);
+
 enum DialogResult {
     /// Files / a folder to load.
     Load(Vec<PathBuf>, AddMode),
@@ -279,6 +282,11 @@ pub struct Gui {
     waveform: Option<WaveformService>,
     wave_want: Option<(u32, String, u64, Option<u64>)>,
     wave_key: u64,
+    /// The playing track's chapters (Faz 24): what was asked for (track id,
+    /// path), the request number and where the reading thread leaves them.
+    chap_want: Option<(u32, String)>,
+    chap_seq: u64,
+    chap_slot: Arc<Mutex<Option<ChaptersRead>>>,
     /// Disk cache of downloaded covers (originals for Save cover as / Copy).
     art_cache: Option<Arc<Cache>>,
     /// Last art panel request and what it asked for (the same is not asked again).
@@ -420,6 +428,45 @@ impl Gui {
         self.wave_want = want;
         if self.ctl.u.waveform.take().is_some() {
             self.main.invalidate_rect(self.ctl.f.toolbar.seek);
+        }
+    }
+
+    /// The playing track's chapter marks (Faz 24), read on a short-lived
+    /// thread when the track changes (headers only; a few reads). Streams and
+    /// CUE regions have none.
+    fn refresh_chapters(&mut self) {
+        let m = &self.ctl.m;
+        let want = m
+            .now
+            .as_ref()
+            .filter(|_| m.status != PlayStatus::Stopped)
+            .filter(|n| crate::app::controller::taggable(&n.info))
+            .map(|n| (n.track, n.info.path.clone()));
+        if want == self.chap_want {
+            return;
+        }
+        self.chap_seq += 1;
+        self.chap_want = want.clone();
+        self.ctl.set_chapters(0, Vec::new());
+        let Some((track, path)) = want else {
+            return;
+        };
+        let (seq, slot, poster) = (
+            self.chap_seq,
+            Arc::clone(&self.chap_slot),
+            self.main.poster(),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("chapters".into())
+            .spawn(move || {
+                let list = crate::tags::chapters::read(std::path::Path::new(&path));
+                if let Ok(mut s) = slot.lock() {
+                    *s = Some((seq, track, list));
+                }
+                poster.post(crate::app::controller::APP_CHAPTERS, seq as usize, 0);
+            });
+        if let Err(e) = spawned {
+            log_error!("chapters: {e}");
         }
     }
 
@@ -1979,6 +2026,7 @@ impl Gui {
             self.sync_search();
         }
         self.refresh_waveform();
+        self.refresh_chapters();
         if fx.art {
             self.refresh_art();
             if let Some((r, _)) = self.ctl.f.art() {
@@ -2047,6 +2095,9 @@ impl Gui {
             self.save_state();
             self.save_settings();
         }
+        if fx.save_positions {
+            self.save_positions();
+        }
         if let Some(t) = &self.tagger {
             for batch in fx.tag_writes {
                 t.write(batch);
@@ -2060,6 +2111,7 @@ impl Gui {
             for (keys, rating) in fx.rated {
                 lib.set_rating(keys, rating);
             }
+            lib.import_tag_stats(fx.import_tag_stats);
             if !fx.stats_wanted.is_empty() {
                 lib.request_stats(fx.stats_wanted);
             }
@@ -2763,6 +2815,17 @@ impl Gui {
         self.ctl.save_playlists(true);
         self.save_state();
         self.save_settings();
+        self.ctl.commit_resume();
+        self.save_positions();
+    }
+
+    /// Writes the resume points of long tracks if they changed (Faz 24).
+    fn save_positions(&mut self) {
+        if let Some(paths) = &self.paths {
+            if let Err(e) = self.ctl.positions.save(&paths.positions_file()) {
+                log_error!("saving resume points: {e}");
+            }
+        }
     }
 
     fn show_rename(&mut self, rect: Rect, text: &str) {
@@ -3361,6 +3424,12 @@ impl Gui {
                 LibEvent::TreeTracks { seq, tracks } => {
                     self.ctl.tree_tracks_ready(&self.gfx, seq, tracks);
                 }
+                LibEvent::TagStats { keys, report } => {
+                    self.ctl.tag_stats_imported(&report);
+                    if let Some(lib) = &self.library {
+                        lib.request_stats(keys);
+                    }
+                }
                 LibEvent::Error(e) => self.ctl.message(e),
             }
         }
@@ -3532,6 +3601,19 @@ impl Gui {
                 msg: APP_LYRICS, ..
             } => {
                 self.lyrics_events();
+                Some(0)
+            }
+            Event::App {
+                msg: crate::app::controller::APP_CHAPTERS,
+                ..
+            } => {
+                let got = self.chap_slot.lock().ok().and_then(|mut s| s.take());
+                if let Some((seq, track, list)) = got {
+                    if seq == self.chap_seq {
+                        self.ctl.set_chapters(track, list);
+                        self.apply();
+                    }
+                }
                 Some(0)
             }
             Event::App {
@@ -3971,6 +4053,9 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         waveform: None,
         wave_want: None,
         wave_key: 0,
+        chap_want: None,
+        chap_seq: 0,
+        chap_slot: Arc::new(Mutex::new(None)),
         art_cache: None,
         art_seq: 0,
         art_want: None,
@@ -4014,6 +4099,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     gui.push_dsp();
     gui.watch_devices();
     if saving {
+        gui.ctl.positions = crate::app::positions::Positions::load(&paths.positions_file());
         gui.http = match crate::sys::winhttp::WinHttp::new() {
             Ok(h) => Some(Arc::new(h)),
             Err(e) => {

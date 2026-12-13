@@ -351,7 +351,7 @@ impl Player {
         let mut src = source(&n.info);
         src.gain = rg_scale(m, &n.info, n.playlist, n.item);
         if let Some(b) = self.backend.as_mut() {
-            b.set_volume_db(m.volume_db);
+            b.set_volume_db(m.engine_volume_db());
             b.play(token, src, n.position_ms, paused);
         }
         self.refresh_next(m, rng);
@@ -425,7 +425,7 @@ impl Player {
 
     /// The follow-up the engine should continue with gaplessly.
     fn want_next(&self, m: &Model, rng: &mut Rng) -> Option<(usize, usize, u32)> {
-        if m.stop_after_current {
+        if m.stop_after_current || m.sleep.after_track {
             return None;
         }
         // A shuffle pick stays while it is valid (no reshuffle on every refresh).
@@ -590,10 +590,16 @@ impl Player {
                 if !self.cur.is_some_and(|c| c.token == token) {
                     return;
                 }
-                let stop_after = m.stop_after_current;
+                let stop_after = m.stop_after_current || m.sleep.after_track;
                 // It switches itself off unless Preferences keeps it on (§17.2).
                 if !m.keep_stop_after_current {
                     m.stop_after_current = false;
+                }
+                // Sleep timer › End of current track: once.
+                if m.sleep.after_track {
+                    m.sleep.after_track = false;
+                    out.messages
+                        .push(crate::t!("main.sleep_stopped").to_string());
                 }
                 let late = if stop_after {
                     None
@@ -1201,6 +1207,36 @@ mod tests {
         assert!(m.now.is_none());
         assert!(!m.stop_after_current);
         assert_eq!(take(&log), vec![Call::Stop]);
+    }
+
+    /// Sleep timer › End of current track (Faz 24): no follow-up, playback
+    /// stops at the end with a message, and the setting switches itself off.
+    #[test]
+    fn sleep_after_track_stops_once() {
+        let (mut p, log, mut m, mut rng) = setup();
+        m.sleep.after_track = true;
+        playback::play_item(&mut m, 0, 3);
+        p.start(&m, &mut rng);
+        assert_eq!(take(&log), vec![Call::Play(1, file_of(&m, 3), 0, false)]);
+        log.borrow_mut().events.push(Event::Ended { token: 1 });
+        let out = p.poll(&mut m, &mut rng);
+        assert_eq!(m.status, PlayStatus::Stopped);
+        assert!(!m.sleep.after_track);
+        assert_eq!(
+            out.messages,
+            vec!["Sleep timer: playback stopped".to_string()]
+        );
+        assert_eq!(take(&log), vec![Call::Stop]);
+        // Off again: the next start has its follow-up.
+        playback::play_item(&mut m, 0, 5);
+        p.start(&m, &mut rng);
+        assert_eq!(
+            take(&log),
+            vec![
+                Call::Play(2, file_of(&m, 5), 0, false),
+                Call::Next(Some((3, file_of(&m, 6)))),
+            ]
+        );
     }
 
     #[test]

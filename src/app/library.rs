@@ -58,8 +58,26 @@ pub enum LibEvent {
         seq: u64,
         tracks: Vec<TrackInfo>,
     },
+    /// Ratings and play counts read from the tags of `keys` (Faz 24).
+    TagStats {
+        keys: Vec<String>,
+        report: TagStatsReport,
+    },
     /// Something failed (status bar message).
     Error(String),
+}
+
+/// What an import of ratings and play counts from tags did (Faz 24).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TagStatsReport {
+    /// Files whose tags were read.
+    pub read: usize,
+    /// Tracks that got a rating from their tags.
+    pub ratings: usize,
+    /// Tracks that got a play count from their tags.
+    pub plays: usize,
+    /// Files that could not be read.
+    pub failed: usize,
 }
 
 enum WriteCmd {
@@ -76,6 +94,8 @@ enum WriteCmd {
         keys: Vec<String>,
         rating: u8,
     },
+    /// Ratings and play counts from the tags of (key, path) (Faz 24).
+    ImportTagStats(Vec<(String, String)>),
     /// Fresh information of files whose tags were written.
     Tagged(Vec<TrackInfo>),
     /// The organizer is about to move files (Faz 22): stop watching (changes
@@ -408,6 +428,16 @@ impl Library {
         let _ = self.write.send(WriteCmd::SetRating { keys, rating });
     }
 
+    /// Reads ratings and play counts from the tags of (key, path) into the
+    /// library where it has none (Faz 24); answers with [`LibEvent::TagStats`].
+    pub fn import_tag_stats(&self, items: Vec<(String, String)>) {
+        if items.is_empty() {
+            return;
+        }
+        self.stats_sent.fetch_add(1, Ordering::AcqRel);
+        let _ = self.write.send(WriteCmd::ImportTagStats(items));
+    }
+
     /// Searches the library ([`LibEvent::Search`]; large results grouped with the
     /// format of [`set_search_format`]).
     pub fn search(&self, seq: u64, query: &str, order: Option<(String, bool)>) {
@@ -470,6 +500,45 @@ impl Drop for Library {
             let _ = h.join();
         }
     }
+}
+
+/// Reads the ratings and play counts kept in the tags of (key, path) and fills
+/// in what the library lacks (`MergePolicy::FillMissing`: a second import
+/// changes nothing).
+pub fn import_tag_stats(db: &Db, items: &[(String, String)]) -> TagStatsReport {
+    use crate::tags::stats::{merge, read_stats, MergePolicy};
+    let keys: Vec<String> = items.iter().map(|(k, _)| k.clone()).collect();
+    let current = db.stats_for(&keys).unwrap_or_default();
+    let mut report = TagStatsReport::default();
+    for (key, path) in items {
+        let tag = match read_stats(Path::new(path)) {
+            Ok(t) => t,
+            Err(e) => {
+                crate::log_error!("tag statistics: {path}: {e}");
+                report.failed += 1;
+                continue;
+            }
+        };
+        report.read += 1;
+        let (rating, plays) = current
+            .get(key)
+            .map(|s| (s.rating, s.play_count))
+            .unwrap_or((0, 0));
+        let (r, p) = merge(rating, plays, &tag, MergePolicy::FillMissing);
+        if r != rating {
+            match db.set_rating(key, r) {
+                Ok(()) => report.ratings += 1,
+                Err(e) => crate::log_error!("rating: {e}"),
+            }
+        }
+        if p != plays {
+            match db.set_play_count(key, p) {
+                Ok(()) => report.plays += 1,
+                Err(e) => crate::log_error!("play count: {e}"),
+            }
+        }
+    }
+    report
 }
 
 /// Sort field and direction of an autoplaylist (`"artist"`, `"year desc"`).
@@ -730,6 +799,12 @@ fn writer(
                 }
                 stats_done.fetch_add(1, Ordering::AcqRel);
             }
+            WriteCmd::ImportTagStats(items) => {
+                let report = import_tag_stats(&db, &items);
+                stats_done.fetch_add(1, Ordering::AcqRel);
+                let keys = items.into_iter().map(|(k, _)| k).collect();
+                out.send(LibEvent::TagStats { keys, report });
+            }
         }
     }
     drop(watcher);
@@ -961,6 +1036,70 @@ fn handle_read(db: &Db, cmd: ReadCmd, out: &Out) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Library › Tagging › Import ratings and play counts (Faz 24): the tags
+    /// fill what the library lacks and nothing else; a second import changes
+    /// nothing; unreadable files are counted.
+    #[test]
+    fn tag_statistics_fill_what_the_library_lacks() {
+        use crate::audio::fixtures::{write_flac, Pcm};
+        use crate::tags::stats::{write_stats, TagStats};
+        let dir = std::env::temp_dir().join(format!("lorem-tagstats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = |name: &str, rating: Option<u8>, plays: Option<u32>| {
+            let p = dir.join(name);
+            write_flac(&p, 44_100, 2, Pcm::I16, &[0.0; 882]).expect("flac");
+            let stats = TagStats {
+                rating,
+                play_count: plays,
+                ..TagStats::default()
+            };
+            write_stats(&p, &stats).expect("tags");
+            p.to_string_lossy().into_owned()
+        };
+        let a = file("a.flac", Some(4), Some(12));
+        let b = file("b.flac", Some(2), Some(3));
+        let c = file("c.flac", None, None);
+        let missing = dir.join("gone.flac").to_string_lossy().into_owned();
+        let db = Db::open_in_memory().expect("db");
+        let key = |p: &str| format!("{p}#0");
+        // B is already rated and played in the library: it keeps its values.
+        db.set_rating(&key(&b), 5).expect("rate");
+        db.record_play(&key(&b), 1_700_000_000).expect("play");
+        let items: Vec<(String, String)> = [&a, &b, &c, &missing]
+            .iter()
+            .map(|p| (key(p), p.to_string()))
+            .collect();
+        let report = import_tag_stats(&db, &items);
+        assert_eq!(
+            report,
+            TagStatsReport {
+                read: 3,
+                ratings: 1,
+                plays: 1,
+                failed: 1
+            }
+        );
+        let keys: Vec<String> = items.iter().map(|(k, _)| k.clone()).collect();
+        let stats = db.stats_for(&keys).expect("stats");
+        assert_eq!(
+            stats.get(&key(&a)).map(|s| (s.rating, s.play_count)),
+            Some((4, 12))
+        );
+        assert_eq!(
+            stats.get(&key(&b)).map(|s| (s.rating, s.play_count)),
+            Some((5, 1))
+        );
+        assert!(!stats.contains_key(&key(&c)));
+        let again = import_tag_stats(&db, &items);
+        assert_eq!((again.ratings, again.plays), (0, 0));
+        // A play count set back to 0 on an unrated track drops its row.
+        db.set_rating(&key(&a), 0).expect("unrate");
+        db.set_play_count(&key(&a), 0).expect("plays");
+        assert!(!db.stats_for(&keys).expect("stats").contains_key(&key(&a)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn library(n: usize) -> (Db, Vec<i64>) {
         let mut db = Db::open_in_memory().expect("open");

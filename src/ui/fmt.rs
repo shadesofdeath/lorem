@@ -73,6 +73,13 @@ pub fn status_left(m: &Model) -> String {
     } else {
         parts.push(format!("{pos} / {}", format_duration(n.duration_ms)));
     }
+    if let Some(i) = m.chapter_at() {
+        parts.push(crate::t!(
+            "status.chapter",
+            n = i + 1,
+            count = m.chapters().len()
+        ));
+    }
     let mut s = parts.join(" | ");
     if m.status == PlayStatus::Paused {
         s.push(' ');

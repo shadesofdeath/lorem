@@ -9,6 +9,33 @@ use crate::playlist::remap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Library › Smart playlists (Faz 24): ready-made autoplaylists as (menu label
+/// key, query, sort), in the query language of §10.3.
+pub const SMART_PLAYLISTS: [(&str, &str, &str); 6] = [
+    (
+        "menu.smart.most_played",
+        "playcount GREATER 0",
+        "playcount desc",
+    ),
+    (
+        "menu.smart.recently_added",
+        "added DURING LAST 30 DAYS",
+        "added desc",
+    ),
+    ("menu.smart.never_played", "playcount MISSING", "added desc"),
+    ("menu.smart.top_rated", "rating GREATER 3", "rating desc"),
+    (
+        "menu.smart.recently_played",
+        "\"last played\" DURING LAST 14 DAYS",
+        "last played desc",
+    ),
+    (
+        "menu.smart.forgotten",
+        "playcount GREATER 4 NOT \"last played\" DURING LAST 90 DAYS",
+        "playcount desc",
+    ),
+];
+
 /// A play counts after half the track or 240 s, whichever comes first (§10.5).
 const COUNT_AFTER_MS: u64 = 240_000;
 /// Position steps larger than this are seeks, not listening.
@@ -153,6 +180,16 @@ impl Controller {
         self.clamp_scroll();
         self.redraw_all();
         self.fx.title = true;
+    }
+
+    /// Library › Smart playlists (Faz 24): the preset as a new autoplaylist,
+    /// named in the interface language.
+    pub(super) fn create_smart_playlist(&mut self, gfx: &Gfx, i: usize) {
+        let Some(&(key, query, sort)) = SMART_PLAYLISTS.get(i) else {
+            return;
+        };
+        let name = crate::app::menus::plain_label(crate::i18n::text(key));
+        self.create_autoplaylist(gfx, &name, query, sort);
     }
 
     /// "New autoplaylist…" (§10.4): a read-only playlist fed by `query`, sorted by
