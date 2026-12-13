@@ -70,7 +70,7 @@ enum Job {
         key: String,
         offset_ms: i32,
     },
-    ClearCache,
+    ClearCache(crate::app::radio::Done),
     Quit,
 }
 
@@ -150,9 +150,10 @@ impl LyricsLoader {
         let _ = self.tx.send(Job::Offset { key, offset_ms });
     }
 
-    /// Preferences › Lyrics › Clear cache.
-    pub fn clear_cache(&self) {
-        let _ = self.tx.send(Job::ClearCache);
+    /// Preferences › Lyrics › Clear cache; `done` gets the number of entries
+    /// removed (on the lyrics thread).
+    pub fn clear_cache(&self, done: crate::app::radio::Done) {
+        let _ = self.tx.send(Job::ClearCache(done));
     }
 
     /// Everything reported since the last call (re-arms the UI wake-up).
@@ -275,10 +276,12 @@ fn worker(
                         outcome,
                     });
                 }
-                Job::ClearCache => {
-                    if let Err(e) = db.clear_lyrics_cache() {
+                Job::ClearCache(done) => {
+                    let result = db.clear_lyrics_cache();
+                    if let Err(e) = &result {
                         crate::log_error!("lyrics cache: {e}");
                     }
+                    done(result);
                 }
                 _ => {}
             }

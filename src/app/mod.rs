@@ -3,6 +3,7 @@
 pub mod args;
 pub mod artwork;
 pub mod commands;
+pub mod config_watch;
 pub mod controller;
 pub mod dialogs;
 pub mod filetypes;
@@ -21,6 +22,7 @@ pub mod playback;
 pub mod player;
 pub mod presence;
 pub mod radio;
+pub mod reapply;
 pub mod rgscan;
 pub mod saver;
 pub mod scrobbler;
@@ -47,7 +49,14 @@ pub fn run() -> i32 {
     }
     let paths = Paths::resolve();
     paths.ensure();
-    log::init(&paths.logs_dir(), Level::Info);
+    // Preferences › Advanced › Log level (§17.2, kept in state.toml) applies from
+    // the first line; the demo fixture reads no settings.
+    let level = if parsed.fixture_demo {
+        Level::Info
+    } else {
+        crate::config::State::log_level(&paths.state_file())
+    };
+    log::init(&paths.logs_dir(), level);
     log_info!("Lorem {} starting", crate::build_info::VERSION);
     for e in &parsed.errors {
         log_error!("command line: {e}");
@@ -79,7 +88,7 @@ pub fn run() -> i32 {
         }
     };
     // Only the instance that shows the window updates the jump list.
-    jumplist::start(parsed.fixture_demo);
+    jumplist::start(parsed.fixture_demo, paths.portable);
     let code = gui::run(&parsed, &paths);
     log_info!("Lorem exiting ({code})");
     code

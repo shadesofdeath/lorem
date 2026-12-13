@@ -226,6 +226,29 @@ impl Gui {
         }
     }
 
+    /// `[lastfm]` / `[listenbrainz]` changed outside the Integrations page
+    /// (`config.toml` edited): the scrobbler, the connection status and an
+    /// open Preferences window follow.
+    pub(super) fn integrations_reloaded(&mut self) {
+        let connected = !self.settings.lastfm.session_key.trim().is_empty();
+        match (&self.integrations.lastfm, connected) {
+            (LastFmStatus::Connected(_), false) => {
+                self.integrations.lastfm = LastFmStatus::NotConnected;
+            }
+            (LastFmStatus::NotConnected, true) => {
+                self.integrations.lastfm = LastFmStatus::Connected(self.state.lastfm.user.clone());
+            }
+            _ => {}
+        }
+        let token = self.settings.listenbrainz.token.trim().to_string();
+        if token != self.integrations.lb_token {
+            self.integrations.lb_token = token;
+            self.integrations.lb = LbStatus::Unknown;
+        }
+        self.reconfigure_scrobbler();
+        self.push_integrations();
+    }
+
     fn reconfigure_scrobbler(&self) {
         if let Some(t) = &self.integrations.thread {
             t.configure(Config::from_settings(&self.settings));

@@ -1,17 +1,33 @@
 //! Preferences window (§7.7: 720×520, min 640×480): page list on the left
 //! (180 px, rows 20), the page on the right (padding 12, row spacing 6, Semibold
-//! group titles), OK · Cancel · Apply at the bottom right. The Library page
-//! (§17.2) manages the library folders, Integrations (§16) the scrobbling
-//! services and Discord; the other pages arrive in Phase 15. Click a page or
-//! press Ctrl+Tab to switch.
+//! group titles), OK · Cancel · Apply at the bottom right. The twelve pages of
+//! §17.2 in README order: the settings pages are declarative forms
+//! ([`super::prefs_form`], rows in [`super::prefs_pages`]); Library manages the
+//! library folders; Integrations (§16, [`super::prefs_integrations`]) and
+//! Keyboard Shortcuts (§17.2, [`super::prefs_shortcuts`]) are components of
+//! their own. Click a page or press Ctrl+Tab to switch.
+//!
+//! The window keeps a working copy of [`PrefsValues`] and the copy last saved
+//! or sent by the application ([`PrefsWindow::set_values`]); Apply is enabled
+//! while they differ or the Library / Integrations / Keyboard Shortcuts pages
+//! have changes. OK / Apply send `Action::SetWatch`, the Integrations page's
+//! own save, then one `Action::PrefsSave` with the working copy, which has
+//! taken over the Integrations values (so it never undoes them) and the
+//! Keyboard Shortcuts page's `[shortcuts]`.
 
+use super::prefs_form::{self as form, AppInfo, Effect, FormPage, FormPaint, Row, Target, Working};
 use super::prefs_integrations::{self as integ, IntegrationsPage, Item};
-use super::{Action, Buttons, DialogWin, Env, PrefsValues};
+use super::prefs_pages as pages;
+use super::prefs_shortcuts::{KeyItem, ShortcutsPage};
+use super::{Action, Buttons, DialogMenu, DialogWin, Env, PrefsValues};
+use crate::app::commands::{Chord, Cmd};
 use crate::geom::{px, Rect};
 use crate::library::db::Folder;
 use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
-use crate::sys::window::{self, Event, MouseButton, WindowId};
-use crate::ui::draw::{Ctx, W_SEMIBOLD};
+use crate::sys::mmdevice::DeviceInfo;
+use crate::sys::window::{self, Event, Mods, MouseButton, WindowId};
+use crate::ui::draw::{font, Ctx, W_SEMIBOLD};
+use crate::ui::menu::Outcome;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, CheckLook, BUTTON_H, CHECK_ROW};
 use crate::util::text::format_thousands;
@@ -24,17 +40,84 @@ const VK_TAB: u32 = 0x09;
 const VK_RETURN: u32 = 0x0D;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_SPACE: u32 = 0x20;
+const VK_PRIOR: u32 = 0x21;
+const VK_NEXT: u32 = 0x22;
+const VK_END: u32 = 0x23;
+const VK_HOME: u32 = 0x24;
+const VK_LEFT: u32 = 0x25;
 const VK_UP: u32 = 0x26;
+const VK_RIGHT: u32 = 0x27;
 const VK_DOWN: u32 = 0x28;
 const VK_DELETE: u32 = 0x2E;
+/// The Windows keys (not in `Mods`).
+const VK_LWIN: u32 = 0x5B;
+const VK_RWIN: u32 = 0x5C;
 
-const PAGES: [&str; 2] = ["Library", "Integrations"];
-const LIBRARY: usize = 0;
-const INTEGRATIONS: usize = 1;
+/// The pages in README order (§17.2).
+pub const PAGES: [&str; 12] = [
+    "General",
+    "Display",
+    "Playback",
+    "Output",
+    "DSP",
+    "Library",
+    "Lyrics",
+    "Album Art",
+    "Radio",
+    "Integrations",
+    "Keyboard Shortcuts",
+    "Advanced",
+];
+pub const GENERAL: usize = 0;
+pub const DISPLAY: usize = 1;
+pub const PLAYBACK: usize = 2;
+pub const OUTPUT: usize = 3;
+pub const DSP: usize = 4;
+pub const LIBRARY: usize = 5;
+pub const LYRICS: usize = 6;
+pub const ALBUM_ART: usize = 7;
+pub const RADIO: usize = 8;
+pub const INTEGRATIONS: usize = 9;
+/// A component of its own (`prefs_shortcuts`), plugged in like Integrations.
+pub const SHORTCUTS: usize = 10;
+pub const ADVANCED: usize = 11;
 /// Bottom row: OK · Cancel · Apply.
 const BOTTOM: [&str; 3] = ["OK", "Cancel", "Apply"];
 /// Library page: Add… · Remove · Rescan.
 const FOLDER_BUTTONS: [&str; 3] = ["Add\u{2026}", "Remove", "Rescan"];
+
+/// The rows of a settings page (`None`: Library, Integrations, Keyboard
+/// Shortcuts).
+fn form_rows(page: usize) -> Option<Vec<Row>> {
+    Some(match page {
+        GENERAL => pages::general(),
+        DISPLAY => pages::display(),
+        PLAYBACK => pages::playback(),
+        OUTPUT => pages::output(),
+        DSP => pages::dsp(),
+        LYRICS => pages::lyrics(),
+        ALBUM_ART => pages::album_art(),
+        RADIO => pages::radio(),
+        ADVANCED => pages::advanced(),
+        _ => return None,
+    })
+}
+
+/// The page called `name` (case, spaces and hyphens ignored: `album-art`;
+/// `shortcuts` for Keyboard Shortcuts).
+pub fn page_index(name: &str) -> Option<usize> {
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let n = norm(name);
+    if n == "shortcuts" {
+        return Some(SHORTCUTS);
+    }
+    PAGES.iter().position(|p| norm(p) == n)
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Focus {
@@ -44,6 +127,10 @@ enum Focus {
     Bottom(usize),
     /// A control of the Integrations page.
     Integ(Item),
+    /// A control of the Keyboard Shortcuts page.
+    Keys(KeyItem),
+    /// A control of the settings page shown.
+    Form(Target),
 }
 
 pub struct PrefsWindow {
@@ -65,6 +152,17 @@ pub struct PrefsWindow {
     /// The page shown (index into `PAGES`).
     page: usize,
     integ: IntegrationsPage,
+    /// The Keyboard Shortcuts page (its `[shortcuts]` joins the working copy
+    /// with OK / Apply).
+    keys: ShortcutsPage,
+    /// The settings pages, by page index (`None` for the other pages).
+    forms: Vec<Option<FormPage>>,
+    /// Working and saved copy of the settings pages' values.
+    work: Working,
+    /// Devices, bit-perfect status, file type state.
+    info: AppInfo,
+    /// An open combo list and the row of its combo.
+    menu: Option<(DialogMenu, usize)>,
 }
 
 #[derive(Default)]
@@ -82,6 +180,16 @@ impl PrefsWindow {
     pub fn open(owner: WindowId, env: &Env) -> Option<PrefsWindow> {
         let d = DialogWin::create(owner, "Preferences", (720, 520), (640, 480), true, env.t)?;
         let integ = IntegrationsPage::new(d.win, env, d.scale);
+        let work = Working::new(form::default_values());
+        let forms = (0..PAGES.len())
+            .map(|p| {
+                form_rows(p).map(|rows| {
+                    let mut f = FormPage::new(rows);
+                    f.attach(d.win, env, d.scale, &work.values);
+                    f
+                })
+            })
+            .collect();
         let mut w = PrefsWindow {
             d,
             folders: Vec::new(),
@@ -91,17 +199,26 @@ impl PrefsWindow {
             counts: None,
             bottom: Buttons::new(&BOTTOM, Some(0)),
             folder_buttons: Buttons::new(&FOLDER_BUTTONS, None),
-            focus: Focus::Folders,
+            focus: Focus::Bottom(0),
             cues: false,
             watch_hover: false,
             l: Layout::default(),
-            page: LIBRARY,
+            page: GENERAL,
             integ,
+            keys: ShortcutsPage::new(),
+            forms,
+            work,
+            info: AppInfo::default(),
+            menu: None,
         };
         w.layout(env);
         w.update_enabled();
+        if let Some(f) = w.form(GENERAL) {
+            f.show(true);
+        }
         w.d.win.show(window::Show::Normal);
-        w.d.win.focus();
+        let first = w.first_focus(GENERAL);
+        w.set_focus(first);
         Some(w)
     }
 
@@ -114,12 +231,88 @@ impl PrefsWindow {
     }
 
     pub fn retheme(&mut self, env: &Env) {
-        self.integ.retheme(self.d.win, env, self.d.scale);
+        let (win, s) = (self.d.win, self.d.scale);
+        self.integ.retheme(win, env, s);
+        for f in self.forms.iter_mut().flatten() {
+            f.retheme(win, env, s);
+        }
+        if let Some((m, _)) = &self.menu {
+            m.win().invalidate();
+        }
         self.d.retheme(env.t);
     }
 
-    /// The values of the settings pages (as saved): shown until edited.
-    pub fn set_values(&mut self, _values: PrefsValues) {}
+    /// The values of the settings pages as the application has them (when the
+    /// window opens, and whenever they change elsewhere): unsaved edits stay
+    /// on top of them (`prefs_form::merge_edits`).
+    pub fn set_values(&mut self, values: PrefsValues) {
+        // Keyboard Shortcuts keeps its unsaved edits the same way.
+        if !self.keys.is_dirty() {
+            self.keys.set(&values.settings.shortcuts);
+        }
+        self.work.rebase(values);
+        for f in self.forms.iter().flatten() {
+            f.sync_edits(&self.work.values);
+        }
+        self.update_enabled();
+        self.d.win.invalidate();
+    }
+
+    /// Lyrics › Browse… answered (`PrefsCmd::PickLyricsFolder`): the folder
+    /// goes into the global lyrics folder box (kept with OK / Apply).
+    pub fn set_lyrics_folder(&mut self, path: std::path::PathBuf) {
+        self.work.values.settings.lyrics.global_folder = path.to_string_lossy().into_owned();
+        if let Some(f) = self.form(LYRICS) {
+            f.sync_edits(&self.work.values);
+        }
+        self.update_enabled();
+        self.d.win.invalidate();
+    }
+
+    /// Output › Device: the active render endpoints.
+    pub fn set_devices(&mut self, devices: Vec<DeviceInfo>) {
+        self.info.devices = devices;
+        self.d.win.invalidate();
+    }
+
+    /// Output › the bit-perfect status line (`Model::bit_perfect_text`).
+    pub fn set_bit_perfect(&mut self, text: String) {
+        self.info.bit_perfect = text;
+        self.d.win.invalidate();
+    }
+
+    /// General › File types: whether the associations are registered.
+    pub fn set_file_types(&mut self, registered: bool) {
+        self.info.file_types = Some(registered);
+        self.d.win.invalidate();
+    }
+
+    /// Keyboard Shortcuts: the global hotkeys Windows did not register
+    /// (`Gui::apply_global_hotkeys`), for the error line.
+    pub fn set_shortcut_failures(&mut self, failed: Vec<(Chord, String)>) {
+        self.keys.set_failures(failed);
+        self.d.win.invalidate();
+    }
+
+    /// A key for the Keyboard Shortcuts page: `Some` when the page used it
+    /// (every key while it waits for a chord).
+    fn shortcuts_key(&mut self, vk: u32, mods: Mods) -> Option<Option<isize>> {
+        let focus = match self.focus {
+            Focus::Keys(item) => item,
+            _ if self.keys.capturing() => KeyItem::List,
+            _ => return None,
+        };
+        let win = window::key_down(VK_LWIN) || window::key_down(VK_RWIN);
+        if matches!(vk, VK_UP | VK_DOWN) {
+            self.cues = true;
+        }
+        if !self.keys.key_down(focus, vk, mods, win) {
+            return None;
+        }
+        self.update_enabled();
+        self.d.win.invalidate();
+        Some(Some(0))
+    }
 
     /// Integrations page: the saved settings and the services' status.
     pub fn set_integrations(&mut self, values: integ::Values, status: integ::Status) {
@@ -135,23 +328,69 @@ impl PrefsWindow {
         self.d.win.invalidate();
     }
 
-    /// Shows page `page` (Preferences › Integrations from elsewhere, Ctrl+Tab).
+    /// The combo list popup, while open.
+    pub fn popup(&self) -> Option<WindowId> {
+        self.menu.as_ref().map(|(m, _)| m.win())
+    }
+
+    /// Paints the combo list popup.
+    pub fn paint_popup(&mut self, env: &Env) {
+        if let Some((m, _)) = self.menu.as_mut() {
+            m.paint(env);
+        }
+    }
+
+    fn form(&self, page: usize) -> Option<&FormPage> {
+        self.forms.get(page).and_then(Option::as_ref)
+    }
+
+    /// Shows page `page` (`LIBRARY` for Library › Configure folders…,
+    /// `INTEGRATIONS` from elsewhere, Ctrl+Tab).
     pub fn set_page(&mut self, page: usize) {
         if page >= PAGES.len() || page == self.page {
             return;
         }
+        self.close_menu();
+        if let Some(f) = self.form(self.page) {
+            f.show(false);
+        }
         self.page = page;
         self.integ.show(page == INTEGRATIONS);
-        self.set_focus(match page {
-            INTEGRATIONS => Focus::Integ(Item::LastFm),
-            _ => Focus::Folders,
-        });
+        self.keys.show(page == SHORTCUTS);
+        if let Some(f) = self.form(page) {
+            f.show(true);
+        }
+        let first = self.first_focus(page);
+        self.set_focus(first);
+    }
+
+    /// The control that gets the focus when `page` is shown.
+    fn first_focus(&self, page: usize) -> Focus {
+        match page {
+            LIBRARY => Focus::Folders,
+            INTEGRATIONS => Focus::Integ(
+                self.integ
+                    .focus_order()
+                    .first()
+                    .copied()
+                    .unwrap_or(Item::ListenBrainz),
+            ),
+            SHORTCUTS => Focus::Keys(KeyItem::List),
+            _ => self
+                .form(page)
+                .and_then(|f| f.focus_order(&self.work.values).first().copied())
+                .map_or(Focus::Bottom(0), Focus::Form),
+        }
     }
 
     /// Moves the keyboard focus: to a text box, or back to the window.
     fn set_focus(&mut self, f: Focus) {
         self.focus = f;
-        let edit = matches!(f, Focus::Integ(i) if self.integ.focus_item(i));
+        let edit = match f {
+            Focus::Integ(i) => self.integ.focus_item(i),
+            Focus::Form(t) => self.form(self.page).is_some_and(|form| form.focus_edit(t)),
+            _ => false,
+        };
         if !edit {
             self.d.win.focus();
         }
@@ -211,19 +450,39 @@ impl PrefsWindow {
     fn update_enabled(&mut self) {
         self.folder_buttons.disabled =
             vec![false, self.selected.is_none(), self.folders.is_empty()];
-        let dirty = self.watch != self.watch_saved || self.integ.is_dirty();
+        let dirty = self.watch != self.watch_saved
+            || self.integ.is_dirty()
+            || self.keys.is_dirty()
+            || self.work.is_dirty();
         self.bottom.disabled = vec![false, false, !dirty];
+        // A disabled Apply hands the focus to OK (as in Properties).
+        if self.focus == Focus::Bottom(2) && !dirty {
+            self.focus = Focus::Bottom(0);
+        }
+        // A Keyboard Shortcuts button that became disabled (Remove, Reset all)
+        // gives the focus to the list.
+        if let Focus::Keys(item) = self.focus {
+            if !self.keys.focus_order().contains(&item) {
+                self.focus = Focus::Keys(KeyItem::List);
+            }
+        }
     }
 
     fn layout(&mut self, env: &Env) {
+        let s = self.d.scale;
         self.l = compute_layout(
             env.gfx,
             (self.d.w, self.d.h),
-            self.d.scale,
+            s,
             &mut self.bottom,
             &mut self.folder_buttons,
         );
-        self.integ.layout(env.gfx, self.l.content, self.d.scale);
+        self.integ.layout(env.gfx, self.l.content, s);
+        self.keys.layout(env.gfx, self.l.content, s);
+        let measure = |t: &str, w: u16| env.gfx.measure(t, font(s, w)).ceil() as i32;
+        for f in self.forms.iter_mut().flatten() {
+            f.layout(&measure, self.l.content, s);
+        }
     }
 
     fn folder_at(&self, x: i32, y: i32) -> Option<usize> {
@@ -241,7 +500,17 @@ impl PrefsWindow {
             self.watch_saved = self.watch;
         }
         if let Some(a) = self.integ.take_save() {
+            if let integ::IntegrationAction::Save(v) = &a {
+                self.work.set_integrations(v);
+            }
             out.push(Action::Integrations(a));
+        }
+        // Keyboard Shortcuts: its `[shortcuts]` goes with the working copy.
+        if let Some(shortcuts) = self.keys.take_save() {
+            self.work.values.settings.shortcuts = shortcuts;
+        }
+        if let Some(v) = self.work.take_save() {
+            out.push(Action::PrefsSave(Box::new(v)));
         }
         self.update_enabled();
         self.d.win.invalidate();
@@ -278,22 +547,33 @@ impl PrefsWindow {
 
     fn next_focus(&mut self, back: bool) {
         let mut order = Vec::new();
-        if self.page == INTEGRATIONS {
-            order.extend(self.integ.focus_order().into_iter().map(Focus::Integ));
-        } else {
-            order.push(Focus::Folders);
-            for i in 0..FOLDER_BUTTONS.len() {
-                if !self
-                    .folder_buttons
-                    .disabled
-                    .get(i)
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    order.push(Focus::FolderButton(i));
+        match self.page {
+            INTEGRATIONS => order.extend(self.integ.focus_order().into_iter().map(Focus::Integ)),
+            SHORTCUTS => order.extend(self.keys.focus_order().into_iter().map(Focus::Keys)),
+            LIBRARY => {
+                order.push(Focus::Folders);
+                for i in 0..FOLDER_BUTTONS.len() {
+                    if !self
+                        .folder_buttons
+                        .disabled
+                        .get(i)
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        order.push(Focus::FolderButton(i));
+                    }
+                }
+                order.push(Focus::Watch);
+            }
+            p => {
+                if let Some(f) = self.form(p) {
+                    order.extend(
+                        f.focus_order(&self.work.values)
+                            .into_iter()
+                            .map(Focus::Form),
+                    );
                 }
             }
-            order.push(Focus::Watch);
         }
         for i in 0..BOTTOM.len() {
             if !self.bottom.disabled.get(i).copied().unwrap_or(false) {
@@ -311,7 +591,101 @@ impl PrefsWindow {
         );
     }
 
+    /// Carries out what a settings page asked for.
+    fn form_effect(&mut self, env: &Env, e: Effect, out: &mut Vec<Action>) {
+        match e {
+            Effect::None => {}
+            Effect::Redraw => self.d.win.invalidate(),
+            Effect::Changed => {
+                self.update_enabled();
+                self.d.win.invalidate();
+            }
+            Effect::Command(c) => {
+                out.push(Action::Prefs(c));
+                self.d.win.invalidate();
+            }
+            Effect::OpenCombo { row, keyboard } => self.open_combo(env, row, keyboard),
+        }
+    }
+
+    /// Space / Enter on a control of the settings page.
+    fn form_press(&mut self, env: &Env, t: Target, out: &mut Vec<Action>) {
+        let PrefsWindow {
+            forms, work, page, ..
+        } = self;
+        if let Some(f) = forms.get_mut(*page).and_then(Option::as_mut) {
+            let e = f.press(t, &mut work.values);
+            self.form_effect(env, e, out);
+        }
+    }
+
+    fn open_combo(&mut self, env: &Env, row: usize, keyboard: bool) {
+        if self.menu.is_some() {
+            return;
+        }
+        let Some(f) = self.form(self.page) else {
+            return;
+        };
+        let Some(menu) = f.combo_menu(row, &self.work.values, &self.info) else {
+            return;
+        };
+        let anchor = f.rect(row);
+        let cur = f.combo_index(row, &self.work.values, &self.info);
+        let mut m = DialogMenu::open(self.d.win, menu, anchor, keyboard, env, self.d.scale);
+        if keyboard {
+            // The list opens on the entry shown.
+            if let Some(level) = m.as_mut().and_then(|m| m.stack.levels.first_mut()) {
+                level.hot = cur;
+            }
+        }
+        self.menu = m.map(|m| (m, row));
+        self.d.win.invalidate();
+    }
+
+    fn close_menu(&mut self) {
+        if let Some((m, _)) = self.menu.take() {
+            m.close();
+            self.d.win.invalidate();
+        }
+    }
+
+    /// Entry `i` of the open combo list was picked.
+    fn choose(&mut self, row: usize, i: usize) {
+        let PrefsWindow {
+            forms,
+            work,
+            info,
+            page,
+            ..
+        } = self;
+        let e = forms
+            .get_mut(*page)
+            .and_then(Option::as_mut)
+            .map(|f| f.choose(row, i, &mut work.values, info));
+        if e == Some(Effect::Changed) {
+            self.update_enabled();
+        }
+        self.d.win.invalidate();
+    }
+
     pub fn on_event(&mut self, env: &Env, ev: Event, out: &mut Vec<Action>) -> Option<isize> {
+        if let Some((m, row)) = self.menu.as_mut() {
+            let row = *row;
+            if let Some(o) = m.on_event(env, &ev) {
+                match o {
+                    Outcome::Invoke(Cmd::PrefsChoice(i)) => {
+                        self.close_menu();
+                        self.choose(row, usize::from(i));
+                    }
+                    Outcome::Invoke(_) | Outcome::Close => self.close_menu(),
+                    _ => {}
+                }
+                return Some(0);
+            }
+            if let Event::Wheel { .. } = ev {
+                return Some(0);
+            }
+        }
         match ev {
             Event::Paint => {
                 self.paint(env);
@@ -321,14 +695,20 @@ impl PrefsWindow {
                 w, h, minimized, ..
             } => {
                 if !minimized {
+                    self.close_menu();
                     self.d.resized(w, h);
                     self.layout(env);
                 }
                 Some(0)
             }
             Event::DpiChanged { dpi } => {
+                self.close_menu();
                 self.d.scale = dpi as f32 / 96.0;
-                self.integ.retheme(self.d.win, env, self.d.scale);
+                let (win, s) = (self.d.win, self.d.scale);
+                self.integ.retheme(win, env, s);
+                for f in self.forms.iter_mut().flatten() {
+                    f.retheme(win, env, s);
+                }
                 self.layout(env);
                 None
             }
@@ -337,6 +717,21 @@ impl PrefsWindow {
                     self.focus = Focus::Integ(item);
                 }
                 self.update_enabled();
+                self.d.win.invalidate();
+                Some(0)
+            }
+            Event::Command { id, code, .. } => {
+                let PrefsWindow { forms, work, .. } = self;
+                let note = forms
+                    .iter_mut()
+                    .flatten()
+                    .find_map(|f| f.command(id, code, &mut work.values))?;
+                if note.focused {
+                    self.focus = Focus::Form(note.target);
+                }
+                if note.changed {
+                    self.update_enabled();
+                }
                 self.d.win.invalidate();
                 Some(0)
             }
@@ -361,8 +756,47 @@ impl PrefsWindow {
                 _ => None,
             },
             Event::KeyDown { vk, mods, .. } => {
-                if matches!(vk, VK_TAB | VK_UP | VK_DOWN) {
+                // Keyboard Shortcuts first: while it waits for a chord it takes
+                // every key (Esc, Enter, Alt chords) but a plain Tab.
+                if self.page == SHORTCUTS {
+                    if let Some(r) = self.shortcuts_key(vk, mods) {
+                        return r;
+                    }
+                }
+                if matches!(
+                    vk,
+                    VK_TAB
+                        | VK_UP
+                        | VK_DOWN
+                        | VK_LEFT
+                        | VK_RIGHT
+                        | VK_PRIOR
+                        | VK_NEXT
+                        | VK_HOME
+                        | VK_END
+                ) {
                     self.cues = true;
+                }
+                if let Focus::Form(t) = self.focus {
+                    let PrefsWindow {
+                        forms,
+                        work,
+                        info,
+                        page,
+                        ..
+                    } = self;
+                    let used = forms
+                        .get_mut(*page)
+                        .and_then(Option::as_mut)
+                        .and_then(|f| f.key(t, vk, mods, &mut work.values, info));
+                    if let Some(e) = used {
+                        self.form_effect(env, e, out);
+                        return Some(0);
+                    }
+                }
+                // Alt+F4 and the window menu stay with the system.
+                if mods.alt {
+                    return None;
                 }
                 match vk {
                     VK_ESCAPE => out.push(Action::Close),
@@ -374,6 +808,9 @@ impl PrefsWindow {
                         Focus::Integ(item @ (Item::Account | Item::Validate)) => {
                             self.integ_press(item, out)
                         }
+                        Focus::Form(t) if self.form(self.page).is_some_and(|f| f.is_button(t)) => {
+                            self.form_press(env, t, out)
+                        }
                         _ => self.bottom_press(0, out),
                     },
                     VK_SPACE => match self.focus {
@@ -381,7 +818,11 @@ impl PrefsWindow {
                         Focus::Bottom(i) => self.bottom_press(i, out),
                         Focus::Watch => self.toggle_watch(),
                         Focus::Integ(item) => self.integ_press(item, out),
-                        Focus::Folders => {}
+                        Focus::Form(t) => {
+                            self.cues = true;
+                            self.form_press(env, t, out)
+                        }
+                        Focus::Folders | Focus::Keys(_) => {}
                     },
                     VK_UP | VK_DOWN if self.focus == Focus::Folders && !self.folders.is_empty() => {
                         let n = self.folders.len();
@@ -399,16 +840,58 @@ impl PrefsWindow {
                 }
                 Some(0)
             }
+            // Keyboard Shortcuts while it waits for a chord: the held modifiers
+            // shown change, and releasing Alt must not open the window menu.
+            Event::KeyUp { .. } if self.page == SHORTCUTS && self.keys.capturing() => {
+                let win = window::key_down(VK_LWIN) || window::key_down(VK_RWIN);
+                if self.keys.key_up(window::current_mods(), win) {
+                    self.d.win.invalidate();
+                }
+                Some(0)
+            }
+            Event::Char(c) => {
+                if let Focus::Form(t) = self.focus {
+                    let PrefsWindow {
+                        forms,
+                        work,
+                        info,
+                        page,
+                        ..
+                    } = self;
+                    if let Some(f) = forms.get_mut(*page).and_then(Option::as_mut) {
+                        let e = f.char(t, c, &mut work.values, info);
+                        self.form_effect(env, e, out);
+                    }
+                }
+                Some(0)
+            }
+            // Alt+letter has nothing to open here: no beep.
+            Event::SysChar(c) if c != ' ' => Some(0),
             Event::MouseMove { x, y, .. } => {
                 let mut dirty = self.bottom.hover_at(x, y);
-                if self.page == INTEGRATIONS {
-                    dirty |= self.integ.hover_at(x, y);
-                } else {
-                    dirty |= self.folder_buttons.hover_at(x, y);
-                    let wh = self.l.watch.contains(x, y);
-                    if wh != self.watch_hover {
-                        self.watch_hover = wh;
-                        dirty = true;
+                match self.page {
+                    INTEGRATIONS => dirty |= self.integ.hover_at(x, y),
+                    SHORTCUTS => dirty |= self.keys.hover_at(x, y),
+                    LIBRARY => {
+                        dirty |= self.folder_buttons.hover_at(x, y);
+                        let wh = self.l.watch.contains(x, y);
+                        if wh != self.watch_hover {
+                            self.watch_hover = wh;
+                            dirty = true;
+                        }
+                    }
+                    p => {
+                        let s = self.d.scale;
+                        let PrefsWindow { forms, work, .. } = self;
+                        if let Some(f) = forms.get_mut(p).and_then(Option::as_mut) {
+                            let e = if f.dragging() {
+                                f.drag_to(x, &mut work.values, s)
+                            } else {
+                                Effect::None
+                            };
+                            dirty |= f.hover_at(x, y, &work.values);
+                            self.form_effect(env, e, out);
+                        }
                     }
                 }
                 if dirty {
@@ -421,6 +904,10 @@ impl PrefsWindow {
                 self.folder_buttons.hover = None;
                 self.watch_hover = false;
                 self.integ.leave();
+                self.keys.leave();
+                for f in self.forms.iter_mut().flatten() {
+                    f.leave();
+                }
                 self.d.win.invalidate();
                 Some(0)
             }
@@ -428,9 +915,15 @@ impl PrefsWindow {
                 button: MouseButton::Left,
                 x,
                 y,
+                double,
                 ..
             } => {
                 let mut keep_focus = false;
+                let mut effect = Effect::None;
+                // A click outside the page ends a shortcut capture.
+                if !self.l.content.contains(x, y) {
+                    self.keys.end_capture();
+                }
                 if let Some(i) = self.bottom.at(x, y) {
                     self.bottom.pressed = Some(i);
                     self.bottom.hover = Some(i);
@@ -449,22 +942,49 @@ impl PrefsWindow {
                         }
                     }
                     self.integ_actions(acts, out);
-                } else if let Some(i) = self.folder_buttons.at(x, y) {
-                    self.folder_buttons.pressed = Some(i);
-                    self.folder_buttons.hover = Some(i);
-                    self.focus = Focus::FolderButton(i);
-                    self.d.win.set_capture();
-                } else if self.l.watch.contains(x, y) {
-                    self.focus = Focus::Watch;
-                    self.toggle_watch();
-                } else if self.l.list.contains(x, y) {
-                    self.focus = Focus::Folders;
-                    self.selected = self.folder_at(x, y);
+                } else if self.page == SHORTCUTS {
+                    if let Some((item, capture)) = self.keys.mouse_down(x, y, double) {
+                        self.focus = Focus::Keys(item);
+                        if capture {
+                            self.d.win.set_capture();
+                        }
+                    }
                     self.update_enabled();
+                } else if self.page == LIBRARY {
+                    if let Some(i) = self.folder_buttons.at(x, y) {
+                        self.folder_buttons.pressed = Some(i);
+                        self.folder_buttons.hover = Some(i);
+                        self.focus = Focus::FolderButton(i);
+                        self.d.win.set_capture();
+                    } else if self.l.watch.contains(x, y) {
+                        self.focus = Focus::Watch;
+                        self.toggle_watch();
+                    } else if self.l.list.contains(x, y) {
+                        self.focus = Focus::Folders;
+                        self.selected = self.folder_at(x, y);
+                        self.update_enabled();
+                    }
+                } else {
+                    let s = self.d.scale;
+                    let PrefsWindow {
+                        forms, work, page, ..
+                    } = self;
+                    if let Some(f) = forms.get_mut(*page).and_then(Option::as_mut) {
+                        if let Some((t, e, capture)) = f.mouse_down(x, y, &mut work.values, s) {
+                            keep_focus = f.is_edit(t);
+                            self.focus = Focus::Form(t);
+                            if capture {
+                                self.d.win.set_capture();
+                            }
+                            effect = e;
+                        }
+                    }
                 }
                 if !keep_focus {
                     self.d.win.focus();
                 }
+                // After the focus moved: a combo's list takes the mouse capture.
+                self.form_effect(env, effect, out);
                 self.d.win.invalidate();
                 Some(0)
             }
@@ -478,20 +998,67 @@ impl PrefsWindow {
                 if let Some(i) = self.bottom.release(x, y) {
                     self.bottom_press(i, out);
                 }
-                if self.page == INTEGRATIONS {
-                    let mut acts = Vec::new();
-                    self.integ.mouse_up(x, y, &mut acts);
-                    self.integ_actions(acts, out);
-                } else if let Some(i) = self.folder_buttons.release(x, y) {
-                    self.folder_press(i, out);
+                match self.page {
+                    INTEGRATIONS => {
+                        let mut acts = Vec::new();
+                        self.integ.mouse_up(x, y, &mut acts);
+                        self.integ_actions(acts, out);
+                    }
+                    SHORTCUTS => {
+                        self.keys.mouse_up(x, y);
+                        self.update_enabled();
+                    }
+                    LIBRARY => {
+                        if let Some(i) = self.folder_buttons.release(x, y) {
+                            self.folder_press(i, out);
+                        }
+                    }
+                    p => {
+                        let PrefsWindow { forms, work, .. } = self;
+                        if let Some(f) = forms.get_mut(p).and_then(Option::as_mut) {
+                            let e = f.mouse_up(x, y, &mut work.values);
+                            self.form_effect(env, e, out);
+                        }
+                    }
                 }
                 self.d.win.invalidate();
+                Some(0)
+            }
+            Event::Wheel { delta, x, y, .. } if self.page == SHORTCUTS => {
+                let lines = window::wheel_scroll_lines().clamp(1, 20) as i32;
+                self.keys.wheel(delta, lines);
+                self.keys.hover_at(x, y);
+                self.d.win.invalidate();
+                Some(0)
+            }
+            Event::Wheel { delta, x, y, .. } => {
+                let focus = match self.focus {
+                    Focus::Form(t) => Some(t),
+                    _ => None,
+                };
+                let PrefsWindow {
+                    forms, work, page, ..
+                } = self;
+                if let Some(f) = forms.get_mut(*page).and_then(Option::as_mut) {
+                    let e = f.wheel(delta, x, y, focus, &mut work.values);
+                    self.form_effect(env, e, out);
+                }
                 Some(0)
             }
             Event::CaptureLost => {
                 self.bottom.pressed = None;
                 self.folder_buttons.pressed = None;
                 self.integ.cancel_press();
+                self.keys.cancel_press();
+                for f in self.forms.iter_mut().flatten() {
+                    f.cancel();
+                }
+                self.d.win.invalidate();
+                Some(0)
+            }
+            // Leaving the window ends a shortcut capture.
+            Event::KillFocus if self.keys.capturing() => {
+                self.keys.end_capture();
                 self.d.win.invalidate();
                 Some(0)
             }
@@ -509,9 +1076,12 @@ impl PrefsWindow {
 
     fn paint(&mut self, env: &Env) {
         let has_focus = self.d.win.has_focus();
-        let edit_focus = matches!(self.focus, Focus::Integ(Item::Token | Item::ClientId))
-            && self.page == INTEGRATIONS
-            && !has_focus;
+        let edit_focus = !has_focus
+            && match self.focus {
+                Focus::Integ(Item::Token | Item::ClientId) => self.page == INTEGRATIONS,
+                Focus::Form(_) => self.form(self.page).is_some_and(FormPage::edit_has_focus),
+                _ => false,
+            };
         let PrefsWindow {
             d,
             folders,
@@ -526,6 +1096,11 @@ impl PrefsWindow {
             l,
             page,
             integ,
+            keys,
+            forms,
+            work,
+            info,
+            menu,
             ..
         } = self;
         let p = Paint {
@@ -542,6 +1117,11 @@ impl PrefsWindow {
             l,
             page: *page,
             integ,
+            keys,
+            form: forms.get(*page).and_then(Option::as_ref),
+            values: &work.values,
+            info,
+            open_combo: menu.as_ref().map(|(_, row)| *row),
             active: has_focus || edit_focus,
             texts: false,
             size: (d.w, d.h),
@@ -608,6 +1188,12 @@ struct Paint<'a> {
     l: &'a Layout,
     page: usize,
     integ: &'a IntegrationsPage,
+    keys: &'a ShortcutsPage,
+    /// The settings page shown, if it is one.
+    form: Option<&'a FormPage>,
+    values: &'a PrefsValues,
+    info: &'a AppInfo,
+    open_combo: Option<usize>,
     /// The window or one of its text boxes has the keyboard focus.
     active: bool,
     /// Snapshot mode: draw the text boxes' text.
@@ -654,18 +1240,50 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
         Focus::Bottom(i) if p.cues => Some(i),
         _ => None,
     };
-    if p.page == INTEGRATIONS {
-        let focus = match p.focus {
-            Focus::Integ(item) if p.cues || matches!(item, Item::Token | Item::ClientId) => {
-                Some(item)
+    match p.page {
+        INTEGRATIONS => {
+            let focus = match p.focus {
+                Focus::Integ(item) if p.cues || matches!(item, Item::Token | Item::ClientId) => {
+                    Some(item)
+                }
+                _ => None,
+            };
+            p.integ.paint(&cx, focus, p.texts);
+        }
+        LIBRARY => paint_library(&cx, p),
+        SHORTCUTS => {
+            let focus = match p.focus {
+                Focus::Keys(item) if p.has_focus => Some(item),
+                _ => None,
+            };
+            p.keys.paint(&cx, focus, p.cues);
+        }
+        _ => {
+            if let Some(f) = p.form {
+                f.paint(
+                    &cx,
+                    &FormPaint {
+                        values: p.values,
+                        info: p.info,
+                        focus: match p.focus {
+                            Focus::Form(t) => Some(t),
+                            _ => None,
+                        },
+                        cues: p.cues,
+                        active: p.has_focus,
+                        open_combo: p.open_combo,
+                        texts: p.texts,
+                    },
+                );
             }
-            _ => None,
-        };
-        p.integ.paint(&cx, focus, p.texts);
-        p.bottom.draw(&cx, bf);
-        return;
+        }
     }
-    // Library page.
+    p.bottom.draw(&cx, bf);
+}
+
+fn paint_library(cx: &Ctx, p: &Paint) {
+    let (c, t, s, l) = (cx.c, cx.t, cx.s, p.l);
+    let row = px(ROW, s);
     cx.c.text("Folders", l.title, &cx.style_w(t.text, W_SEMIBOLD));
     c.fill(l.list, t.surface);
     c.frame(l.list, t.line, 1);
@@ -700,9 +1318,9 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
         Focus::FolderButton(i) if p.cues => Some(i),
         _ => None,
     };
-    p.folder_buttons.draw(&cx, fb);
+    p.folder_buttons.draw(cx, fb);
     controls::draw_checkbox(
-        &cx,
+        cx,
         l.watch,
         "Watch for changes",
         CheckLook {
@@ -720,12 +1338,15 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
         );
         cx.text(&stats, l.stats, t.text_secondary);
     }
-    p.bottom.draw(&cx, bf);
 }
 
-/// Snapshot mode (`--dialog preferences:Library`, `preferences:Integrations`,
-/// `preferences:Integrations:nokey`, §20.2): the window at its default size,
-/// focused, with `folders` (the first one selected) or the demo integrations.
+/// Snapshot mode (`--dialog preferences[:Page[:variant]]`, §20.2; pages by name
+/// without case, spaces and hyphens: `album-art`, `keyboard-shortcuts`;
+/// `preferences:Integrations:nokey`, `preferences:keyboard-shortcuts[:capture |
+/// :conflict]`): the window at its default size, focused, on page `page`
+/// (General when empty) with demo values — `folders` (the first one selected)
+/// on Library, the demo accounts on Integrations, the demo shortcuts, the first
+/// control of a settings page focused.
 pub fn snapshot(
     gfx: &Gfx,
     t: &Tokens,
@@ -735,12 +1356,9 @@ pub fn snapshot(
     counts: Option<(u64, u64)>,
 ) -> Result<BitmapTarget, String> {
     let (page, variant) = page.split_once(':').unwrap_or((page, ""));
-    let index = match PAGES
-        .iter()
-        .position(|p| p.eq_ignore_ascii_case(page.trim()))
-    {
+    let index = match page_index(page) {
         Some(i) => i,
-        None if page.trim().is_empty() => LIBRARY,
+        None if page.trim().is_empty() => GENERAL,
         None => {
             return Err(format!(
                 "preferences page {page:?} is not available (pages: {})",
@@ -761,6 +1379,29 @@ pub fn snapshot(
         integ.set(values, status);
         integ.layout(gfx, l.content, scale);
     }
+    let mut keys = ShortcutsPage::new();
+    if index == SHORTCUTS {
+        keys.layout(gfx, l.content, scale);
+        demo_shortcuts(&mut keys, variant.trim())?;
+        bottom.disabled = vec![false, false, !keys.is_dirty()];
+    }
+    let values = demo_values();
+    let info = demo_info();
+    let form = form_rows(index).map(|rows| {
+        let mut f = FormPage::new(rows);
+        let measure = |s: &str, wt: u16| gfx.measure(s, font(scale, wt)).ceil() as i32;
+        f.layout(&measure, l.content, scale);
+        f
+    });
+    let focus = match index {
+        INTEGRATIONS => Focus::Integ(Item::LastFm),
+        SHORTCUTS => Focus::Keys(KeyItem::List),
+        LIBRARY => Focus::Folders,
+        _ => form
+            .as_ref()
+            .and_then(|f| f.focus_order(&values).first().copied())
+            .map_or(Focus::Bottom(0), Focus::Form),
+    };
     let p = Paint {
         folders,
         selected,
@@ -768,17 +1409,18 @@ pub fn snapshot(
         counts,
         bottom: &bottom,
         folder_buttons: &folder_buttons,
-        focus: if index == INTEGRATIONS {
-            Focus::Integ(Item::LastFm)
-        } else {
-            Focus::Folders
-        },
+        focus,
         has_focus: true,
         cues: false,
         watch_hover: false,
         l: &l,
         page: index,
         integ: &integ,
+        keys: &keys,
+        form: form.as_ref(),
+        values: &values,
+        info: &info,
+        open_combo: None,
         active: true,
         texts: true,
         size: (w, h),
@@ -791,6 +1433,91 @@ pub fn snapshot(
         .draw(gfx, |c| paint(c, t, &p))
         .map_err(|e| e.to_string())?;
     Ok(target)
+}
+
+/// Snapshot values of the settings pages: the defaults, minimized to the
+/// tray, the first demo device and a global lyrics folder.
+fn demo_values() -> PrefsValues {
+    let mut v = form::default_values();
+    v.settings.general.minimize_to_tray = true;
+    v.settings.lyrics.global_folder = "D:\\Lyrics".into();
+    if let Some(d) = demo_info().devices.first() {
+        v.settings.output.device = d.id.clone();
+    }
+    v
+}
+
+/// Snapshot data from the application: two devices (placeholders), shared
+/// mode, file types not registered.
+fn demo_info() -> AppInfo {
+    AppInfo {
+        devices: vec![
+            DeviceInfo {
+                id: "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000001}".into(),
+                name: "Speakers (High Definition Audio Device)".into(),
+            },
+            DeviceInfo {
+                id: "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000002}".into(),
+                name: "Headphones (USB Audio Device)".into(),
+            },
+        ],
+        bit_perfect: "Bit-perfect: no (shared mode)".into(),
+        file_types: Some(false),
+    }
+}
+
+/// Snapshot state of the Keyboard Shortcuts page: Play / Pause and Stop as
+/// global hotkeys, Play / Pause selected; `capture`: waiting for Next's new
+/// chord with Ctrl+Alt held; `conflict`: Ctrl+O pressed for Random (in use by
+/// File › Open), and Stop's hotkey refused by Windows.
+fn demo_shortcuts(page: &mut ShortcutsPage, variant: &str) -> Result<(), String> {
+    use super::prefs_shortcuts::row_of_id;
+    let saved = crate::config::settings::Shortcuts {
+        keys: Default::default(),
+        global: vec![
+            "Ctrl+Alt+P:playback.playpause".into(),
+            "Ctrl+Alt+S:playback.stop".into(),
+        ],
+    };
+    page.set(&saved);
+    let select = |page: &mut ShortcutsPage, id: &str| {
+        if let Some(r) = row_of_id(id) {
+            page.select(r);
+            page.scroll_to(r);
+        }
+    };
+    const CTRL_ALT: Mods = Mods {
+        ctrl: true,
+        shift: false,
+        alt: true,
+    };
+    match variant.to_ascii_lowercase().as_str() {
+        "" => select(page, "playback.playpause"),
+        "capture" => {
+            select(page, "playback.next");
+            page.start_capture();
+            page.key_down(KeyItem::List, 0x11, CTRL_ALT, false);
+            page.key_down(KeyItem::List, 0x12, CTRL_ALT, false);
+        }
+        "conflict" => {
+            select(page, "playback.random");
+            page.start_capture();
+            page.key_down(
+                KeyItem::List,
+                u32::from(b'O'),
+                Mods {
+                    alt: false,
+                    ..CTRL_ALT
+                },
+                false,
+            );
+            if let Some(stop) = Chord::parse("Ctrl+Alt+S") {
+                page.set_failures(vec![(stop, "already in use by another program".into())]);
+            }
+        }
+        other => return Err(format!("unknown keyboard shortcuts state {other:?}")),
+    }
+    Ok(())
 }
 
 /// Snapshot values of the Integrations page: connected to Last.fm with a valid
@@ -814,4 +1541,43 @@ fn demo_integrations(no_key: bool) -> (integ::Values, integ::Status) {
         lb_token: values.lb_token.clone(),
     };
     (values, status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_are_in_readme_order() {
+        assert_eq!(PAGES[LIBRARY], "Library");
+        assert_eq!(PAGES[INTEGRATIONS], "Integrations");
+        assert_eq!(PAGES[SHORTCUTS], "Keyboard Shortcuts");
+        assert_eq!(PAGES[ALBUM_ART], "Album Art");
+        assert_eq!(PAGES[ADVANCED], "Advanced");
+        // Every page but Library, Integrations and Keyboard Shortcuts is a form.
+        for (p, name) in PAGES.iter().enumerate() {
+            let special = matches!(p, LIBRARY | INTEGRATIONS | SHORTCUTS);
+            assert_eq!(form_rows(p).is_none(), special, "{name}");
+        }
+    }
+
+    #[test]
+    fn pages_are_found_by_name() {
+        assert_eq!(page_index("General"), Some(GENERAL));
+        assert_eq!(page_index("dsp"), Some(DSP));
+        assert_eq!(page_index("album-art"), Some(ALBUM_ART));
+        assert_eq!(page_index("Album Art"), Some(ALBUM_ART));
+        assert_eq!(page_index(" Integrations "), Some(INTEGRATIONS));
+        assert_eq!(page_index("keyboard-shortcuts"), Some(SHORTCUTS));
+        assert_eq!(page_index("shortcuts"), Some(SHORTCUTS));
+        assert_eq!(page_index("Plugins"), None);
+        assert_eq!(page_index(""), None);
+    }
+
+    #[test]
+    fn demo_values_pick_a_listed_device() {
+        let v = demo_values();
+        let info = demo_info();
+        assert_eq!(pages::device_index(&v, &info), 1);
+    }
 }

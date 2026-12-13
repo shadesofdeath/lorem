@@ -474,6 +474,39 @@ fn cache_evicts_least_recently_used_across_restarts() {
 }
 
 #[test]
+fn cache_limit_changes_and_clear() {
+    let dir = TempDir::new("cache-limit");
+    let cache = Cache::new(dir.path(), 10_000);
+    for key in 1..=4u64 {
+        cache.put(key, 64, &entry(1_000, key as u8)).expect("put");
+    }
+    assert!(cache.get(1, 64).is_some());
+    // Preferences › Album Art › cache size: older entries go at once.
+    assert_eq!(cache.set_limit(2_500), 2_000);
+    assert_eq!(cache.limit(), 2_500);
+    let keys: Vec<u64> = cache.entries().iter().map(|x| x.key).collect();
+    assert_eq!(keys, [4, 1], "the least recently used went first");
+    // The new limit holds for later puts.
+    cache.put(5, 64, &entry(1_000, 5)).expect("put");
+    assert!(cache.total_size() <= 2_500);
+    // A larger limit evicts nothing.
+    assert_eq!(cache.set_limit(1 << 20), cache.total_size());
+    // Clear cache: every entry goes, other files stay.
+    let other = dir.join("notes.txt");
+    fs::write(&other, b"x").unwrap();
+    assert_eq!(cache.clear().expect("clear"), 2);
+    assert!(cache.entries().is_empty());
+    assert_eq!(cache.get(5, 64), None);
+    assert!(other.exists());
+    assert_eq!(cache.clear().expect("clear again"), 0);
+    // The cache works on afterwards; a missing folder is simply empty.
+    cache.put(7, 32, &entry(100, 7)).expect("put");
+    assert_eq!(cache.total_size(), 100);
+    let gone = Cache::new(dir.join("missing"), 1_000);
+    assert_eq!(gone.clear().expect("no folder"), 0);
+}
+
+#[test]
 fn cache_cleans_abandoned_temporary_files_only() {
     let dir = TempDir::new("cache-tmp");
     let cache = Cache::new(dir.path(), 10_000);

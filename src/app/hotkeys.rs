@@ -4,7 +4,9 @@
 
 use super::commands::{Chord, Cmd, KeyMap};
 use crate::config::settings::Shortcuts;
-use crate::sys::hotkey::{self, HotkeyError, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT};
+use crate::sys::hotkey::{
+    self, HotkeyError, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+};
 use crate::sys::window::WindowId;
 
 /// Id of the first registration (`WM_HOTKEY` wParam); one per binding after it.
@@ -22,6 +24,9 @@ pub fn hotkey_args(c: Chord) -> (u32, u32) {
     }
     if c.alt {
         mods |= MOD_ALT;
+    }
+    if c.win {
+        mods |= MOD_WIN;
     }
     (mods, u32::from(c.vk))
 }
@@ -69,6 +74,8 @@ pub struct GlobalHotkeys<R: Registrar> {
     reg: R,
     /// (id, chord, command) of each registered binding.
     active: Vec<(i32, Chord, Cmd)>,
+    /// What the last [`GlobalHotkeys::apply`] could not register.
+    failed: Vec<(Chord, String)>,
 }
 
 impl<R: Registrar> GlobalHotkeys<R> {
@@ -76,6 +83,7 @@ impl<R: Registrar> GlobalHotkeys<R> {
         GlobalHotkeys {
             reg,
             active: Vec::new(),
+            failed: Vec::new(),
         }
     }
 
@@ -108,7 +116,14 @@ impl<R: Registrar> GlobalHotkeys<R> {
                 Err(HotkeyError::Failed(why)) => failed.push((*chord, why)),
             }
         }
+        self.failed.clone_from(&failed);
         failed
+    }
+
+    /// The bindings the last [`GlobalHotkeys::apply`] could not register, with
+    /// the reason (the shortcut editor shows them when it opens).
+    pub fn failures(&self) -> &[(Chord, String)] {
+        &self.failed
     }
 
     /// The command of registration `id` (`WM_HOTKEY`).
@@ -215,6 +230,7 @@ mod tests {
         assert_eq!(hotkey_args(chord("Ctrl+Shift+Alt+Space")), (0x4007, 0x20));
         assert_eq!(hotkey_args(chord("MediaPlayPause")), (0x4000, 0xB3));
         assert_eq!(hotkey_args(chord("Ctrl+0")), (0x4002, 0x30));
+        assert_eq!(hotkey_args(chord("Win+Alt+P")), (0x4009, u32::from(b'P')));
     }
 
     #[test]
@@ -313,8 +329,7 @@ mod tests {
                 Chord {
                     vk: 0xFF,
                     ctrl: true,
-                    shift: false,
-                    alt: false,
+                    ..Chord::default()
                 },
                 Cmd::Stop,
             )],
@@ -323,6 +338,10 @@ mod tests {
         let failed = h.apply(&keys);
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].1, "Invalid parameter.");
+        // Kept for the shortcut editor until the next apply.
+        assert_eq!(h.failures(), &failed[..]);
+        h.apply(&KeyMap::defaults());
+        assert!(h.failures().is_empty());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! remote commands and the shortcut editor (§6.1, §17.1 `[shortcuts]`).
 
 use super::model::Order;
+use crate::config::settings::Shortcuts;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Cmd {
@@ -81,6 +82,8 @@ pub enum Cmd {
     /// Radio browser › station menu entry N (not bindable): 0 Play, 1 Add to
     /// current playlist, 2 favourite on / off, 3 Open homepage, 4 Copy stream URL.
     RadioMenu(u8),
+    /// Preferences › an open combo list: entry N of that list (not bindable).
+    PrefsChoice(u16),
     LyricsSearch,
     LyricsSaveLrc,
     LyricsEmbed,
@@ -292,15 +295,21 @@ impl Cmd {
     }
 }
 
-/// A key chord: virtual key + modifiers.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+/// A key chord: virtual key + modifiers. `win` (the Windows key) is only
+/// seen by global hotkeys: window key messages carry no Windows-key state.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Chord {
     pub vk: u16,
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
+    pub win: bool,
 }
 
+/// Key names of chords (`Chord::label`); letters, digits and F1–F24 are named
+/// by themselves. Only keys that mean the same on every keyboard layout are
+/// named (`VK_OEM_PLUS`, `_MINUS`, `_COMMA` and `_PERIOD` are; the other OEM
+/// keys are not), so a chord reads the same everywhere.
 const NAMED_KEYS: &[(&str, u16)] = &[
     ("Space", 0x20),
     ("Enter", 0x0D),
@@ -319,25 +328,50 @@ const NAMED_KEYS: &[(&str, u16)] = &[
     ("Down", 0x28),
     ("Plus", 0xBB),
     ("Minus", 0xBD),
+    ("Comma", 0xBC),
+    ("Period", 0xBE),
+    ("Pause", 0x13),
+    ("Num0", 0x60),
+    ("Num1", 0x61),
+    ("Num2", 0x62),
+    ("Num3", 0x63),
+    ("Num4", 0x64),
+    ("Num5", 0x65),
+    ("Num6", 0x66),
+    ("Num7", 0x67),
+    ("Num8", 0x68),
+    ("Num9", 0x69),
+    ("NumMultiply", 0x6A),
+    ("NumAdd", 0x6B),
+    ("NumSubtract", 0x6D),
+    ("NumDecimal", 0x6E),
+    ("NumDivide", 0x6F),
     ("MediaPlayPause", 0xB3),
     ("MediaNext", 0xB0),
     ("MediaPrev", 0xB1),
     ("MediaStop", 0xB2),
 ];
 
+/// Other spellings `Chord::parse` accepts (hand-written config files).
+const KEY_ALIASES: &[(&str, u16)] = &[
+    ("Delete", 0x2E),
+    ("Insert", 0x2D),
+    ("Escape", 0x1B),
+    ("Return", 0x0D),
+    ("PageUp", 0x21),
+    ("PageDown", 0x22),
+];
+
 impl Chord {
+    /// `"Ctrl+Shift+Tab"`, `"Win+Alt+P"`: modifiers in any order, then a key.
     pub fn parse(s: &str) -> Option<Chord> {
-        let mut c = Chord {
-            vk: 0,
-            ctrl: false,
-            shift: false,
-            alt: false,
-        };
+        let mut c = Chord::default();
         for part in s.split('+').map(str::trim) {
             match part.to_ascii_lowercase().as_str() {
                 "ctrl" | "control" => c.ctrl = true,
                 "shift" => c.shift = true,
                 "alt" => c.alt = true,
+                "win" | "windows" => c.win = true,
                 "" => return None,
                 _ => {
                     c.vk = key_from_name(part)?;
@@ -351,8 +385,13 @@ impl Chord {
         }
     }
 
+    /// The chord as menus, the shortcut editor and `config.toml` write it:
+    /// `Win+`, `Ctrl+`, `Shift+`, `Alt+`, then the key.
     pub fn label(&self) -> String {
         let mut s = String::new();
+        if self.win {
+            s.push_str("Win+");
+        }
         if self.ctrl {
             s.push_str("Ctrl+");
         }
@@ -365,11 +404,17 @@ impl Chord {
         s.push_str(&key_name(self.vk));
         s
     }
+
+    /// The key has a name, so the chord can be written and read back.
+    pub fn is_named(&self) -> bool {
+        Chord::parse(&self.label()) == Some(*self)
+    }
 }
 
 fn key_from_name(name: &str) -> Option<u16> {
     if let Some((_, vk)) = NAMED_KEYS
         .iter()
+        .chain(KEY_ALIASES)
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
     {
         return Some(*vk);
@@ -406,6 +451,22 @@ pub struct KeyMap {
     pub global: Vec<(Chord, Cmd)>,
 }
 
+/// A `[shortcuts]` table entry: its chord and command (`None`: the entry
+/// removes the chord's binding), or why it is skipped.
+pub fn parse_entry(chord: &str, command: &str) -> Result<(Chord, Option<Cmd>), String> {
+    let Some(c) = Chord::parse(chord) else {
+        return Err(format!("\"{chord}\" is not a key combination"));
+    };
+    let command = command.trim();
+    if command.is_empty() {
+        return Ok((c, None));
+    }
+    match Cmd::from_id(command) {
+        Some(cmd) => Ok((c, Some(cmd))),
+        None => Err(format!("\"{command}\" is not a command")),
+    }
+}
+
 impl KeyMap {
     pub fn defaults() -> KeyMap {
         KeyMap {
@@ -414,6 +475,40 @@ impl KeyMap {
                 .filter_map(|(k, c)| Chord::parse(k).map(|ch| (ch, *c)))
                 .collect(),
             global: Vec::new(),
+        }
+    }
+
+    /// The key map `[shortcuts]` describes (§17.1): the defaults (§6.1); each
+    /// table entry then binds its chord to its command, or unbinds the chord
+    /// when the command is empty; `global` entries become the global hotkeys,
+    /// and their chords also work in the window when nothing else has them.
+    /// Entries that name no key or no command are skipped; the second list
+    /// describes them (for the log).
+    pub fn from_shortcuts(s: &Shortcuts) -> (KeyMap, Vec<String>) {
+        let mut keys = KeyMap::defaults();
+        let mut bad = Vec::new();
+        for (chord, command) in &s.keys {
+            match parse_entry(chord, command) {
+                Ok((c, cmd)) => keys.set(c, cmd),
+                Err(why) => bad.push(format!("shortcuts: {why}; ignored")),
+            }
+        }
+        let (global, global_bad) = super::hotkeys::bindings_from_settings(s);
+        bad.extend(global_bad);
+        for &(c, cmd) in &global {
+            if keys.lookup(c).is_none() {
+                keys.bindings.push((c, cmd));
+            }
+        }
+        keys.global = global;
+        (keys, bad)
+    }
+
+    /// Binds `chord` to `cmd` in place of what it had (`None`: unbinds it).
+    pub fn set(&mut self, chord: Chord, cmd: Option<Cmd>) {
+        self.bindings.retain(|(c, _)| *c != chord);
+        if let Some(cmd) = cmd {
+            self.bindings.push((chord, cmd));
         }
     }
 
@@ -447,7 +542,8 @@ mod tests {
                 vk: 0x09,
                 ctrl: true,
                 shift: true,
-                alt: false
+                alt: false,
+                win: false
             })
         );
         assert_eq!(c.map(|c| c.label()).as_deref(), Some("Ctrl+Shift+Tab"));
@@ -455,6 +551,127 @@ mod tests {
         assert_eq!(Chord::parse("Ctrl+O").map(|c| c.vk), Some(b'O' as u16));
         assert_eq!(Chord::parse("Ctrl+"), None);
         assert_eq!(Chord::parse("Bogus"), None);
+    }
+
+    #[test]
+    fn chords_round_trip_through_their_labels() {
+        // Every named key, with every modifier combination, reads back the same.
+        let keys = NAMED_KEYS
+            .iter()
+            .map(|(_, vk)| *vk)
+            .chain((0x30..=0x39).chain(0x41..=0x5A).chain(0x70..=0x87));
+        for vk in keys {
+            for m in 0..16u8 {
+                let c = Chord {
+                    vk,
+                    ctrl: m & 1 != 0,
+                    shift: m & 2 != 0,
+                    alt: m & 4 != 0,
+                    win: m & 8 != 0,
+                };
+                assert!(c.is_named(), "{c:?}");
+                assert_eq!(Chord::parse(&c.label()), Some(c), "{}", c.label());
+            }
+        }
+        // Modifiers in any order and case; the label puts them in one order.
+        let c = Chord::parse("alt+WIN+p").unwrap();
+        assert_eq!(c.label(), "Win+Alt+P");
+        assert!(c.win && c.alt && !c.ctrl && !c.shift);
+        assert_eq!(
+            Chord::parse("Shift+Ctrl+Num5")
+                .map(|c| c.label())
+                .as_deref(),
+            Some("Ctrl+Shift+Num5")
+        );
+        // Other spellings of hand-written files.
+        assert_eq!(
+            Chord::parse("Delete").map(|c| c.label()).as_deref(),
+            Some("Del")
+        );
+        assert_eq!(
+            Chord::parse("Ctrl+PageDown").map(|c| c.label()).as_deref(),
+            Some("Ctrl+PgDn")
+        );
+        // Keys without a name cannot be written.
+        let oem = Chord {
+            vk: 0xBA,
+            ctrl: true,
+            ..Chord::default()
+        };
+        assert!(!oem.is_named());
+        assert_eq!(oem.label(), "Ctrl+#186");
+        assert_eq!(Chord::parse("Ctrl+#186"), None);
+        assert_eq!(Chord::parse("Ctrl+Win"), None);
+    }
+
+    fn shortcuts(keys: &[(&str, &str)], global: &[&str]) -> Shortcuts {
+        Shortcuts {
+            keys: keys
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            global: global.iter().map(|g| g.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn key_map_from_the_settings() {
+        let chord = |s: &str| Chord::parse(s).unwrap();
+        // Nothing set: the defaults.
+        let (k, bad) = KeyMap::from_shortcuts(&Shortcuts::default());
+        assert_eq!(k.bindings, KeyMap::defaults().bindings);
+        assert!(k.global.is_empty() && bad.is_empty());
+
+        let s = shortcuts(
+            &[
+                ("Ctrl+K", "file.open"),
+                ("Ctrl+O", ""),
+                ("ctrl+shift+l", "view.lyrics"),
+                ("Space", "playback.playpause"),
+                ("Ctrl+Bogus", "file.exit"),
+                ("Ctrl+J", "file.nothing"),
+                ("F9", " "),
+            ],
+            &[
+                "Ctrl+Alt+P:playback.playpause",
+                "Ctrl+Alt+Q:no.such",
+                "Win+Alt+N:playback.next",
+                "Ctrl+E:playback.stop",
+            ],
+        );
+        let (k, bad) = KeyMap::from_shortcuts(&s);
+        // Moved, removed, added and rebound chords.
+        assert_eq!(k.lookup(chord("Ctrl+K")), Some(Cmd::Open));
+        assert_eq!(k.lookup(chord("Ctrl+O")), None);
+        assert_eq!(k.lookup(chord("Ctrl+Shift+L")), Some(Cmd::Lyrics));
+        assert_eq!(k.lookup(chord("Ctrl+L")), Some(Cmd::Lyrics));
+        assert_eq!(k.lookup(chord("Space")), Some(Cmd::PlayPause));
+        assert_eq!(k.label_for(Cmd::Open), "Ctrl+K");
+        assert_eq!(k.label_for(Cmd::Pause), "");
+        // Invalid entries are skipped and named.
+        assert_eq!(k.lookup(chord("Ctrl+J")), None);
+        assert_eq!(k.lookup(chord("F9")), None);
+        assert_eq!(
+            bad,
+            [
+                "shortcuts: \"Ctrl+Bogus\" is not a key combination; ignored",
+                "shortcuts: \"file.nothing\" is not a command; ignored",
+                "shortcuts.global: \"no.such\" is not a command; ignored",
+            ]
+        );
+        // Global hotkeys; their chords work in the window unless taken there.
+        assert_eq!(
+            k.global,
+            [
+                (chord("Ctrl+Alt+P"), Cmd::PlayPause),
+                (chord("Win+Alt+N"), Cmd::Next),
+                (chord("Ctrl+E"), Cmd::Stop),
+            ]
+        );
+        assert_eq!(k.lookup(chord("Ctrl+Alt+P")), Some(Cmd::PlayPause));
+        assert_eq!(k.lookup(chord("Ctrl+E")), Some(Cmd::Equalizer));
+        assert_eq!(k.label_for(Cmd::Next), "Ctrl+Right");
+        assert_eq!(k.label_for(Cmd::PlayPause), "Space");
     }
 
     #[test]

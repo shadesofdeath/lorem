@@ -1,8 +1,8 @@
 //! Self-drawn dialog windows (§7.7): Library search, New autoplaylist,
 //! Preferences, Properties, Format from file name, Lyrics search, Lyrics
-//! editor, Equalizer, Playback speed and Radio browser. Each owns its window
-//! and render target; the application routes the window's events to it and
-//! carries out the [`Action`]s it returns.
+//! editor, Equalizer, Playback speed, Radio browser and About. Each owns its
+//! window and render target; the application routes the window's events to it
+//! and carries out the [`Action`]s it returns.
 
 use super::controller::SendMode;
 use crate::geom::{Color, Rect};
@@ -14,6 +14,7 @@ use crate::ui::menu::{self, Anchor, Menu, Outcome, Stack};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, ButtonLook};
 
+pub mod about;
 pub mod autoplaylist;
 pub mod equalizer;
 pub mod format;
@@ -21,7 +22,10 @@ pub mod location;
 pub mod lyrics_editor;
 pub mod lyrics_search;
 pub mod prefs;
+pub mod prefs_form;
 pub mod prefs_integrations;
+pub mod prefs_pages;
+pub mod prefs_shortcuts;
 pub mod properties;
 pub mod radio;
 pub mod search;

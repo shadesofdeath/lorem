@@ -616,8 +616,43 @@ impl Settings {
     /// Writes every key, sections in schema order, atomically
     /// (`config.toml.tmp` then a rename); creates the folder when missing.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        file::write_atomic(path, &self.to_text()?)
+    }
+
+    /// The text [`Settings::save`] writes.
+    pub fn to_text(&self) -> io::Result<String> {
         let body = toml::to_string(self).map_err(io::Error::other)?;
-        file::write_atomic(path, &format!("{HEADER}{body}"))
+        Ok(format!("{HEADER}{body}"))
+    }
+
+    /// Reads a `config.toml` that changed while Lorem runs (§17.1: the file is
+    /// reloaded) like [`Settings::load`] reads one at start-up, except that the
+    /// file is never touched: text that is not UTF-8 or not TOML is an `Err`
+    /// with a short reason (`line 3: …`), so the caller keeps its settings
+    /// while the user is still typing instead of replacing the file with
+    /// defaults.
+    pub fn parse_edited(bytes: &[u8]) -> Result<LoadResult, String> {
+        let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_string())?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        match toml::from_str::<Table>(text) {
+            Ok(doc) => Ok(Settings::from_table(doc)),
+            Err(e) => {
+                let at = e.span().map_or(0, |s| s.start.min(text.len()));
+                let line = text.as_bytes()[..at]
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count()
+                    + 1;
+                // One line for the status bar: toml's message may span several.
+                let message: Vec<&str> = e
+                    .message()
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                Err(format!("line {line}: {}", message.join(", ")))
+            }
+        }
     }
 
     /// Checks a parsed document against the schema and deserializes it.
@@ -1469,5 +1504,43 @@ client_id = ""
         assert_eq!(o.device_id(), None);
         o.device = "{0.0.0.00000000}.{abc}".to_owned();
         assert_eq!(o.device_id(), Some("{0.0.0.00000000}.{abc}"));
+    }
+
+    #[test]
+    fn edited_files_are_read_without_touching_them() {
+        let mut s = Settings::default();
+        s.general.theme = Theme::Dark;
+        s.playback.volume_db = -7.5;
+        s.dsp.eq_bands_db[3] = 4.5;
+        let text = s.to_text().expect("text");
+        assert!(text.starts_with(HEADER));
+        // What `save` writes reads back unchanged, also with a BOM.
+        let r = Settings::parse_edited(text.as_bytes()).expect("valid");
+        assert_eq!(r.settings, s);
+        assert!(r.warnings.is_empty() && !r.needs_write);
+        let bom = format!("\u{feff}{text}");
+        assert_eq!(
+            Settings::parse_edited(bom.as_bytes())
+                .expect("bom")
+                .settings,
+            s
+        );
+        // Lenient like `load`: a bad value falls back with a warning, a missing
+        // key takes its default.
+        let r = Settings::parse_edited(b"[general]\ntheme = \"purple\"\nlayout = \"advanced\"\n")
+            .expect("valid TOML");
+        assert_eq!(r.settings.general.theme, Theme::System);
+        assert_eq!(r.settings.general.layout, Layout::Advanced);
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+        assert!(r.needs_write);
+        // Not TOML / not UTF-8: an error naming the line, nothing else.
+        let e = Settings::parse_edited(b"[general]\ntheme = \"dark\"\nlayout = \n").unwrap_err();
+        assert!(e.starts_with("line 3: "), "{e}");
+        assert!(!e.contains('\n'), "one line for the status bar: {e:?}");
+        let e = Settings::parse_edited(b"\xFF\xFE[general]").unwrap_err();
+        assert_eq!(e, "not UTF-8 text");
+        // Multi-byte text before the error does not split a character.
+        let e = Settings::parse_edited("# Müzik çalar ğüşıöç\n[[x".as_bytes()).unwrap_err();
+        assert!(e.starts_with("line 2: "), "{e}");
     }
 }

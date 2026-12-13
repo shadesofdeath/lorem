@@ -38,12 +38,16 @@ pub fn tasks(exe: &Path) -> Vec<Task> {
 }
 
 /// Why this run leaves the jump list alone, if it does: tests and development
-/// runs (`LOREM_HOME`) and the demo fixture never change the user's shell state.
-pub fn skip_reason(lorem_home: bool, demo: bool) -> Option<&'static str> {
+/// runs (`LOREM_HOME`) and the demo fixture never change the user's shell state,
+/// and a portable copy (README §17.1) leaves nothing outside its own folder —
+/// the shell keeps the list in the user profile.
+pub fn skip_reason(lorem_home: bool, demo: bool, portable: bool) -> Option<&'static str> {
     if lorem_home {
         Some("LOREM_HOME is set")
     } else if demo {
         Some("demo fixture")
+    } else if portable {
+        Some("portable mode")
     } else {
         None
     }
@@ -52,8 +56,8 @@ pub fn skip_reason(lorem_home: bool, demo: bool) -> Option<&'static str> {
 /// Commits the jump list once, on a background thread; failures are only logged.
 /// Skipped (and logged) when [`skip_reason`] says so. Call it from the instance
 /// that shows the window, after any explicit AppUserModelID is set.
-pub fn start(demo: bool) {
-    if let Some(why) = skip_reason(std::env::var_os("LOREM_HOME").is_some(), demo) {
+pub fn start(demo: bool, portable: bool) {
+    if let Some(why) = skip_reason(std::env::var_os("LOREM_HOME").is_some(), demo, portable) {
         log_info!("jump list: not updated ({why})");
         return;
     }
@@ -130,9 +134,15 @@ mod tests {
 
     #[test]
     fn tests_and_demo_runs_leave_the_jump_list_alone() {
-        assert_eq!(skip_reason(true, false), Some("LOREM_HOME is set"));
-        assert_eq!(skip_reason(true, true), Some("LOREM_HOME is set"));
-        assert_eq!(skip_reason(false, true), Some("demo fixture"));
-        assert_eq!(skip_reason(false, false), None);
+        assert_eq!(skip_reason(true, false, false), Some("LOREM_HOME is set"));
+        assert_eq!(skip_reason(true, true, true), Some("LOREM_HOME is set"));
+        assert_eq!(skip_reason(false, true, false), Some("demo fixture"));
+        assert_eq!(skip_reason(false, false, false), None);
+    }
+
+    #[test]
+    fn portable_copies_leave_the_jump_list_alone() {
+        assert_eq!(skip_reason(false, false, true), Some("portable mode"));
+        assert_eq!(skip_reason(false, true, true), Some("demo fixture"));
     }
 }

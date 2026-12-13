@@ -1,4 +1,5 @@
-//! Shell helpers: Show in Explorer (§6.4, §15), opening web pages (§14.2, §16).
+//! Shell helpers: Show in Explorer (§6.4, §15), opening a folder (§17.2 Open
+//! data folder), opening web pages (§14.2, §16).
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -80,6 +81,41 @@ pub fn show_in_explorer(path: &Path) -> SysResult<()> {
     // parent folder is opened and the item selected.
     unsafe { SHOpenFolderAndSelectItems(pidl.0, None, 0)? };
     Ok(())
+}
+
+/// Opens a folder in Explorer. Only an existing folder is opened — never a
+/// file or a program. Call it on a thread with COM initialised (the UI
+/// thread), e.g. from a deferred task: it may block briefly while Explorer
+/// starts.
+pub fn open_folder(path: &Path) -> SysResult<()> {
+    let path = shell_path(path);
+    if !path.is_dir() {
+        return Err(SysError::msg(format!("not a folder: {}", path.display())));
+    }
+    let verb = wide("open");
+    let file = wide_os(path.as_os_str());
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner
+    // window, parameters or working folder.
+    let r = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW returns a value greater than 32 on success, an error code otherwise.
+    let code = r.0 as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(SysError::new(
+            code as i32,
+            format!("cannot open {}", path.display()),
+        ))
+    }
 }
 
 /// Absolute PIDL allocated by the shell, freed on drop.
@@ -186,5 +222,17 @@ mod tests {
         let p = shell_path(Path::new("a.flac"));
         assert!(p.is_absolute());
         assert!(p.ends_with("a.flac"));
+    }
+
+    #[test]
+    fn only_folders_are_opened() {
+        // Refused before anything is started (no Explorer window in tests).
+        let missing = std::env::temp_dir().join(format!("lorem-shell-none-{}", std::process::id()));
+        assert!(open_folder(&missing).is_err());
+        let file = std::env::temp_dir().join(format!("lorem-shell-{}.txt", std::process::id()));
+        std::fs::write(&file, b"x").expect("write");
+        let r = open_folder(&file);
+        let _ = std::fs::remove_file(&file);
+        assert!(r.is_err());
     }
 }

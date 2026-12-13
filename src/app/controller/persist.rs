@@ -3,6 +3,7 @@
 //! state every 30 s and at exit, the settings at exit.
 
 use super::*;
+use crate::app::reapply::Reapply;
 use crate::app::saver::Saver;
 use crate::config::settings::Settings;
 use crate::config::state::{ResumeState, ResumeStatus, State};
@@ -263,6 +264,87 @@ impl Controller {
         self.lyrics_prefetch_on = s.lyrics.prefetch_next;
     }
 
+    /// Settings changed while running (Preferences OK / Apply, an edited
+    /// `config.toml`, Reset all settings): the model and the view take the
+    /// values of `s` that `what` names, through the paths the menus and the
+    /// toolbar use (§17.2). The window layer does the rest of the list
+    /// (engine DSP, output, tray, caches…). Afterwards [`settings_out`] gives
+    /// `s` back for every key handled here.
+    ///
+    /// [`settings_out`]: Controller::settings_out
+    pub fn reapply_settings(&mut self, gfx: &Gfx, s: &Settings, what: &[Reapply]) {
+        use crate::config::settings::{LyricsAlign, LyricsFont};
+        for w in what {
+            match w {
+                Reapply::Theme => {
+                    let cmd = match ThemeMode::parse(s.general.theme.as_str()) {
+                        Some(ThemeMode::Light) => Cmd::ThemeLight,
+                        Some(ThemeMode::Dark) => Cmd::ThemeDark,
+                        _ => Cmd::ThemeSystem,
+                    };
+                    self.exec(gfx, cmd);
+                }
+                Reapply::Layout => {
+                    if let Some(l) = crate::ui::state::LayoutKind::parse(s.general.layout.as_str())
+                    {
+                        self.set_layout(gfx, l);
+                    }
+                }
+                Reapply::GroupFormat => {
+                    self.u.group_format = s.display.group_format.clone();
+                    self.u.invalidate_lists();
+                    self.u.prepare(&self.m);
+                    self.clamp_scroll();
+                    self.fx.art = true;
+                    self.redraw_all();
+                }
+                Reapply::CursorFollows => {
+                    self.m.cursor_follows_playback = s.display.cursor_follows_playback;
+                }
+                Reapply::LyricsView => {
+                    let size = match s.display.lyrics_font {
+                        LyricsFont::Small => 0,
+                        LyricsFont::Medium => 1,
+                        LyricsFont::Large => 2,
+                    };
+                    self.exec(gfx, Cmd::LyricsFont(size));
+                    let center = u8::from(s.display.lyrics_align == LyricsAlign::Center);
+                    self.exec(gfx, Cmd::LyricsAlign(center));
+                }
+                Reapply::TreeView => {
+                    if let Some(v) = crate::library::tree::View::parse(s.display.tree_view.as_str())
+                    {
+                        self.set_tree_view(v);
+                    }
+                }
+                Reapply::Order => {
+                    if let Some(o) = crate::app::model::Order::parse(s.playback.order.as_str()) {
+                        self.exec(gfx, Cmd::SetOrder(o));
+                    }
+                }
+                Reapply::Volume => {
+                    if playback::set_volume_db(&mut self.m, s.playback.volume_db) {
+                        self.player.set_volume(self.m.volume_db);
+                        self.dirty(self.f.toolbar.volume);
+                    }
+                }
+                Reapply::Speed => {
+                    self.m.speed = s.playback.speed;
+                    self.dirty_status();
+                }
+                Reapply::Audio => {
+                    let audio = crate::app::model::AudioPrefs::from_settings(&s.playback);
+                    if audio != self.m.audio {
+                        self.m.audio = audio;
+                        self.player.refresh_audio(&self.m, &mut self.rng);
+                    }
+                }
+                Reapply::Lyrics => self.lyrics_prefetch_on = s.lyrics.prefetch_next,
+                _ => {}
+            }
+        }
+    }
+
     /// The settings with the values the user changed in the window.
     pub fn settings_out(&self, base: &Settings) -> Settings {
         use crate::config::settings::{PlaybackOrder, Theme};
@@ -321,6 +403,11 @@ impl Controller {
         self.env.always_on_top = st.view.always_on_top;
         self.env.lyrics_visible = st.view.lyrics_visible;
         self.u.b.lyrics_visible = st.view.lyrics_panel;
+        // "Stop after current" kept on (Preferences › Playback) survives a restart.
+        self.m.keep_stop_after_current = st.prefs.keep_stop_after_current;
+        if st.prefs.keep_stop_after_current {
+            self.m.stop_after_current = st.prefs.stop_after_current;
+        }
     }
 
     /// `state.toml` contents the controller knows (the window layer adds the
@@ -336,6 +423,8 @@ impl Controller {
         st.view.always_on_top = self.env.always_on_top;
         st.view.lyrics_visible = self.env.lyrics_visible;
         st.view.lyrics_panel = self.u.b.lyrics_visible;
+        st.prefs.keep_stop_after_current = self.m.keep_stop_after_current;
+        st.prefs.stop_after_current = self.m.keep_stop_after_current && self.m.stop_after_current;
         st.resume = match &self.m.now {
             Some(n) if self.m.status != PlayStatus::Stopped && !n.info.is_stream() => ResumeState {
                 playlist: n.playlist.unwrap_or(self.m.active),

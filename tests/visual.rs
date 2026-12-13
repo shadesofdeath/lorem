@@ -208,10 +208,36 @@ fn pixels_dialogs() {
     let p = render(&o);
     assert_eq!((p.0, p.1.len()), (720, 720 * 520), "720×520 client");
     assert_eq!(at(&p, 2, 2), 0xF0F0F0);
-    assert_eq!(at(&p, 100, 22), 0x0078D7, "selected page");
+    // Library is the sixth page (rows of 20 from y 13).
+    assert_eq!(at(&p, 100, 13 + 5 * 20 + 10), 0x0078D7, "selected page");
+    assert_eq!(at(&p, 100, 22), 0xFFFFFF, "General not selected");
     assert_eq!(at(&p, 300, 48), 0x0078D7, "selected folder");
     assert_eq!(at(&p, 600, 70), 0xFFFFFF, "list surface");
     assert_eq!(at(&p, 12, 100), 0xD9D9D9, "page list frame");
+
+    // Preferences › Playback, a form page: the preamp slider (0 dB) is filled up
+    // to its thumb, the crossfade slider (0 s) is not, and the same-album checkbox
+    // is disabled while crossfade is 0. Dark: no light leftovers.
+    let o = SnapshotOpts {
+        theme: ThemeMode::Light,
+        dialog: Some("preferences:Playback".into()),
+        ..Default::default()
+    };
+    let p = render(&o);
+    assert_eq!(at(&p, 100, 13 + 2 * 20 + 10), 0x0078D7, "Playback selected");
+    assert_eq!(at(&p, 380, 76), 0x0078D7, "preamp slider fill");
+    assert_eq!(at(&p, 450, 198), 0xB4B4B4, "crossfade slider track");
+    assert_eq!(at(&p, 204, 227), 0xA0A0A0, "disabled checkbox");
+    let o = SnapshotOpts {
+        theme: ThemeMode::Dark,
+        dialog: Some("preferences:Playback".into()),
+        ..Default::default()
+    };
+    let p = render(&o);
+    assert_eq!(at(&p, 600, 400), 0x222327, "dark page");
+    assert_eq!(at(&p, 400, 49), 0x2B2D31, "dark combo");
+    assert_eq!(at(&p, 380, 76), 0x4DB6AC, "dark slider fill");
+    assert_eq!(at(&p, 204, 227), 0x55575D, "dark disabled checkbox");
 
     // Library search (dark): focused query box, framed result list with the demo
     // query's results grouped by album.
@@ -237,7 +263,7 @@ fn pixels_dialogs() {
     assert!(ink > 50, "group title expected, {ink} pixels");
     // An unknown page is an error, not a blank image.
     let o = SnapshotOpts {
-        dialog: Some("preferences:Output".into()),
+        dialog: Some("preferences:Plugins".into()),
         ..Default::default()
     };
     let _com = ComGuard::mta();

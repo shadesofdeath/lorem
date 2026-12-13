@@ -5,7 +5,7 @@
 
 use super::Gui;
 use crate::app::commands::{Chord, Cmd};
-use crate::app::hotkeys::{self, GlobalHotkeys, WindowRegistrar};
+use crate::app::hotkeys::{GlobalHotkeys, WindowRegistrar};
 use crate::app::instance;
 use crate::app::tray::{self as logic, ClickFilter, CloseAction, TrayAction, TrayOptions};
 use crate::sys::process;
@@ -55,14 +55,16 @@ pub(super) fn advertise(main: WindowId, single_instance: bool) {
 }
 
 impl Gui {
-    /// Start-up: reads the options and registers the global hotkeys.
+    /// Start-up: reads the options, builds the key map and registers the
+    /// global hotkeys.
     pub(super) fn desktop_start(&mut self) {
         self.apply_desktop_settings();
+        self.apply_shortcuts();
     }
 
-    /// Takes `[general] minimize_to_tray` / `close_to_tray` and `[shortcuts]
-    /// global` from the settings; call again whenever settings are re-applied
-    /// (Preferences, Phase 15).
+    /// Takes `[general] minimize_to_tray` / `close_to_tray` from the settings;
+    /// call again whenever settings are re-applied (Preferences, Phase 15).
+    /// `[shortcuts]` (key map and global hotkeys) is [`Gui::apply_shortcuts`].
     pub(crate) fn apply_desktop_settings(&mut self) {
         let opts = TrayOptions::from_settings(&self.settings.general);
         if opts != self.desktop.opts {
@@ -80,14 +82,6 @@ impl Gui {
         self.desktop.opts = opts;
         self.desktop.icon_failed = false;
         self.sync_tray();
-        let (global, bad) = hotkeys::bindings_from_settings(&self.settings.shortcuts);
-        for b in bad {
-            log_warn!("{b}");
-        }
-        self.ctl.keys.global = global;
-        if let Some(text) = hotkeys::failure_message(&self.apply_global_hotkeys()) {
-            self.ctl.message(text);
-        }
     }
 
     /// Registers `ctl.keys.global` system-wide in place of the previous set and
@@ -105,6 +99,12 @@ impl Gui {
             );
         }
         failed
+    }
+
+    /// What the last registration of the global hotkeys refused, with the
+    /// reason (the shortcut editor's error line when Preferences opens).
+    pub(super) fn global_hotkey_failures(&self) -> Vec<(Chord, String)> {
+        self.desktop.hotkeys.failures().to_vec()
     }
 
     /// Desktop events of the main window. `Some(result)` when the event was

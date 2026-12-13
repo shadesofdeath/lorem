@@ -1,4 +1,5 @@
-//! Directory change notifications for the library watcher (§10.2).
+//! Directory change notifications for the library watcher (§10.2) and the
+//! settings file (§17.1).
 //!
 //! [`DirWatcher::start`] watches a folder and its subfolders with one overlapped
 //! `ReadDirectoryChangesW` request at a time on a background thread and hands each
@@ -74,9 +75,26 @@ impl DirWatcher {
         root: &Path,
         on_change: Box<dyn FnMut(Vec<Change>) + Send>,
     ) -> SysResult<DirWatcher> {
+        DirWatcher::start_with(root, true, on_change)
+    }
+
+    /// Like [`DirWatcher::start`], but only the files and folders directly in
+    /// `root` are watched, not what is below its subfolders.
+    pub fn start_flat(
+        root: &Path,
+        on_change: Box<dyn FnMut(Vec<Change>) + Send>,
+    ) -> SysResult<DirWatcher> {
+        DirWatcher::start_with(root, false, on_change)
+    }
+
+    fn start_with(
+        root: &Path,
+        subtree: bool,
+        on_change: Box<dyn FnMut(Vec<Change>) + Send>,
+    ) -> SysResult<DirWatcher> {
         let root = std::path::absolute(root)
             .map_err(|e| SysError::msg(format!("{}: {e}", root.display())))?;
-        let watch = Watch::open(&root)?;
+        let watch = Watch::open(&root, subtree)?;
         let stop = Arc::new(Event::new()?);
         let alive = Arc::new(AtomicBool::new(true));
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -331,6 +349,8 @@ struct Watch {
     buffer: *mut [u32],
     /// A request is in flight: the kernel may write `overlapped` and `buffer`.
     pending: bool,
+    /// Subfolders are watched too.
+    subtree: bool,
 }
 
 // SAFETY: the handles and heap blocks belong to this value alone and are used by one
@@ -352,9 +372,10 @@ enum Done {
 }
 
 impl Watch {
-    /// Opens `root` for change notifications. Sharing everything keeps the folder
-    /// renamable and deletable while it is watched.
-    fn open(root: &Path) -> SysResult<Watch> {
+    /// Opens `root` for change notifications (with its subfolders when
+    /// `subtree`). Sharing everything keeps the folder renamable and deletable
+    /// while it is watched.
+    fn open(root: &Path, subtree: bool) -> SysResult<Watch> {
         let name = wide_os(root.as_os_str());
         // SAFETY: `name` is NUL-terminated and outlives the call; the handle is owned
         // (and closed) by `Owned`.
@@ -379,11 +400,12 @@ impl Watch {
             overlapped: Box::into_raw(Box::new(OVERLAPPED::default())),
             buffer: Box::into_raw(vec![0u32; BUFFER_BYTES / 4].into_boxed_slice()),
             pending: false,
+            subtree,
         })
     }
 
-    /// Issues the next request: the whole subtree, file and folder names, size, last
-    /// write.
+    /// Issues the next request: the folder (and its subtree when watched), file and
+    /// folder names, size, last write.
     fn arm(&mut self) -> SysResult<()> {
         if self.pending {
             return Ok(());
@@ -401,7 +423,7 @@ impl Watch {
                 self.dir.0,
                 self.buffer.cast(),
                 BUFFER_BYTES as u32,
-                true,
+                self.subtree,
                 FILE_NOTIFY_CHANGE_FILE_NAME
                     | FILE_NOTIFY_CHANGE_DIR_NAME
                     | FILE_NOTIFY_CHANGE_SIZE
@@ -713,6 +735,36 @@ mod tests {
         assert!(wait_for(&log, &want), "{log:?}");
         assert!(w.is_alive());
         assert!(!log.lock().expect("log").contains(&Change::Overflow));
+    }
+
+    #[test]
+    fn flat_watch_skips_subfolder_contents() {
+        let dir = TempDir::new("flat");
+        let root = &dir.0;
+        let sub = root.join("logs");
+        std::fs::create_dir(&sub).expect("mkdir");
+        let log = Log::default();
+        let sink = Arc::clone(&log);
+        let w = DirWatcher::start_flat(
+            root,
+            Box::new(move |batch| sink.lock().expect("log").extend(batch)),
+        )
+        .expect("watch");
+        // A change below a subfolder first, then one in the folder itself:
+        // once the second is reported the first would have been too.
+        let deep = sub.join("lorem.log");
+        std::fs::write(&deep, b"line").expect("write");
+        let top = root.join("config.toml");
+        std::fs::write(&top, b"[general]").expect("write");
+        assert!(wait_for(&log, &[Change::Added(top)]), "{log:?}");
+        assert!(
+            !log.lock()
+                .expect("log")
+                .iter()
+                .any(|c| matches!(c, Change::Added(p) | Change::Modified(p) if *p == deep)),
+            "{log:?}"
+        );
+        assert!(w.is_alive());
     }
 
     #[test]

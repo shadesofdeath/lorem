@@ -117,6 +117,9 @@ pub struct Model {
     /// Queue entries: (playlist index, item index).
     pub queue: Vec<(usize, usize)>,
     pub stop_after_current: bool,
+    /// Preferences › Playback: "Stop after current" stays on after it has
+    /// stopped playback instead of switching itself off (§17.2).
+    pub keep_stop_after_current: bool,
     pub cursor_follows_playback: bool,
     /// Played items (playlist, item, track id), oldest first: Previous in Shuffle.
     pub history: Vec<(usize, usize, u32)>,
@@ -153,6 +156,7 @@ impl Model {
             device: None,
             queue: Vec::new(),
             stop_after_current: false,
+            keep_stop_after_current: false,
             cursor_follows_playback: true,
             history: Vec::new(),
             starts: 0,

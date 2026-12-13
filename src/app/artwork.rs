@@ -59,7 +59,18 @@ enum Job {
         req: ArtRequest,
         online: bool,
     },
+    /// Work on the disk cache, done before any lookup.
+    Chore(Chore),
     Quit,
+}
+
+/// Preferences › Album Art: changes to the disk cache, made on this thread so
+/// they never race a lookup that writes to it.
+enum Chore {
+    /// Clear cache; the closure gets how many covers went.
+    Clear(crate::app::radio::Done),
+    /// A new size limit in bytes.
+    Limit(u64),
 }
 
 /// Handle owned by the UI thread. Dropping it lets the thread end after its current
@@ -114,6 +125,17 @@ impl ArtLoader {
         let _ = self.tx.send(Job::Thumb { key, req, online });
     }
 
+    /// Deletes every cached cover after the job in progress; `done` gets the
+    /// outcome on the art thread.
+    pub fn clear_cache(&self, done: crate::app::radio::Done) {
+        let _ = self.tx.send(Job::Chore(Chore::Clear(done)));
+    }
+
+    /// Keeps the disk cache under `bytes` from now on (evicting at once).
+    pub fn set_cache_limit(&self, bytes: u64) {
+        let _ = self.tx.send(Job::Chore(Chore::Limit(bytes)));
+    }
+
     /// Everything reported since the last call (re-arms the UI wake-up).
     pub fn take(&self) -> Vec<ArtEvent> {
         self.posted.store(false, Ordering::Release);
@@ -135,9 +157,12 @@ impl Drop for ArtLoader {
     }
 }
 
-/// Requests not handled yet: the newest panel request and the thumbnails.
+/// Requests not handled yet: cache chores, the newest panel request and the
+/// thumbnails.
 #[derive(Default)]
 struct Pending {
+    /// In the order they came.
+    chores: Vec<Chore>,
     panel: Option<(u64, ArtRequest, Reach)>,
     /// Oldest first; the newest is served first.
     thumbs: Vec<(u64, ArtRequest, bool)>,
@@ -145,7 +170,7 @@ struct Pending {
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.panel.is_none() && self.thumbs.is_empty()
+        self.chores.is_empty() && self.panel.is_none() && self.thumbs.is_empty()
     }
 
     /// Queues a job; `false` for Quit.
@@ -159,6 +184,7 @@ impl Pending {
                     self.thumbs.remove(0);
                 }
             }
+            Job::Chore(c) => self.chores.push(c),
             Job::Quit => return false,
         }
         true
@@ -210,6 +236,17 @@ fn worker(
         }
         if !pending.drain(&rx) {
             return;
+        }
+        if !pending.chores.is_empty() {
+            for chore in std::mem::take(&mut pending.chores) {
+                match chore {
+                    Chore::Clear(done) => done(cache.clear().map_err(|e| e.to_string())),
+                    Chore::Limit(bytes) => {
+                        cache.set_limit(bytes);
+                    }
+                }
+            }
+            continue;
         }
         if let Some((seq, req, reach)) = pending.panel.take() {
             let opts = ArtOptions {

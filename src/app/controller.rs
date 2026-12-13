@@ -1700,6 +1700,7 @@ impl Controller {
             ctrl: mods.ctrl,
             shift: mods.shift,
             alt: mods.alt,
+            win: false,
         };
         if let Some(cmd) = self.keys.lookup(chord) {
             self.exec(gfx, cmd);
@@ -1938,6 +1939,7 @@ impl Controller {
             ctrl: mods.ctrl,
             shift: mods.shift,
             alt: mods.alt,
+            win: false,
         };
         match self.keys.lookup(chord) {
             Some(cmd) => {

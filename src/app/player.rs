@@ -488,7 +488,11 @@ impl Player {
                 if !self.cur.is_some_and(|c| c.token == token) {
                     return;
                 }
-                let stop_after = std::mem::replace(&mut m.stop_after_current, false);
+                let stop_after = m.stop_after_current;
+                // It switches itself off unless Preferences keeps it on (§17.2).
+                if !m.keep_stop_after_current {
+                    m.stop_after_current = false;
+                }
                 let late = if stop_after {
                     None
                 } else {
@@ -1061,6 +1065,31 @@ mod tests {
         assert!(m.now.is_none());
         assert!(!m.stop_after_current);
         assert_eq!(take(&log), vec![Call::Stop]);
+    }
+
+    #[test]
+    fn kept_stop_after_current_stays_on() {
+        let (mut p, log, mut m, mut rng) = setup();
+        m.keep_stop_after_current = true;
+        m.stop_after_current = true;
+        playback::play_item(&mut m, 0, 3);
+        p.start(&m, &mut rng);
+        // No follow-up while it is on.
+        assert_eq!(take(&log), vec![Call::Play(1, file_of(&m, 3), 0, false)]);
+        log.borrow_mut().events.push(Event::Ended { token: 1 });
+        let out = p.poll(&mut m, &mut rng);
+        assert!(out.track_changed);
+        assert_eq!(m.status, PlayStatus::Stopped);
+        assert!(m.stop_after_current, "kept on for the next track");
+        assert_eq!(take(&log), vec![Call::Stop]);
+        // The next start stops after its track again: still no follow-up.
+        playback::play_item(&mut m, 0, 5);
+        p.start(&m, &mut rng);
+        assert_eq!(take(&log), vec![Call::Play(2, file_of(&m, 5), 0, false)]);
+        // Switched off by hand, the follow-up comes back.
+        m.stop_after_current = false;
+        p.refresh_next(&m, &mut rng);
+        assert_eq!(take(&log), vec![Call::Next(Some((3, file_of(&m, 6))))]);
     }
 
     #[test]

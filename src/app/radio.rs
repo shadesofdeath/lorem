@@ -76,9 +76,13 @@ enum Job {
         url: String,
         now: i64,
     },
-    ClearRecent,
+    ClearRecent(Done),
     Quit,
 }
+
+/// Runs on the radio thread with the outcome of a clean-up: how many entries
+/// went, or why nothing did.
+pub type Done = Box<dyn FnOnce(Result<usize, String>) + Send>;
 
 /// Handle owned by the UI thread; dropping it ends the thread after its current job.
 pub struct RadioService {
@@ -152,9 +156,9 @@ impl RadioService {
         let _ = self.tx.send(Job::PlayedUrl { url, now });
     }
 
-    /// Preferences › Radio "clear recently played".
-    pub fn clear_recent(&self) {
-        let _ = self.tx.send(Job::ClearRecent);
+    /// Preferences › Radio "clear recently played"; `done` gets the outcome.
+    pub fn clear_recent(&self, done: Done) {
+        let _ = self.tx.send(Job::ClearRecent(done));
     }
 
     /// Everything reported since the last call (re-arms the UI wake-up).
@@ -328,15 +332,26 @@ fn write(db: &Db, job: Job, send: &impl Fn(RadioEvent), clicks: &mut VecDeque<St
             Ok(None) => {}
             Err(e) => crate::log_error!("radio: station lookup failed: {e}"),
         },
-        Job::ClearRecent => {
-            if let Err(e) = db.clear_radio_recent() {
-                send(RadioEvent::Failed(format!(
-                    "Cannot clear recent stations: {e}"
-                )));
-            }
-        }
+        Job::ClearRecent(done) => done(db.clear_radio_recent()),
         _ => {}
     }
+}
+
+/// Preferences › Radio "Export favorites…" (README §14.2, §17.2): an extended
+/// M3U — `#EXTM3U`, then `#EXTINF:-1,<name>` and the stream URL for every
+/// favourite with one (CRLF; write it as UTF-8 without BOM).
+pub fn favorites_m3u8(favorites: &[Station]) -> String {
+    let entries: Vec<crate::playlist::format::Entry> = favorites
+        .iter()
+        .filter(|s| !s.stream_url().is_empty())
+        .map(|s| crate::playlist::format::Entry {
+            location: s.stream_url().to_string(),
+            title: Some(s.name.trim().to_string()),
+            duration_s: Some(-1),
+            ..Default::default()
+        })
+        .collect();
+    crate::playlist::format::write_m3u8(&entries, None, false)
 }
 
 fn stations(db: &Db, net: &mut Net, list: ListKind) -> Result<Vec<Station>, String> {
@@ -604,6 +619,18 @@ mod tests {
             panic!("{ev:?}");
         };
         assert_eq!(r[0].stream_url(), "http://a.example/s.mp3");
+        // Preferences › Radio: clear recently played (the outcome comes back).
+        let (tx, rx) = mpsc::channel();
+        svc.clear_recent(Box::new(move |r| {
+            let _ = tx.send(r);
+        }));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(Ok(1)));
+        svc.list(10, ListKind::Recent);
+        let ev = wait(&svc, 1);
+        assert!(
+            matches!(ev.first(), Some(RadioEvent::Stations { seq: 10, result: Ok(r) }) if r.is_empty()),
+            "{ev:?}"
+        );
         svc.list(9, ListKind::TopClicks);
         assert!(matches!(
             wait(&svc, 1).first(),
@@ -663,6 +690,40 @@ mod tests {
         ));
         offline.stop();
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn favourites_export_as_extended_m3u() {
+        let station = |name: &str, url: &str, resolved: &str| Station {
+            uuid: name.to_lowercase(),
+            name: name.into(),
+            url: url.into(),
+            url_resolved: resolved.into(),
+            ..Station::default()
+        };
+        let favs = [
+            station(
+                "Night Ferry FM",
+                "http://a.example/s",
+                "http://a.example/s.mp3",
+            ),
+            station(" Kuzey Işıkları Radyo ", "https://b.example/live", ""),
+            station("No URL", "", "  "),
+            station("Two\nLines", "http://c.example/x", ""),
+        ];
+        assert_eq!(
+            favorites_m3u8(&favs),
+            "#EXTM3U\r\n\
+             #EXTINF:-1,Night Ferry FM\r\nhttp://a.example/s.mp3\r\n\
+             #EXTINF:-1,Kuzey Işıkları Radyo\r\nhttps://b.example/live\r\n\
+             #EXTINF:-1,Two Lines\r\nhttp://c.example/x\r\n"
+        );
+        assert_eq!(favorites_m3u8(&[]), "#EXTM3U\r\n");
+        // It reads back as the same stations.
+        let back = crate::playlist::format::parse_m3u(&favorites_m3u8(&favs[..1]), None);
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].location, "http://a.example/s.mp3");
+        assert_eq!(back[0].title.as_deref(), Some("Night Ferry FM"));
     }
 
     #[test]

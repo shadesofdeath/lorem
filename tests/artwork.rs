@@ -240,6 +240,29 @@ fn the_playing_album_is_looked_up_online_and_cached() {
         matches!(events.last(), Some(ArtEvent::Thumb { image: None, .. })),
         "{events:?}"
     );
+    // Preferences › Album Art › Clear cache runs on the loader thread and
+    // reports back; the downloaded cover is gone from the disk cache then.
+    let (tx, rx) = std::sync::mpsc::channel();
+    l.clear_cache(Box::new(move |r| {
+        let _ = tx.send(r);
+    }));
+    let cleared = rx.recv_timeout(Duration::from_secs(10)).expect("answer");
+    assert!(matches!(cleared, Ok(n) if n >= 1), "{cleared:?}");
+    assert!(
+        std::fs::read_dir(tmp.0.join("art"))
+            .expect("art folder")
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().ends_with(".png")),
+        "no cover left"
+    );
+    l.thumb(key, req(&c, "Gamma", 24), true);
+    let events = wait(&l, |e| matches!(e, ArtEvent::Thumb { px: 24, .. }));
+    assert!(
+        matches!(events.last(), Some(ArtEvent::Thumb { image: None, .. })),
+        "{events:?}"
+    );
+    // A new size limit is taken on the same thread.
+    l.set_cache_limit(1_000);
     l.stop();
     assert_eq!(mock.request_count(), 2, "thumbnails never download");
 }

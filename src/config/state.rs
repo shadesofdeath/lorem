@@ -28,6 +28,66 @@ pub struct State {
     /// `[lastfm]`: the connected Last.fm account (§16); left out while empty.
     #[serde(skip_serializing_if = "LastFmState::is_empty")]
     pub lastfm: LastFmState,
+    /// `[prefs]`: Preferences values the §17.1 `config.toml` schema has no key
+    /// for (§17.2).
+    pub prefs: PrefsState,
+}
+
+config_enum! {
+    /// `prefs.log_level`: Preferences › Advanced › Log level.
+    pub enum LogLevel {
+        Error = "error",
+        Warn = "warn",
+        #[default]
+        Info = "info",
+        Debug = "debug",
+    }
+}
+
+impl From<LogLevel> for crate::util::log::Level {
+    fn from(l: LogLevel) -> crate::util::log::Level {
+        use crate::util::log::Level;
+        match l {
+            LogLevel::Error => Level::Error,
+            LogLevel::Warn => Level::Warn,
+            LogLevel::Info => Level::Info,
+            LogLevel::Debug => Level::Debug,
+        }
+    }
+}
+
+impl From<crate::util::log::Level> for LogLevel {
+    fn from(l: crate::util::log::Level) -> LogLevel {
+        use crate::util::log::Level;
+        match l {
+            Level::Error => LogLevel::Error,
+            Level::Warn => LogLevel::Warn,
+            Level::Info => LogLevel::Info,
+            Level::Debug => LogLevel::Debug,
+        }
+    }
+}
+
+/// `[prefs]`: Advanced › Log level and Playback › "Stop after current" kept on
+/// (README §17.2), with the toggle itself while it is kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrefsState {
+    pub log_level: LogLevel,
+    /// "Stop after current" stays on after it has stopped playback, and across
+    /// restarts, instead of switching itself off.
+    pub keep_stop_after_current: bool,
+    /// "Stop after current" was on when the state was saved; restored only
+    /// with `keep_stop_after_current`.
+    pub stop_after_current: bool,
+}
+
+impl State {
+    /// The log level `state.toml` asks for (`Info` when it is missing or
+    /// unreadable). Read before the logger starts, so it logs nothing itself.
+    pub fn log_level(path: &Path) -> crate::util::log::Level {
+        State::load(path).prefs.log_level.into()
+    }
 }
 
 /// `[update]`: when GitHub was last asked for the latest release, and the
@@ -254,6 +314,11 @@ mod tests {
             url: "https://github.com/shadesofdeath/lorem/releases/tag/v0.2.0".to_owned(),
         };
         s.lastfm.user = "test-user".to_owned();
+        s.prefs = PrefsState {
+            log_level: LogLevel::Debug,
+            keep_stop_after_current: true,
+            stop_after_current: true,
+        };
         s
     }
 
@@ -277,7 +342,65 @@ mod tests {
         assert_eq!(doc["view"]["status_bar"].as_bool(), Some(true));
         assert_eq!(doc["update"]["last_check"].as_integer(), Some(0));
         assert!(doc.get("lastfm").is_none());
+        assert_eq!(doc["prefs"]["log_level"].as_str(), Some("info"));
+        assert_eq!(
+            doc["prefs"]["keep_stop_after_current"].as_bool(),
+            Some(false)
+        );
         assert_eq!(State::load(&path), State::default());
+    }
+
+    #[test]
+    fn prefs_section_round_trips_and_falls_back_alone() {
+        let dir = TempDir::new("state-prefs");
+        let path = dir.path("state.toml");
+        let s = State {
+            prefs: PrefsState {
+                log_level: LogLevel::Warn,
+                keep_stop_after_current: true,
+                stop_after_current: false,
+            },
+            ..State::default()
+        };
+        s.save(&path).expect("save");
+        assert_eq!(State::load(&path), s);
+        assert_eq!(State::log_level(&path), crate::util::log::Level::Warn);
+
+        // Files written before the section existed: Info, nothing kept.
+        std::fs::write(&path, "[view]\nstatus_bar = false\n").expect("write");
+        assert_eq!(State::load(&path).prefs, PrefsState::default());
+        assert_eq!(State::log_level(&path), crate::util::log::Level::Info);
+        // A bad value falls back on its own; the spelling is case-insensitive.
+        std::fs::write(
+            &path,
+            "[prefs]\nlog_level = \"verbose\"\nkeep_stop_after_current = true\n",
+        )
+        .expect("write");
+        let p = State::load(&path).prefs;
+        assert_eq!(p.log_level, LogLevel::Info);
+        assert!(p.keep_stop_after_current);
+        std::fs::write(&path, "[prefs]\nlog_level = \"DEBUG\"\n").expect("write");
+        assert_eq!(State::log_level(&path), crate::util::log::Level::Debug);
+        // A missing file: Info.
+        assert_eq!(
+            State::log_level(&dir.path("missing.toml")),
+            crate::util::log::Level::Info
+        );
+    }
+
+    #[test]
+    fn log_levels_convert_both_ways() {
+        use crate::util::log::Level;
+        for (l, level) in [
+            (LogLevel::Error, Level::Error),
+            (LogLevel::Warn, Level::Warn),
+            (LogLevel::Info, Level::Info),
+            (LogLevel::Debug, Level::Debug),
+        ] {
+            assert_eq!(Level::from(l), level);
+            assert_eq!(LogLevel::from(level), l);
+        }
+        assert_eq!(LogLevel::KEYS, ["error", "warn", "info", "debug"]);
     }
 
     #[test]

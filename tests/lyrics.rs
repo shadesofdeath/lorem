@@ -619,6 +619,33 @@ fn cache_put_get_replace_and_expiry() {
 }
 
 #[test]
+fn preferences_clear_cache_goes_through_the_lyrics_thread() {
+    let t = Temp::new("loader-clear");
+    let path = t.path("library.db");
+    {
+        let db = Db::open(&path).expect("db");
+        db.put_lyrics("a", &CachedLyrics::not_found(NOW))
+            .expect("put");
+        db.put_lyrics("b", &CachedLyrics::not_found(NOW))
+            .expect("put");
+    }
+    let loader = lorem::app::lyricist::LyricsLoader::start(
+        None,
+        Some(path.clone()),
+        None,
+        Arc::new(RateLimiter::new(Duration::ZERO)),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    loader.clear_cache(Box::new(move |r| {
+        let _ = tx.send(r);
+    }));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Ok(2)));
+    loader.stop();
+    let db = Db::open(&path).expect("db");
+    assert_eq!(db.lyrics_cached("a").expect("get"), None);
+}
+
+#[test]
 fn offsets_are_stored_and_zero_deletes_the_row() {
     let t = Temp::new("offsets");
     let path = t.path("library.db");

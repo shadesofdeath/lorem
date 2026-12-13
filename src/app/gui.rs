@@ -4,7 +4,9 @@
 use super::args::{Args, Command};
 use super::artwork::{ArtEvent, ArtLoader, Reach, APP_ART};
 use super::commands::Cmd;
+use super::config_watch::APP_CONFIG;
 use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
+use super::dialogs::about::AboutDialog;
 use super::dialogs::autoplaylist::AutoplaylistDialog;
 use super::dialogs::equalizer::{EqState, EqualizerDialog};
 use super::dialogs::format::{self as format_dlg, FormatDialog};
@@ -58,6 +60,7 @@ use std::sync::Arc;
 mod desktop;
 mod prefs_glue;
 mod scrobble;
+mod shortcuts;
 
 /// `WM_APP` messages from background threads.
 pub const APP_AUDIO: u32 = 1;
@@ -85,6 +88,8 @@ enum DialogResult {
     SaveCover { path: PathBuf, data: Vec<u8> },
     /// A deferred shell action failed: the status bar message.
     Failed(String),
+    /// A deferred Preferences action (§17.2) finished.
+    Prefs(prefs_glue::PrefsDone),
 }
 
 /// "Audio files" / "Playlists" / "All files" filters of the open dialogs.
@@ -263,6 +268,8 @@ pub struct Gui {
     equalizer: Option<EqualizerDialog>,
     speed_dlg: Option<SpeedDialog>,
     location_dlg: Option<LocationDialog>,
+    /// Help › About Lorem and its Third-party licenses window (§7.7).
+    about: Option<AboutDialog>,
     /// Library › Radio browser… (§14.2).
     radio: Option<RadioBrowser>,
     /// `settings` were changed here (not through the controller): saved even though
@@ -290,6 +297,8 @@ pub struct Gui {
     updater: Option<Updater>,
     /// Last.fm / ListenBrainz: the scrobbler thread and what Preferences shows.
     integrations: scrobble::Integrations,
+    /// Preferences OK / Apply and the `config.toml` watch (§17).
+    prefs_glue: prefs_glue::PrefsGlue,
 }
 
 /// Which dialog window an event belongs to.
@@ -298,6 +307,8 @@ enum DialogKind {
     Search,
     Auto,
     Prefs,
+    /// The Preferences window's combo lists.
+    PrefsPopup,
     Props,
     /// The Properties window's Tools menu popup.
     PropsPopup,
@@ -314,6 +325,9 @@ enum DialogKind {
     Radio,
     /// The radio browser's combo lists, tag suggestions or station menu.
     RadioPopup,
+    About,
+    /// About's Third-party licenses window.
+    AboutLicenses,
 }
 
 impl Gui {
@@ -723,6 +737,9 @@ impl Gui {
             Err(e) => log_error!("output devices: {e}"),
         }
         self.sync_output_env();
+        if let Some(w) = &mut self.prefs {
+            w.set_devices(self.devices.clone());
+        }
     }
 
     /// Device list, chosen device and exclusive mode for the menus.
@@ -998,6 +1015,9 @@ impl Gui {
             w.retheme(&env);
         }
         if let Some(w) = self.radio.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.about.as_mut() {
             w.retheme(&env);
         }
         if let Some(w) = &self.lyrics_win {
@@ -1310,8 +1330,11 @@ impl Gui {
                 }
             }
             Cmd::ConfigureFolders | Cmd::Preferences => {
-                if let Some(w) = &self.prefs {
+                if let Some(w) = &mut self.prefs {
                     w.activate();
+                    if cmd == Cmd::ConfigureFolders {
+                        w.set_page(dlg::prefs::LIBRARY);
+                    }
                 } else {
                     let env = dlg::Env {
                         gfx: &self.gfx,
@@ -1320,10 +1343,18 @@ impl Gui {
                     };
                     self.prefs = PrefsWindow::open(self.main, &env);
                     let values = self.prefs_values();
+                    let bit_perfect = self.ctl.m.bit_perfect_text(self.settings.dsp.eq_enabled);
                     if let Some(w) = &mut self.prefs {
                         w.set_values(values);
+                        w.set_devices(self.devices.clone());
+                        w.set_bit_perfect(bit_perfect);
+                        w.set_file_types(crate::app::filetypes::file_types_registered());
+                        if cmd == Cmd::ConfigureFolders {
+                            w.set_page(dlg::prefs::LIBRARY);
+                        }
                     }
                     self.init_prefs_integrations();
+                    self.init_prefs_shortcuts();
                     if let Some(lib) = &self.library {
                         lib.request_folders();
                         lib.request_counts();
@@ -1445,6 +1476,18 @@ impl Gui {
                     }));
                 }
             }
+            Cmd::About => {
+                if let Some(w) = &self.about {
+                    w.activate();
+                } else {
+                    let env = dlg::Env {
+                        gfx: &self.gfx,
+                        t: &self.ctl.u.t,
+                        software: self.software,
+                    };
+                    self.about = AboutDialog::open(self.main, &env);
+                }
+            }
             // Later phases: preferences, tagging, lyrics …
             _ => {}
         }
@@ -1562,6 +1605,7 @@ impl Gui {
                     }
                 }
                 DialogResult::Failed(text) => self.ctl.message(text),
+                DialogResult::Prefs(r) => self.prefs_done(r),
             }
         }
     }
@@ -2335,6 +2379,7 @@ impl Gui {
         if s != self.settings || self.settings_dirty {
             match s.save(&paths.config_file()) {
                 Ok(()) => {
+                    self.config_written(&s);
                     self.settings = s;
                     self.settings_dirty = false;
                 }
@@ -2416,6 +2461,8 @@ impl Gui {
             Some(DialogKind::Auto)
         } else if self.prefs.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Prefs)
+        } else if self.prefs.as_ref().is_some_and(|w| w.popup() == Some(id)) {
+            Some(DialogKind::PrefsPopup)
         } else if self.props.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Props)
         } else if self.props.as_ref().is_some_and(|w| w.popup() == Some(id)) {
@@ -2444,6 +2491,14 @@ impl Gui {
             Some(DialogKind::Radio)
         } else if self.radio.as_ref().is_some_and(|w| w.popup() == Some(id)) {
             Some(DialogKind::RadioPopup)
+        } else if self.about.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::About)
+        } else if self
+            .about
+            .as_ref()
+            .is_some_and(|w| w.licenses_win() == Some(id))
+        {
+            Some(DialogKind::AboutLicenses)
         } else {
             None
         }
@@ -2481,6 +2536,13 @@ impl Gui {
             }
             return None;
         }
+        if which == DialogKind::PrefsPopup {
+            if let (Event::Paint, Some(w)) = (&ev, self.prefs.as_mut()) {
+                w.paint_popup(&env);
+                return Some(0);
+            }
+            return None;
+        }
         if which == DialogKind::RadioPopup {
             return self.radio.as_mut().and_then(|w| w.popup_event(&env, ev));
         }
@@ -2506,7 +2568,14 @@ impl Gui {
                 DialogKind::Speed => self.speed_dlg = None,
                 DialogKind::Location => self.location_dlg = None,
                 DialogKind::Radio => self.radio = None,
+                DialogKind::About => self.about = None,
+                DialogKind::AboutLicenses => {
+                    if let Some(w) = &mut self.about {
+                        w.licenses_closed();
+                    }
+                }
                 DialogKind::PropsPopup
+                | DialogKind::PrefsPopup
                 | DialogKind::Lyrics
                 | DialogKind::EqPopup
                 | DialogKind::RadioPopup => {}
@@ -2559,7 +2628,16 @@ impl Gui {
                 .radio
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::About => self
+                .about
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::AboutLicenses => self
+                .about
+                .as_mut()
+                .and_then(|w| w.licenses_event(&env, ev, &mut out)),
             DialogKind::PropsPopup
+            | DialogKind::PrefsPopup
             | DialogKind::Lyrics
             | DialogKind::EqPopup
             | DialogKind::RadioPopup => None,
@@ -2963,6 +3041,12 @@ impl Gui {
                 self.scrobbler_events();
                 Some(0)
             }
+            Event::App {
+                msg: APP_CONFIG, ..
+            } => {
+                self.config_changed();
+                Some(0)
+            }
             Event::EditKey { ctl, vk, .. }
                 if self.rename_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
             {
@@ -3283,6 +3367,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         equalizer: None,
         speed_dlg: None,
         location_dlg: None,
+        about: None,
         radio: None,
         settings_dirty: false,
         search_target: None,
@@ -3304,6 +3389,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         presence: None,
         updater: None,
         integrations: Default::default(),
+        prefs_glue: Default::default(),
     };
     gui.ctl.lyrics_enabled = true;
     gui.push_dsp();
@@ -3351,6 +3437,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         );
         gui.ctl.u.update_notice = updater.notice();
         gui.updater = Some(updater);
+        gui.start_config_watch();
     }
     gui.init_integrations(saving.then(|| paths.library_db()));
     if saving {

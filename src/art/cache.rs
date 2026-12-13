@@ -87,7 +87,8 @@ pub struct CacheEntry {
 #[derive(Debug)]
 pub struct Cache {
     dir: PathBuf,
-    limit: u64,
+    /// Total size limit in bytes (Preferences › Album Art may change it).
+    limit: AtomicU64,
     state: Mutex<State>,
     /// Serialises eviction scans within the process.
     evicting: Mutex<()>,
@@ -106,7 +107,7 @@ impl Cache {
     pub fn new(dir: impl Into<PathBuf>, limit: u64) -> Cache {
         Cache {
             dir: dir.into(),
-            limit,
+            limit: AtomicU64::new(limit),
             state: Mutex::new(State {
                 total: None,
                 last_stamp: SystemTime::UNIX_EPOCH,
@@ -125,7 +126,40 @@ impl Cache {
     }
 
     pub fn limit(&self) -> u64 {
-        self.limit
+        self.limit.load(Ordering::Relaxed)
+    }
+
+    /// A new total size limit (Preferences › Album Art › cache size); entries
+    /// beyond it are evicted at once, least recently used first. Returns the
+    /// remaining total.
+    pub fn set_limit(&self, limit: u64) -> u64 {
+        self.limit.store(limit, Ordering::Relaxed);
+        self.evict()
+    }
+
+    /// Deletes every entry (Preferences › Album Art › Clear cache) and returns
+    /// how many went. Other files in the folder are left alone; an entry still
+    /// being written by another thread may survive (it is complete and valid).
+    pub fn clear(&self) -> io::Result<usize> {
+        let _guard = self.evicting.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut removed = 0;
+        let mut failed = None;
+        let mut left: u64 = 0;
+        for entry in self.scan() {
+            match fs::remove_file(self.path(entry.key, entry.px)) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    left += entry.size;
+                    failed = Some(e);
+                }
+            }
+        }
+        self.lock().total = Some(left);
+        match failed {
+            Some(e) if removed == 0 => Err(e),
+            _ => Ok(removed),
+        }
     }
 
     /// Path of the entry `(key, px)`, whether or not it exists.
@@ -159,7 +193,8 @@ impl Cache {
         if !png.starts_with(PNG_SIGNATURE) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a PNG"));
         }
-        if png.len() as u64 > self.limit {
+        let limit = self.limit();
+        if png.len() as u64 > limit {
             return Ok(());
         }
         fs::create_dir_all(&self.dir)?;
@@ -185,7 +220,7 @@ impl Cache {
             match state.total.as_mut() {
                 Some(total) => {
                     *total = total.saturating_sub(old_size) + png.len() as u64;
-                    *total > self.limit
+                    *total > limit
                 }
                 None => true,
             }
@@ -229,9 +264,10 @@ impl Cache {
     pub fn evict(&self) -> u64 {
         let _guard = self.evicting.lock().unwrap_or_else(PoisonError::into_inner);
         let entries = self.entries();
+        let limit = self.limit();
         let mut total: u64 = entries.iter().map(|e| e.size).sum();
         for entry in &entries {
-            if total <= self.limit {
+            if total <= limit {
                 break;
             }
             match fs::remove_file(self.path(entry.key, entry.px)) {

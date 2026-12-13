@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::args::Command;
+use crate::config::Paths;
 use crate::log_info;
 use crate::sys::process::{self, SingleInstance};
 use crate::sys::window;
@@ -30,9 +31,9 @@ const MAX_PAYLOAD: usize = 1 << 20;
 const WAIT_FOR_FIRST: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(100);
 
-/// The mutex name. With `LOREM_HOME` set (tests, development) a hash of that
-/// folder is appended, so such an instance never talks to a normal one, nor to one
-/// with another home.
+/// The mutex name. With `LOREM_HOME` set (tests, development) or in a portable
+/// copy (§17.1) a hash of the data folder is appended, so such an instance never
+/// talks to a normal one, nor to one with other data.
 pub fn mutex_name(home: Option<&OsStr>) -> String {
     match home {
         None => MUTEX_NAME.to_string(),
@@ -40,9 +41,17 @@ pub fn mutex_name(home: Option<&OsStr>) -> String {
     }
 }
 
-/// [`mutex_name`] of this process (`LOREM_HOME` from the environment).
+/// [`mutex_name`] for the data folder of `paths`: the plain name for the normal
+/// profile folders, the folder's own name with `LOREM_HOME` set (`lorem_home`)
+/// or in a portable copy — whose files and commands must never go to an
+/// installed Lorem, nor the other way round.
+pub fn mutex_name_for(paths: &Paths, lorem_home: bool) -> String {
+    mutex_name((lorem_home || paths.portable).then_some(paths.data.as_os_str()))
+}
+
+/// [`mutex_name_for`] this process (`LOREM_HOME`, `portable.txt`).
 pub fn current_mutex_name() -> String {
-    mutex_name(std::env::var_os("LOREM_HOME").as_deref())
+    mutex_name_for(&Paths::resolve(), std::env::var_os("LOREM_HOME").is_some())
 }
 
 /// One spelling per folder: absolute, backslashes, no trailing separator, lower
@@ -223,7 +232,7 @@ pub enum Claim {
 pub fn claim(commands: &[Command]) -> Claim {
     let name = current_mutex_name();
     if name != MUTEX_NAME {
-        log_info!("single instance: {name} (LOREM_HOME is set: apart from a normal instance)");
+        log_info!("single instance: {name} (own data folder: apart from a normal instance)");
     }
     let mut guard = SingleInstance::acquire(&name);
     if !guard.already_running {
@@ -335,6 +344,32 @@ mod tests {
         }
         let huge = vec![b'a'; MAX_PAYLOAD + 1];
         assert_eq!(decode(COPYDATA_KIND, &huge), None);
+    }
+
+    #[test]
+    fn portable_copies_and_test_homes_are_instances_of_their_own() {
+        let appdata = Some(OsStr::new(r"C:\Users\u\AppData\Roaming"));
+        let local = Some(OsStr::new(r"C:\Users\u\AppData\Local"));
+        let normal = Paths::resolve_with(None, Some(Path::new(r"D:\Lorem")), false, appdata, local);
+        assert_eq!(mutex_name_for(&normal, false), MUTEX_NAME);
+        let portable =
+            Paths::resolve_with(None, Some(Path::new(r"D:\Lorem")), true, appdata, local);
+        let a = mutex_name_for(&portable, false);
+        assert_ne!(a, MUTEX_NAME);
+        assert_eq!(a, mutex_name(Some(OsStr::new(r"d:\lorem\data"))));
+        let elsewhere =
+            Paths::resolve_with(None, Some(Path::new(r"E:\Lorem")), true, appdata, local);
+        assert_ne!(mutex_name_for(&elsewhere, false), a);
+        // LOREM_HOME keeps the name it always had.
+        let home = OsStr::new(r"C:\Temp\lorem-a");
+        let test = Paths::resolve_with(
+            Some(home),
+            Some(Path::new(r"D:\Lorem")),
+            true,
+            appdata,
+            local,
+        );
+        assert_eq!(mutex_name_for(&test, true), mutex_name(Some(home)));
     }
 
     #[test]

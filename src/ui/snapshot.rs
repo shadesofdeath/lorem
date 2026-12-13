@@ -424,12 +424,15 @@ const DEMO_RADIO_SELECTED: usize = 2;
 const DEMO_EQ_FOCUS: usize = 2;
 const DEMO_EQ_NAME: &str = "Late night 2";
 
-/// `--dialog library-search | new-autoplaylist | preferences[:Page[:nokey]] |
+/// `--dialog library-search | new-autoplaylist | preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed | add-location |
-/// radio`: the dialog's client area at its default size (`lyrics`: layout A's Lyrics
-/// window; `equalizer:save`: with the Save preset… name box open; `radio`: Top clicks
-/// with the demo stations).
+/// radio | about[:licenses]`: the dialog's client area at its default size
+/// (`lyrics`: layout A's Lyrics window; `equalizer:save`: with the Save preset…
+/// name box open; `radio`: Top clicks with the demo stations; `preferences`:
+/// General unless a page is named, e.g. `preferences:Playback`,
+/// `preferences:album-art` or `preferences:keyboard-shortcuts:capture`;
+/// `about:licenses`: About's Third-party licenses window).
 fn render_dialog(
     gfx: &Gfx,
     spec: &str,
@@ -569,6 +572,14 @@ fn render_dialog(
             &crate::app::fixture::DEMO_RADIO_FAVORITES,
             Some(DEMO_RADIO_SELECTED),
         ),
+        "about" => {
+            use crate::app::dialogs::about;
+            match page.trim().to_ascii_lowercase().as_str() {
+                "" => about::snapshot(gfx, &u.t, u.scale),
+                "licenses" => about::snapshot_licenses(gfx, &u.t, u.scale),
+                other => Err(SysError::msg(format!("unknown about page {other:?}"))),
+            }
+        }
         other => Err(SysError::msg(format!("unknown dialog {other:?}"))),
     }
 }
@@ -1024,6 +1035,82 @@ pub const MATRIX: &[(&str, &str)] = &[
         "--theme dark --scale 1.5 --dialog preferences:Integrations",
     ),
     (
+        "dialog-preferences-general-light",
+        "--theme light --dialog preferences:General",
+    ),
+    (
+        "dialog-preferences-general-dark",
+        "--theme dark --dialog preferences:General",
+    ),
+    (
+        "dialog-preferences-display-light",
+        "--theme light --dialog preferences:Display",
+    ),
+    (
+        "dialog-preferences-display-dark",
+        "--theme dark --dialog preferences:Display",
+    ),
+    (
+        "dialog-preferences-playback-light",
+        "--theme light --dialog preferences:Playback",
+    ),
+    (
+        "dialog-preferences-playback-dark",
+        "--theme dark --dialog preferences:Playback",
+    ),
+    (
+        "dialog-preferences-output-light",
+        "--theme light --dialog preferences:Output",
+    ),
+    (
+        "dialog-preferences-output-dark",
+        "--theme dark --dialog preferences:Output",
+    ),
+    (
+        "dialog-preferences-dsp-light",
+        "--theme light --dialog preferences:DSP",
+    ),
+    (
+        "dialog-preferences-dsp-dark",
+        "--theme dark --dialog preferences:DSP",
+    ),
+    (
+        "dialog-preferences-lyrics-light",
+        "--theme light --dialog preferences:Lyrics",
+    ),
+    (
+        "dialog-preferences-lyrics-dark",
+        "--theme dark --dialog preferences:Lyrics",
+    ),
+    (
+        "dialog-preferences-album-art-light",
+        "--theme light --dialog preferences:album-art",
+    ),
+    (
+        "dialog-preferences-album-art-dark",
+        "--theme dark --dialog preferences:album-art",
+    ),
+    (
+        "dialog-preferences-radio-light",
+        "--theme light --dialog preferences:Radio",
+    ),
+    (
+        "dialog-preferences-radio-dark",
+        "--theme dark --dialog preferences:Radio",
+    ),
+    (
+        "dialog-preferences-advanced-light",
+        "--theme light --dialog preferences:Advanced",
+    ),
+    (
+        "dialog-preferences-advanced-dark",
+        "--theme dark --dialog preferences:Advanced",
+    ),
+    (
+        "dialog-preferences-general-150",
+        "--theme light --scale 1.5 --dialog preferences:General",
+    ),
+    (
         "dialog-properties-light",
         "--theme light --dialog properties",
     ),
@@ -1107,6 +1194,50 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-radio-150",
         "--theme light --scale 1.5 --dialog radio",
+    ),
+    // Faz 15: Preferences › Keyboard Shortcuts.
+    (
+        "dialog-preferences-shortcuts-light",
+        "--theme light --dialog preferences:keyboard-shortcuts",
+    ),
+    (
+        "dialog-preferences-shortcuts-dark",
+        "--theme dark --dialog preferences:keyboard-shortcuts",
+    ),
+    (
+        "dialog-preferences-shortcuts-capture-light",
+        "--theme light --dialog preferences:keyboard-shortcuts:capture",
+    ),
+    (
+        "dialog-preferences-shortcuts-capture-dark",
+        "--theme dark --dialog preferences:keyboard-shortcuts:capture",
+    ),
+    (
+        "dialog-preferences-shortcuts-conflict-light",
+        "--theme light --dialog preferences:keyboard-shortcuts:conflict",
+    ),
+    (
+        "dialog-preferences-shortcuts-conflict-dark",
+        "--theme dark --dialog preferences:keyboard-shortcuts:conflict",
+    ),
+    (
+        "dialog-preferences-shortcuts-150",
+        "--theme light --scale 1.5 --dialog preferences:keyboard-shortcuts",
+    ),
+    // Faz 15: Help › About Lorem.
+    ("dialog-about-light", "--theme light --dialog about"),
+    ("dialog-about-dark", "--theme dark --dialog about"),
+    (
+        "dialog-about-150",
+        "--theme dark --scale 1.5 --dialog about",
+    ),
+    (
+        "dialog-about-licenses-light",
+        "--theme light --dialog about:licenses",
+    ),
+    (
+        "dialog-about-licenses-dark",
+        "--theme dark --dialog about:licenses",
     ),
 ];
 
