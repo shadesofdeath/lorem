@@ -199,10 +199,12 @@ impl NetError {
 impl fmt::Display for NetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NetError::Timeout => f.write_str("request timed out"),
-            NetError::Connect(msg) => write!(f, "connection failed: {msg}"),
-            NetError::Status(status) => write!(f, "HTTP status {status}"),
-            NetError::Parse(msg) => write!(f, "invalid response: {msg}"),
+            // In the interface language (§18): these texts reach the status bar
+            // and the Preferences status lines inside other messages.
+            NetError::Timeout => f.write_str(crate::t!("net.timeout")),
+            NetError::Connect(msg) => f.write_str(&crate::t!("net.connect_failed", message = msg)),
+            NetError::Status(status) => f.write_str(&crate::t!("net.http_status", status = status)),
+            NetError::Parse(msg) => f.write_str(&crate::t!("net.invalid_response", message = msg)),
             NetError::Other(msg) => f.write_str(msg),
         }
     }

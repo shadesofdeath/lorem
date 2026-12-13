@@ -619,7 +619,7 @@ impl Core {
 
     fn submit(&self, service: Service, items: &[ScrobbleItem]) -> Result<(), (Failure, String)> {
         let Some(http) = self.http.as_deref() else {
-            return Err((Failure::Retry, "no network client".into()));
+            return Err((Failure::Retry, crate::t!("net.no_client").into()));
         };
         match service {
             Service::LastFm => {
@@ -664,7 +664,7 @@ impl Core {
             out.push(failed(if self.cfg.lastfm_api.is_none() {
                 LastFmError::NotConfigured.to_string()
             } else {
-                "no network client".into()
+                crate::t!("net.no_client").into()
             }));
             return;
         };
@@ -703,7 +703,7 @@ impl Core {
     fn validate(&mut self, token: &str, out: &mut Vec<ScrobblerEvent>) {
         let result = match self.http.as_deref() {
             Some(http) => listenbrainz::validate_token(http, token).map_err(|e| e.to_string()),
-            None => Err("no network client".into()),
+            None => Err(crate::t!("net.no_client").into()),
         };
         out.push(ScrobblerEvent::Validated {
             token: token.to_string(),

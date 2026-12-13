@@ -82,11 +82,16 @@ impl fmt::Display for LbError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LbError::Net(e) => write!(f, "ListenBrainz: {e}"),
-            LbError::Status(status) => write!(f, "ListenBrainz returned HTTP {status}"),
-            LbError::Api { code, message } => write!(f, "ListenBrainz error {code}: {message}"),
-            LbError::Parse(msg) => write!(f, "invalid ListenBrainz response: {msg}"),
-            LbError::NoToken => f.write_str("ListenBrainz token not set"),
-            LbError::InvalidBatch(msg) => write!(f, "invalid listen submission: {msg}"),
+            // In the interface language (§18): shown in Preferences › Integrations.
+            LbError::Status(status) => f.write_str(&crate::t!("net.lb_http", status = status)),
+            LbError::Api { code, message } => {
+                f.write_str(&crate::t!("net.lb_error", code = code, message = message))
+            }
+            LbError::Parse(msg) => f.write_str(&crate::t!("net.lb_invalid", message = msg)),
+            LbError::NoToken => f.write_str(crate::t!("net.lb_no_token")),
+            LbError::InvalidBatch(msg) => {
+                f.write_str(&crate::t!("net.lb_invalid_batch", message = msg))
+            }
         }
     }
 }

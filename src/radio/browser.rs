@@ -52,11 +52,15 @@ impl fmt::Display for RadioError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RadioError::Net(e) => write!(f, "radio: {e}"),
-            RadioError::Status(status) => write!(f, "radio server returned HTTP {status}"),
-            RadioError::Parse(msg) => write!(f, "invalid radio response: {msg}"),
-            RadioError::Api(msg) => write!(f, "radio server error: {msg}"),
-            RadioError::HlsNotSupported => f.write_str("HLS streams are not supported"),
-            RadioError::EmptyPlaylist => f.write_str("playlist contains no stream URL"),
+            // In the interface language (§18): shown in the radio browser and
+            // the status bar.
+            RadioError::Status(status) => {
+                f.write_str(&crate::t!("net.radio_http", status = status))
+            }
+            RadioError::Parse(msg) => f.write_str(&crate::t!("net.radio_invalid", message = msg)),
+            RadioError::Api(msg) => f.write_str(&crate::t!("net.radio_error", message = msg)),
+            RadioError::HlsNotSupported => f.write_str(crate::t!("net.radio_hls")),
+            RadioError::EmptyPlaylist => f.write_str(crate::t!("net.radio_empty_playlist")),
         }
     }
 }

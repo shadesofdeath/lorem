@@ -239,7 +239,7 @@ impl Updater {
         let poster = self.poster;
         let posted = Arc::clone(&self.posted);
         let Some(http) = self.http.clone() else {
-            let missing = NetError::Other("no network client".to_owned());
+            let missing = NetError::Other(crate::t!("net.no_client").to_owned());
             if tx.send(Err(UpdateError::Net(missing))).is_ok() {
                 self.running += 1;
                 wake(poster, &posted);

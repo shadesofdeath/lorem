@@ -300,7 +300,7 @@ fn worker(
                 Some(h) => {
                     resolve::search_manual(h, &limiter, &q).map_err(|e| format!("LRCLIB: {e}"))
                 }
-                None => Err("LRCLIB: no connection".to_string()),
+                None => Err(format!("LRCLIB: {}", crate::t!("net.no_connection"))),
             };
             send(LyricsEvent::Searched { seq, result });
         } else if let Some((query, opts)) = pending.prefetch.take() {

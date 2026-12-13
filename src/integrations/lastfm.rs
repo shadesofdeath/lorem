@@ -95,16 +95,23 @@ impl fmt::Display for LastFmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LastFmError::Net(e) => write!(f, "Last.fm: {e}"),
-            LastFmError::Status(status) => write!(f, "Last.fm returned HTTP {status}"),
-            LastFmError::Parse(msg) => write!(f, "invalid Last.fm response: {msg}"),
-            LastFmError::Api { code, message } if message.is_empty() => {
-                write!(f, "Last.fm error {code}")
+            // In the interface language (§18): shown in Preferences › Integrations.
+            LastFmError::Status(status) => {
+                f.write_str(&crate::t!("net.lastfm_http", status = status))
             }
-            LastFmError::Api { code, message } => write!(f, "Last.fm error {code}: {message}"),
-            LastFmError::NotConfigured => f.write_str("API key not set"),
-            LastFmError::NoSession => f.write_str("not connected to Last.fm"),
+            LastFmError::Parse(msg) => f.write_str(&crate::t!("net.lastfm_invalid", message = msg)),
+            LastFmError::Api { code, message } if message.is_empty() => {
+                f.write_str(&crate::t!("net.lastfm_error", code = code))
+            }
+            LastFmError::Api { code, message } => f.write_str(&crate::t!(
+                "net.lastfm_error_message",
+                code = code,
+                message = message
+            )),
+            LastFmError::NotConfigured => f.write_str(crate::t!("net.lastfm_no_key")),
+            LastFmError::NoSession => f.write_str(crate::t!("net.lastfm_no_session")),
             LastFmError::TooManyItems(n) => {
-                write!(f, "at most {MAX_BATCH} scrobbles per request (got {n})")
+                f.write_str(&crate::t!("net.lastfm_too_many", max = MAX_BATCH, n = n))
             }
         }
     }
