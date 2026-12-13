@@ -150,34 +150,46 @@ pub fn toolbar(r: Rect, scale: f32) -> ToolbarLayout {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SliderParts {
     pub track: Rect,
+    /// An 8×18 bar centred on the value (the classic thumb; hit tests and
+    /// tooltips use its centre).
     pub thumb: Rect,
     /// Fill from the track start to the thumb centre.
     pub fill: Rect,
+    /// The round thumb's square: [`SLIDER_THUMB`] px across, centred on the
+    /// track at the value (Faz 18).
+    pub knob: Rect,
 }
 
-/// `frac` in 0..=1; the thumb travels so that its centre spans the track.
+/// Diameter of the round slider thumb (96 DPI). It travels inside the hit
+/// area, so its centre spans the hit width minus one diameter.
+pub const SLIDER_THUMB: i32 = 18;
+
+/// `frac` in 0..=1; the round thumb travels so that it stays inside the hit
+/// area, and the fill ends at its centre.
 pub fn slider_parts(hit: Rect, frac: f32, scale: f32) -> SliderParts {
     let track_h = px(4, scale);
     let track_y = hit.y + px(9, scale);
-    let thumb_w = px(8, scale);
-    let thumb_h = px(18, scale);
-    let thumb_y = hit.y + px(2, scale);
-    let travel = (hit.w - thumb_w).max(0);
+    let d = px(SLIDER_THUMB, scale);
+    let travel = (hit.w - d).max(0);
     let f = frac.clamp(0.0, 1.0);
-    let thumb_x = hit.x + ((travel as f32) * f).round() as i32;
-    let center = thumb_x + thumb_w / 2;
+    let center = hit.x + d / 2 + ((travel as f32) * f).round() as i32;
+    let bar_w = px(8, scale);
+    let bar_h = px(18, scale);
+    let track_mid = track_y + track_h / 2;
     SliderParts {
         track: Rect::new(hit.x, track_y, hit.w, track_h),
-        thumb: Rect::new(thumb_x, thumb_y, thumb_w, thumb_h),
+        thumb: Rect::new(center - bar_w / 2, hit.y + px(2, scale), bar_w, bar_h),
         fill: Rect::new(hit.x, track_y, (center - hit.x).max(0), track_h),
+        knob: Rect::new(center - d / 2, track_mid - d / 2, d, d),
     }
 }
 
-/// Fraction for a mouse x inside a slider hit area.
+/// Fraction for a mouse x inside a slider hit area (the inverse of
+/// [`slider_parts`]: a press puts the thumb's centre under the pointer).
 pub fn slider_frac_at(hit: Rect, x: i32, scale: f32) -> f32 {
-    let thumb_w = px(8, scale);
-    let travel = (hit.w - thumb_w).max(1);
-    ((x - hit.x - thumb_w / 2) as f32 / travel as f32).clamp(0.0, 1.0)
+    let d = px(SLIDER_THUMB, scale);
+    let travel = (hit.w - d).max(1);
+    ((x - hit.x - d / 2) as f32 / travel as f32).clamp(0.0, 1.0)
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -271,10 +283,26 @@ mod tests {
     fn slider_fill_ends_at_thumb_centre() {
         let hit = Rect::new(100, 0, 200, 22);
         let p = slider_parts(hit, 0.5, 1.0);
-        assert_eq!(p.thumb.y, 2);
         assert_eq!(p.track, Rect::new(100, 9, 200, 4));
+        // The 18 px thumb travels over 182 px: centre at 100 + 9 + 91.
+        assert_eq!(p.knob, Rect::new(191, 2, 18, 18));
+        assert_eq!(p.fill.right(), 200);
+        assert_eq!(p.thumb, Rect::new(196, 2, 8, 18));
         assert_eq!(p.fill.right(), p.thumb.x + p.thumb.w / 2);
+        // The thumb stays inside the hit area at both ends.
         let z = slider_parts(hit, 0.0, 1.0);
-        assert_eq!(z.thumb.x, 100);
+        assert_eq!(z.knob.x, 100);
+        assert_eq!(slider_parts(hit, 1.0, 1.0).knob.right(), 300);
+        // A press at the thumb's centre keeps the value.
+        for f in [0.0, 0.25, 0.5, 1.0] {
+            let c = slider_parts(hit, f, 1.0).fill.right();
+            assert!((slider_frac_at(hit, c, 1.0) - f).abs() < 0.01, "{f}");
+        }
+        for s in [1.25f32, 1.5, 2.0] {
+            let hit = Rect::new(100, 0, px(200, s), px(22, s));
+            let p = slider_parts(hit, 1.0, s);
+            assert!(p.knob.right() <= hit.right() && p.knob.y >= 0, "{s}");
+            assert!(p.knob.bottom() <= hit.bottom(), "{s}");
+        }
     }
 }

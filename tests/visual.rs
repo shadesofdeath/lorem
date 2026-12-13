@@ -95,6 +95,13 @@ fn at(px: &(u32, Vec<u32>), x: u32, y: u32) -> u32 {
     px.1[(y * px.0 + x) as usize] & 0x00FF_FFFF
 }
 
+/// Colours equal within `tol` per channel (antialiased curves).
+fn close(a: u32, b: u32, tol: u32) -> bool {
+    [16, 8, 0]
+        .iter()
+        .all(|s| ((a >> s) & 0xFF).abs_diff((b >> s) & 0xFF) <= tol)
+}
+
 #[test]
 fn pixels_a_light_playing() {
     let o = SnapshotOpts {
@@ -105,17 +112,29 @@ fn pixels_a_light_playing() {
     };
     let p = render(&o);
     // Toolbar bottom border and status bar top border.
-    assert_eq!(at(&p, 600, 49), 0xD9D9D9);
-    assert_eq!(at(&p, 600, 747), 0xD9D9D9);
-    // Paper Boats (selected) row: y 158..177; Harbour Lights (playing): y 120..139.
-    assert_eq!(at(&p, 700, 167), 0x0078D7);
-    assert_eq!(at(&p, 700, 129), 0xFFFFE1);
+    assert_eq!(at(&p, 600, 49), 0xDCDDE1);
+    assert_eq!(at(&p, 600, 747), 0xDCDDE1);
+    // Paper Boats (selected) row: y 158..177, the accent tint; Harbour Lights
+    // (playing): y 120..139, accent text on the unchanged background.
+    assert_eq!(at(&p, 700, 167), 0xD6EAE7);
+    assert_eq!(at(&p, 700, 129), 0xFFFFFF);
     // Active tab covers the strip line; inactive tabs keep it.
     assert_eq!(at(&p, 290, 77), 0xFFFFFF);
-    assert_eq!(at(&p, 600, 77), 0xD9D9D9);
+    assert_eq!(at(&p, 600, 77), 0xDCDDE1);
     // Side panel and splitters use chrome.bg.
-    assert_eq!(at(&p, 262, 300), 0xF0F0F0);
-    assert_eq!(at(&p, 100, 312), 0xF0F0F0);
+    assert_eq!(at(&p, 262, 300), 0xF3F4F6);
+    assert_eq!(at(&p, 100, 312), 0xF3F4F6);
+    // Toolbar: the seekbar's round thumb (white disc, accent dot) at 1:23 of
+    // 4:56 over the 4 px track; the track's rounded ends.
+    let bar = layout_a::compute(1280, 769, &st()).chrome.toolbar;
+    let seek = lorem::ui::layout::toolbar(bar, 1.0).seek;
+    let parts = lorem::ui::layout::slider_parts(seek, 83.0 / 296.0, 1.0);
+    let (cx, cy) = (parts.fill.right() as u32, (seek.y + 11) as u32);
+    assert_eq!(at(&p, cx, cy), 0x00796B, "thumb dot");
+    assert_eq!(at(&p, cx + 6, cy), 0xFFFFFF, "thumb disc");
+    assert_eq!(at(&p, cx - 20, cy), 0x00796B, "fill");
+    assert_eq!(at(&p, cx + 30, cy), 0xC9CCD1, "track");
+    assert_eq!(at(&p, cx, cy - 13), 0xF3F4F6, "toolbar above the thumb");
 }
 
 #[test]
@@ -191,10 +210,12 @@ fn pixels_b_light_tree_focus() {
     };
     let p = render(&o);
     // The tree has the focus: Low Tide Radio uses `selection`, the list row is inactive.
-    assert_eq!(at(&p, 150, 82 + 20 * 10 + 10), 0x0078D7);
-    assert_eq!(at(&p, 700, 94 + 40 + 40 + 10), 0xD9D9D9);
+    assert_eq!(at(&p, 150, 82 + 20 * 10 + 10), 0xD6EAE7);
+    assert_eq!(at(&p, 700, 94 + 40 + 40 + 10), 0xE6E8EB);
+    // The focused tree row's 1 px accent focus rectangle (inset 1).
+    assert_eq!(at(&p, 150, 82 + 20 * 10 + 1), 0x00796B);
     // Active tab top edge, header bottom line over the scrollbar corner.
-    assert_eq!(at(&p, 260, 50), 0x0078D7);
+    assert_eq!(at(&p, 260, 50), 0x00796B);
 }
 
 #[test]
@@ -207,13 +228,13 @@ fn pixels_dialogs() {
     };
     let p = render(&o);
     assert_eq!((p.0, p.1.len()), (720, 720 * 520), "720×520 client");
-    assert_eq!(at(&p, 2, 2), 0xF0F0F0);
+    assert_eq!(at(&p, 2, 2), 0xF3F4F6);
     // Library is the sixth page (rows of 20 from y 13).
-    assert_eq!(at(&p, 100, 13 + 5 * 20 + 10), 0x0078D7, "selected page");
+    assert_eq!(at(&p, 100, 13 + 5 * 20 + 10), 0xD6EAE7, "selected page");
     assert_eq!(at(&p, 100, 22), 0xFFFFFF, "General not selected");
-    assert_eq!(at(&p, 300, 48), 0x0078D7, "selected folder");
+    assert_eq!(at(&p, 300, 48), 0xD6EAE7, "selected folder");
     assert_eq!(at(&p, 600, 70), 0xFFFFFF, "list surface");
-    assert_eq!(at(&p, 12, 100), 0xD9D9D9, "page list frame");
+    assert_eq!(at(&p, 12, 100), 0xDCDDE1, "page list frame");
 
     // Preferences › Playback, a form page: the preamp slider (0 dB) is filled up
     // to its thumb, the crossfade slider (0 s) is not, and the same-album checkbox
@@ -224,10 +245,10 @@ fn pixels_dialogs() {
         ..Default::default()
     };
     let p = render(&o);
-    assert_eq!(at(&p, 100, 13 + 2 * 20 + 10), 0x0078D7, "Playback selected");
-    assert_eq!(at(&p, 380, 76), 0x0078D7, "preamp slider fill");
-    assert_eq!(at(&p, 450, 198), 0xB4B4B4, "crossfade slider track");
-    assert_eq!(at(&p, 204, 227), 0xA0A0A0, "disabled checkbox");
+    assert_eq!(at(&p, 100, 13 + 2 * 20 + 10), 0xD6EAE7, "Playback selected");
+    assert_eq!(at(&p, 380, 76), 0x00796B, "preamp slider fill");
+    assert_eq!(at(&p, 450, 198), 0xC9CCD1, "crossfade slider track");
+    assert_eq!(at(&p, 204, 227), 0xA2A5AB, "disabled checkbox");
     let o = SnapshotOpts {
         theme: ThemeMode::Dark,
         dialog: Some("preferences:Playback".into()),
@@ -281,16 +302,16 @@ fn pixels_tag_dialogs() {
     };
     let p = render(&o);
     assert_eq!((p.0, p.1.len()), (560, 560 * 520), "560×520 client");
-    assert_eq!(at(&p, 2, 2), 0xF0F0F0);
+    assert_eq!(at(&p, 2, 2), 0xF3F4F6);
     // Active tab (x 14..) is the surface colour and opens into the table.
     assert_eq!(at(&p, 30, 20), 0xFFFFFF, "active tab");
     assert_eq!(at(&p, 30, 35), 0xFFFFFF, "no line under the active tab");
-    assert_eq!(at(&p, 12, 100), 0xD9D9D9, "table frame");
+    assert_eq!(at(&p, 12, 100), 0xDCDDE1, "table frame");
     // Header 20 px from y 36, then rows of 19 px: row 0 selected.
-    assert_eq!(at(&p, 400, 65), 0x0078D7, "selected row");
+    assert_eq!(at(&p, 400, 65), 0xD6EAE7, "selected row");
     assert_eq!(at(&p, 400, 120), 0xFFFFFF, "unselected row");
     // Bottom row: OK is the default button (accent border).
-    assert_eq!(at(&p, 330, 485), 0x0078D7, "OK default border");
+    assert_eq!(at(&p, 330, 485), 0x00796B, "OK default border");
 
     // The darkest ink of the Title row's value (row 1: y 75..94).
     let darkest = |p: &(u32, Vec<u32>)| {
@@ -304,7 +325,7 @@ fn pixels_tag_dialogs() {
         min
     };
     assert!(darkest(&p) < 0x40, "editable values use the text colour");
-    // Read-only: grey (`text.disabled` #A0A0A0) values.
+    // Read-only: grey (`text.disabled` #A2A5AB) values.
     let o = SnapshotOpts {
         theme: ThemeMode::Light,
         dialog: Some("properties-readonly".into()),
@@ -340,7 +361,7 @@ fn pixels_b_synced_lyrics() {
     assert_eq!(view, Rect::new(990, 384, 280, 355));
     for (theme, accent, secondary) in [
         (ThemeMode::Dark, 0x4DB6AC, 0x909299),
-        (ThemeMode::Light, 0x0078D7, 0x6D6D6D),
+        (ThemeMode::Light, 0x00796B, 0x63666D),
     ] {
         let o = SnapshotOpts {
             layout: LayoutKind::Advanced,
@@ -390,14 +411,14 @@ fn pixels_lyrics_dialogs() {
     for (theme, bg, accent, border, line, header, selected, surface, thumb) in [
         (
             ThemeMode::Light,
-            0xF0F0F0,
-            0x0078D7,
-            0xADADAD,
-            0xD9D9D9,
+            0xF3F4F6,
+            0x00796B,
+            0xD1D4D9,
+            0xDCDDE1,
             0xFFFFFF,
-            0xD9D9D9,
+            0xE6E8EB,
             0xFFFFFF,
-            0xCDCDCD,
+            0xC4C7CC,
         ),
         (
             ThemeMode::Dark,
@@ -460,9 +481,23 @@ fn pixels_lyrics_dialogs() {
 fn pixels_equalizer_dialog() {
     // Equalizer: 520×250, Enabled, the user preset "Late night", keyboard focus
     // on the 62 Hz slider (+3.5 dB), Save preset… the default button.
-    for (theme, bg, accent, track, border) in [
-        (ThemeMode::Light, 0xF0F0F0, 0x0078D7, 0xB4B4B4, 0xADADAD),
-        (ThemeMode::Dark, 0x222327, 0x4DB6AC, 0x3A3C42, 0x3A3C41),
+    for (theme, bg, accent, track, border, disc) in [
+        (
+            ThemeMode::Light,
+            0xF3F4F6,
+            0x00796B,
+            0xC9CCD1,
+            0xD1D4D9,
+            0xFFFFFF,
+        ),
+        (
+            ThemeMode::Dark,
+            0x222327,
+            0x4DB6AC,
+            0x3A3C42,
+            0x3A3C41,
+            0x45474D,
+        ),
     ] {
         let o = SnapshotOpts {
             theme,
@@ -472,32 +507,39 @@ fn pixels_equalizer_dialog() {
         let p = render(&o);
         assert_eq!((p.0, p.1.len()), (520, 520 * 250), "520×250 client");
         assert_eq!(at(&p, 2, 2), bg);
-        assert_eq!(at(&p, 12, 17), accent, "Enabled checked");
-        // 62 Hz slider (139, 73, 24×140): track x 149..153, thumb 18×8 at
-        // (142, 120), fill from the 0 dB point (y 143) up to the thumb centre.
+        // The checked box (12, 17, 13×13, 3 px corners): its left edge.
+        assert_eq!(at(&p, 12, 21), accent, "Enabled checked");
+        assert_ne!(at(&p, 12, 17), accent, "rounded corner");
+        // 62 Hz slider (139, 73, 24×140): track x 149..153, the round 18 px
+        // thumb at (142, 116) centred on (151, 125), fill from the 0 dB point
+        // (y 143) up to the thumb centre.
         assert_eq!(at(&p, 150, 90), track, "track above the thumb");
-        assert_eq!(at(&p, 150, 135), accent, "fill below the thumb");
+        assert_eq!(
+            at(&p, 150, 140),
+            accent,
+            "fill below the thumb (and its ring)"
+        );
         assert_eq!(at(&p, 150, 160), track, "track below 0 dB");
-        assert_eq!(at(&p, 142, 124), accent, "thumb");
-        assert_eq!(at(&p, 141, 124), bg, "thumb edge");
-        assert_eq!(at(&p, 145, 119), bg, "thumb top edge");
-        assert_eq!(at(&p, 145, 120), accent, "thumb top row");
-        assert_eq!(at(&p, 145, 127), accent, "thumb bottom row");
-        assert_eq!(at(&p, 145, 128), bg, "thumb bottom edge");
-        // Preamp (−3 dB): the fill runs down from 0 dB to the thumb.
-        assert_eq!(at(&p, 31, 150), accent, "preamp fill");
+        assert_eq!(at(&p, 151, 125), accent, "thumb dot");
+        assert_eq!(at(&p, 151, 131), disc, "thumb disc below the dot");
+        assert_eq!(at(&p, 145, 125), disc, "thumb disc left of the dot");
+        // Preamp (−3 dB, thumb centred on y 158): the fill runs down from 0 dB
+        // to the thumb.
+        assert_eq!(at(&p, 31, 146), accent, "preamp fill");
         assert_eq!(at(&p, 31, 100), track, "preamp track");
-        // Focus frame 2 px outside the focused slider: light dotted `focus`,
-        // dark solid accent; none around the 125 Hz slider.
-        let (focus, gap) = match theme {
-            ThemeMode::Dark => (accent, accent),
-            _ => (0x000000, bg),
-        };
-        assert_eq!(at(&p, 137, 71), focus, "focus frame corner");
-        assert_eq!(at(&p, 137, 143), focus, "focus frame side");
-        assert_eq!(at(&p, 137, 72), gap, "focus frame dots");
-        assert_eq!(at(&p, 163, 214), focus, "focus frame bottom");
-        assert_eq!(at(&p, 179, 71), bg, "unfocused slider");
+        // Focus: a 1 px accent ring 2 px outside the focused thumb (outer
+        // diameter 24); none around the 125 Hz slider's thumb.
+        for (x, y) in [(151, 113), (151, 136), (139, 125), (162, 125)] {
+            let c = at(&p, x, y);
+            assert!(close(c, accent, 0x18), "focus ring at {x},{y}: {c:06X}");
+        }
+        // The 2 px gap inside the ring is cleared: no track, no fill.
+        for (x, y) in [(151, 114), (141, 125), (151, 135), (161, 125)] {
+            let c = at(&p, x, y);
+            assert!(close(c, bg, 0x30), "focus ring gap at {x},{y}: {c:06X}");
+        }
+        let c125 = 109 + 2 * 42;
+        assert_ne!(at(&p, c125 as u32, 113), accent, "unfocused slider");
         // Value label "+3.5" under the focused slider.
         let mut ink = 0;
         for y in 217..233 {
@@ -532,12 +574,12 @@ fn pixels_radio_dialog() {
     for (theme, bg, surface, accent, selection, nav_sel, border) in [
         (
             ThemeMode::Light,
-            0xF0F0F0,
+            0xF3F4F6,
             0xFFFFFF,
-            0x0078D7,
-            0x0078D7,
-            0xD9D9D9,
-            0xADADAD,
+            0x00796B,
+            0xD6EAE7,
+            0xE6E8EB,
+            0xD1D4D9,
         ),
         (
             ThemeMode::Dark,
@@ -569,11 +611,8 @@ fn pixels_radio_dialog() {
         // Stations (rows from y 60, 19 px): row 2 selected in the focused list.
         assert_eq!(at(&p, 660, 107), selection, "selected row");
         assert_eq!(at(&p, 660, 88), surface, "row 1");
-        let focus = match theme {
-            ThemeMode::Dark => accent,
-            _ => 0xFFFFFF,
-        };
-        assert_eq!(at(&p, 198, 99), focus, "focus frame corner");
+        // Both themes: a solid 1 px accent focus rectangle.
+        assert_eq!(at(&p, 198, 99), accent, "focus frame corner");
         let count = |x0: u32, y0: u32, x1: u32, y1: u32, f: &dyn Fn(u32) -> bool| {
             let mut n = 0;
             for y in y0..y1 {

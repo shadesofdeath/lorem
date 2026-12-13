@@ -1,4 +1,11 @@
 //! Theme tokens (§7.1). Colours only; layouts decide structure and sizes.
+//!
+//! Both themes share one design language: neutral cool greys, a single teal
+//! accent family, selection as an accent tint with the normal text colour, a
+//! 1 px solid accent focus rectangle and the playing row marked by accent text.
+//! The dark column is §7.1's; the light column was redesigned to mirror it
+//! (Faz 18, user request): its accent is a fixed teal and no longer follows
+//! `COLOR_HIGHLIGHT`.
 
 use crate::geom::Color;
 
@@ -31,7 +38,7 @@ pub struct Tokens {
     pub focus: Color,
     /// Focus rectangle colour on selected rows.
     pub focus_on_selection: Color,
-    /// Light theme draws a dotted focus rectangle, dark a solid one.
+    /// Dotted focus rectangle (classic style); both themes now draw it solid.
     pub focus_dotted: bool,
     pub hover_row: Color,
     pub hover_chrome: Color,
@@ -46,8 +53,13 @@ pub struct Tokens {
     pub control_hover_border: Color,
     pub search_bg: Color,
     pub slider_track: Color,
+    /// Disabled slider: the thumb's dot (and, for the seekbar, the track only).
     pub slider_disabled: Color,
-    /// `None` = background unchanged (dark theme).
+    /// Outer disc of the round slider thumb.
+    pub slider_thumb: Color,
+    /// 1 px ring around the thumb's disc.
+    pub slider_thumb_border: Color,
+    /// `None` = background unchanged.
     pub nowplaying_bg: Option<Color>,
     pub nowplaying_text: Color,
     pub menu_bg: Color,
@@ -68,74 +80,86 @@ pub struct Tokens {
     pub menu_hover_text: Color,
 }
 
-pub const DEFAULT_ACCENT: Color = Color::hex(0x0078D7);
+/// The light theme's accent (teal 700; the dark theme's `#4DB6AC` is teal 300).
+pub const LIGHT_ACCENT: Color = Color::hex(0x00796B);
+/// The dark theme's accent (§7.1).
+pub const DARK_ACCENT: Color = Color::hex(0x4DB6AC);
 
 impl Tokens {
-    /// Light theme; `accent` comes from `GetSysColor(COLOR_HIGHLIGHT)` at run time.
-    pub fn light(accent: Color) -> Tokens {
+    /// Light theme: neutral cool greys and the fixed teal accent.
+    pub fn light() -> Tokens {
+        let accent = LIGHT_ACCENT;
+        let text = Color::hex(0x1B1C1F);
+        let secondary = Color::hex(0x63666D);
         Tokens {
             dark: false,
-            caption: Color::hex(0xFFFFFF),
-            menubar_bg: Color::hex(0xFFFFFF),
-            chrome_bg: Color::hex(0xF0F0F0),
+            caption: Color::hex(0xF3F4F6),
+            menubar_bg: Color::hex(0xF3F4F6),
+            chrome_bg: Color::hex(0xF3F4F6),
             surface: Color::hex(0xFFFFFF),
             header_bg: Color::hex(0xFFFFFF),
-            group_bg: Color::hex(0xF7F7F7),
-            text: Color::hex(0x000000),
-            text_secondary: Color::hex(0x6D6D6D),
-            text_header: Color::hex(0x4C607A),
-            text_disabled: Color::hex(0xA0A0A0),
-            icon: Color::hex(0x1F1F1F),
-            icon_disabled: Color::hex(0xA0A0A0),
-            line: Color::hex(0xD9D9D9),
-            line_header: Color::hex(0xE5E5E5),
-            line_soft: Color::hex(0xEBEBEB),
-            line_toolbar: Color::hex(0xC8C8C8),
+            group_bg: Color::hex(0xF3F4F6),
+            text,
+            text_secondary: secondary,
+            text_header: Color::hex(0x5C5F66),
+            text_disabled: Color::hex(0xA2A5AB),
+            icon: Color::hex(0x2B2D31),
+            icon_disabled: Color::hex(0xA2A5AB),
+            line: Color::hex(0xDCDDE1),
+            line_header: Color::hex(0xE6E7EA),
+            line_soft: Color::hex(0xEDEEF0),
+            line_toolbar: Color::hex(0xD1D3D8),
             accent,
-            accent_hover: Color::hex(0x005FB8),
-            accent_pressed: Color::hex(0x004C93),
-            selection: accent,
-            selection_text: Color::hex(0xFFFFFF),
-            selection_inactive: Color::hex(0xD9D9D9),
-            focus: Color::hex(0x000000),
-            focus_on_selection: Color::hex(0xFFFFFF),
-            focus_dotted: true,
-            hover_row: Color::hex(0xE5F3FF),
-            hover_chrome: Color::hex(0xE5F3FF),
-            hover_chrome_border: Color::hex(0xCCE8FF),
-            pressed: Color::hex(0xCCE8FF),
-            pressed_border: Color::hex(0x99D1FF),
-            header_hover: Color::hex(0xD9EBF9),
-            header_hover_text: Color::hex(0x4C607A),
-            control_bg: Color::hex(0xE1E1E1),
-            control_border: Color::hex(0xADADAD),
-            control_hover_bg: Color::hex(0xE5F1FB),
-            control_hover_border: Color::hex(0x0078D7),
-            search_bg: Color::hex(0xE1E1E1),
-            slider_track: Color::hex(0xB4B4B4),
-            slider_disabled: Color::hex(0xC2C2C2),
-            nowplaying_bg: Some(Color::hex(0xFFFFE1)),
-            nowplaying_text: Color::hex(0x000000),
-            menu_bg: Color::hex(0xF2F2F2),
-            menu_border: Color::hex(0xCCCCCC),
-            menu_hover: Color::hex(0x91C9F7),
-            menu_accel: Color::hex(0x5F5F5F),
-            menu_accel_hover: Color::hex(0x000000),
-            menu_separator: Color::hex(0xCCCCCC),
-            tab_hover: Color::hex(0xE5F3FF),
-            tab_hover_text: Color::hex(0x000000),
-            scroll_track: Color::hex(0xF0F0F0),
-            scroll_thumb: Color::hex(0xCDCDCD),
-            scroll_thumb_hover: Color::hex(0xA6A6A6),
-            scroll_thumb_drag: Color::hex(0x606060),
-            checkbox_border: Color::hex(0x333333),
+            accent_hover: Color::hex(0x00695C),
+            accent_pressed: Color::hex(0x004D40),
+            // Accent 16 % over the white surface, with the normal text colour.
+            selection: Color::hex(0xD6EAE7),
+            selection_text: text,
+            selection_inactive: Color::hex(0xE6E8EB),
+            focus: accent,
+            focus_on_selection: accent,
+            focus_dotted: false,
+            // Accent 6 % over white.
+            hover_row: Color::hex(0xF0F7F6),
+            hover_chrome: Color::hex(0xE9EAEC),
+            hover_chrome_border: Color::hex(0xE9EAEC),
+            pressed: Color::hex(0xDDDFE2),
+            pressed_border: Color::hex(0xDDDFE2),
+            header_hover: Color::hex(0xEFF0F2),
+            header_hover_text: Color::hex(0x5C5F66),
+            control_bg: Color::hex(0xFDFDFD),
+            control_border: Color::hex(0xD1D4D9),
+            control_hover_bg: Color::hex(0xF6F7F8),
+            control_hover_border: Color::hex(0xBFC3C9),
+            search_bg: Color::hex(0xF7F8FA),
+            slider_track: Color::hex(0xC9CCD1),
+            slider_disabled: Color::hex(0xB9BCC2),
+            slider_thumb: Color::hex(0xFFFFFF),
+            slider_thumb_border: Color::hex(0xD1D4D9),
+            nowplaying_bg: None,
+            // A deeper shade of the accent: 4.5:1 on the inactive selection too.
+            nowplaying_text: Color::hex(0x00695C),
+            menu_bg: Color::hex(0xFBFBFC),
+            menu_border: Color::hex(0xD1D4D9),
+            // Accent 14 % over white.
+            menu_hover: Color::hex(0xDBECEA),
+            menu_accel: secondary,
+            menu_accel_hover: text,
+            menu_separator: Color::hex(0xDCDDE1),
+            tab_hover: Color::hex(0xEAEBEE),
+            tab_hover_text: text,
+            scroll_track: Color::hex(0xFFFFFF),
+            scroll_thumb: Color::hex(0xC4C7CC),
+            scroll_thumb_hover: Color::hex(0xA9ADB3),
+            scroll_thumb_drag: Color::hex(0x8A8E95),
+            checkbox_border: secondary,
             checkbox_tick: Color::hex(0xFFFFFF),
-            menu_hover_text: Color::hex(0x000000),
+            menu_hover_text: text,
         }
     }
 
     pub fn dark() -> Tokens {
-        let accent = Color::hex(0x4DB6AC);
+        let accent = DARK_ACCENT;
         Tokens {
             dark: true,
             caption: Color::hex(0x222327),
@@ -177,6 +201,8 @@ impl Tokens {
             search_bg: Color::hex(0x222327),
             slider_track: Color::hex(0x3A3C42),
             slider_disabled: Color::hex(0x45474D),
+            slider_thumb: Color::hex(0x45474D),
+            slider_thumb_border: Color::hex(0x45474D),
             nowplaying_bg: None,
             nowplaying_text: accent,
             menu_bg: Color::hex(0x26272B),
@@ -196,29 +222,198 @@ impl Tokens {
             menu_hover_text: Color::hex(0xC2C3C7),
         }
     }
+
+    /// Every (text colour, background) pair the widgets draw, with names, for
+    /// the contrast check (§7.1: at least 4.5:1). Disabled text is exempt
+    /// (WCAG 1.4.3).
+    pub fn text_pairs(&self) -> Vec<(&'static str, Color, &'static str, Color)> {
+        let mut v = vec![
+            // Rows, panels, tabs, menus, dialogs.
+            ("text", self.text, "surface", self.surface),
+            ("text", self.text, "chrome.bg", self.chrome_bg),
+            ("text", self.text, "header.bg", self.header_bg),
+            ("text", self.text, "group.bg", self.group_bg),
+            ("text", self.text, "menubar.bg", self.menubar_bg),
+            ("text", self.text, "hover.chrome", self.hover_chrome),
+            ("text", self.text, "pressed", self.pressed),
+            ("text", self.text, "menu.bg", self.menu_bg),
+            ("text", self.text, "control.bg", self.control_bg),
+            ("text", self.text, "control.hover", self.control_hover_bg),
+            ("text", self.text, "search.bg", self.search_bg),
+            ("text", self.text, "hover.row", self.hover_row),
+            (
+                "text",
+                self.text,
+                "selection.inactive",
+                self.selection_inactive,
+            ),
+            (
+                "selection.text",
+                self.selection_text,
+                "selection",
+                self.selection,
+            ),
+            (
+                "menu.hover.text",
+                self.menu_hover_text,
+                "menu.hover",
+                self.menu_hover,
+            ),
+            (
+                "tab.hover.text",
+                self.tab_hover_text,
+                "tab.hover",
+                self.tab_hover,
+            ),
+            // Secondary text: property names, # / duration, tree counts,
+            // B's inactive tabs, the status bar's progress, hints.
+            (
+                "text.secondary",
+                self.text_secondary,
+                "surface",
+                self.surface,
+            ),
+            (
+                "text.secondary",
+                self.text_secondary,
+                "chrome.bg",
+                self.chrome_bg,
+            ),
+            (
+                "text.secondary",
+                self.text_secondary,
+                "hover.row",
+                self.hover_row,
+            ),
+            ("text.header", self.text_header, "header.bg", self.header_bg),
+            (
+                "header.hover.text",
+                self.header_hover_text,
+                "header.hover",
+                self.header_hover,
+            ),
+            ("menu.accel", self.menu_accel, "menu.bg", self.menu_bg),
+            (
+                "menu.accel.hover",
+                self.menu_accel_hover,
+                "menu.hover",
+                self.menu_hover,
+            ),
+            // The playing row (Semibold) and accent-coloured text: the synced
+            // lyrics line, the update notice in the status bar.
+            ("nowplaying", self.nowplaying_text, "surface", self.surface),
+            (
+                "nowplaying",
+                self.nowplaying_text,
+                "selection.inactive",
+                self.selection_inactive,
+            ),
+            ("accent", self.accent, "surface", self.surface),
+            ("accent", self.accent, "chrome.bg", self.chrome_bg),
+            (
+                "accent.hover",
+                self.accent_hover,
+                "chrome.bg",
+                self.chrome_bg,
+            ),
+        ];
+        if let Some(bg) = self.nowplaying_bg {
+            v.push(("nowplaying", self.nowplaying_text, "nowplaying.bg", bg));
+        }
+        if self.dark {
+            // Dark: the playing + selected row keeps the accent text.
+            v.push((
+                "nowplaying",
+                self.nowplaying_text,
+                "selection",
+                self.selection,
+            ));
+        } else {
+            // Light: a pressed column header keeps `text.header`, B's secondary
+            // columns keep `text.secondary` on an inactive selection.
+            v.push(("text.header", self.text_header, "pressed", self.pressed));
+            v.push((
+                "text.secondary",
+                self.text_secondary,
+                "selection.inactive",
+                self.selection_inactive,
+            ));
+        }
+        v
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// §7.1: every text colour reaches 4.5:1 against its background
-    /// (rounded to one decimal: white on #0078D7 is 4.499).
+    /// §7.1: every text colour reaches 4.5:1 against every background it is
+    /// drawn on, in both themes.
     #[test]
-    fn contrast_of_primary_text() {
-        let ok = |a: Color, b: Color| (a.contrast(b) * 10.0).round() / 10.0 >= 4.5;
-        for t in [Tokens::light(DEFAULT_ACCENT), Tokens::dark()] {
-            assert!(ok(t.text, t.surface), "text/surface");
-            assert!(ok(t.text_secondary, t.surface), "secondary/surface");
-            assert!(ok(t.text, t.chrome_bg), "text/chrome");
-            assert!(ok(t.selection_text, t.selection), "selection");
-            assert!(ok(t.text_header, t.header_bg), "header");
+    fn contrast_of_every_text_pair() {
+        for t in [Tokens::light(), Tokens::dark()] {
+            for (fg_name, fg, bg_name, bg) in t.text_pairs() {
+                let c = fg.contrast(bg);
+                assert!(
+                    c >= 4.5,
+                    "{} theme: {fg_name} #{:06X} on {bg_name} #{:06X} is {c:.2}:1",
+                    if t.dark { "dark" } else { "light" },
+                    fg.to_rgb(),
+                    bg.to_rgb()
+                );
+            }
         }
     }
 
+    /// Known shortfall of the (unchanged) dark column: `text.secondary` on
+    /// `selection.inactive` (B's # / duration and the tree's counts on an
+    /// inactive selection) is 4.37:1. The widgets should draw `text` there.
     #[test]
-    fn dark_selection_is_accent_mix() {
+    fn dark_secondary_on_inactive_selection_is_documented() {
         let t = Tokens::dark();
-        assert_eq!(t.accent.mix(t.surface, 0.24), t.selection);
+        let c = t.text_secondary.contrast(t.selection_inactive);
+        assert!((4.3..4.5).contains(&c), "{c}");
+        assert!(t.text.contrast(t.selection_inactive) >= 4.5);
+    }
+
+    #[test]
+    fn selections_are_accent_tints() {
+        let d = Tokens::dark();
+        assert_eq!(d.accent.mix(d.surface, 0.24), d.selection);
+        let l = Tokens::light();
+        assert_eq!(l.accent.mix(l.surface, 0.16), l.selection);
+        assert_eq!(l.accent.mix(l.surface, 0.06), l.hover_row);
+        assert_eq!(l.accent.mix(l.surface, 0.14), l.menu_hover);
+    }
+
+    /// One accent family per theme: the light theme no longer draws Windows
+    /// blue anywhere, the dark one keeps §7.1.
+    #[test]
+    fn light_theme_has_no_classic_blues() {
+        let l = Tokens::light();
+        let blues = [
+            0x0078D7, 0x005FB8, 0x004C93, 0xE5F3FF, 0xCCE8FF, 0x99D1FF, 0x91C9F7,
+        ];
+        let all = [
+            l.accent,
+            l.accent_hover,
+            l.accent_pressed,
+            l.selection,
+            l.hover_row,
+            l.hover_chrome,
+            l.pressed,
+            l.pressed_border,
+            l.header_hover,
+            l.control_hover_border,
+            l.menu_hover,
+            l.tab_hover,
+            l.focus,
+        ];
+        for c in all {
+            assert!(!blues.contains(&c.to_rgb()), "#{:06X}", c.to_rgb());
+        }
+        assert!(l.nowplaying_bg.is_none());
+        assert!(!l.focus_dotted);
+        assert_eq!(Tokens::dark().accent, DARK_ACCENT);
     }
 }

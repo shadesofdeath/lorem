@@ -342,7 +342,8 @@ pub fn draw(cx: &Ctx, menu: &Menu, l: &MenuLayout, hot: Option<usize>, mnemonics
         }
         let is_hot = hot == Some(i) && it.enabled;
         if is_hot {
-            cx.c.fill(*r, t.menu_hover);
+            // A rounded highlight inside the 2 px padding (Faz 18).
+            cx.fill_round(*r, cx.radius(), t.menu_hover);
         }
         let text_c = if !it.enabled {
             t.text_disabled

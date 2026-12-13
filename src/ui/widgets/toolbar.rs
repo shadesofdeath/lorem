@@ -4,8 +4,9 @@ use crate::geom::Rect;
 use crate::ui::draw::Ctx;
 use crate::ui::hit::{Button, BUTTONS};
 use crate::ui::icons;
-use crate::ui::layout::{slider_parts, ToolbarLayout};
-use crate::ui::widgets::controls::{self, ComboLook};
+use crate::ui::layout::ToolbarLayout;
+pub use crate::ui::widgets::controls::ThumbState;
+use crate::ui::widgets::controls::{self, ComboLook, SliderLook};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum BtnState {
@@ -16,18 +17,9 @@ pub enum BtnState {
     Disabled,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-pub enum ThumbState {
-    #[default]
-    Normal,
-    Hover,
-    Drag,
-    Disabled,
-}
-
 pub struct ToolbarView<'a> {
     pub buttons: [BtnState; 6],
-    /// Button with keyboard focus (dotted rectangle 2 px inside).
+    /// Button with keyboard focus (1 px `accent` ring 2 px inside).
     pub focused_button: Option<usize>,
     pub combo_text: &'a str,
     pub combo_hover: bool,
@@ -51,33 +43,39 @@ fn icon_for(b: Button) -> &'static [crate::sys::d2d::Shape] {
     }
 }
 
+/// The volume glyph for a slider position: muted at zero, one wave up to
+/// half way (−12 dB), two waves above.
+pub fn volume_icon(frac: f32) -> &'static [crate::sys::d2d::Shape] {
+    if frac <= 0.0 {
+        icons::VOLUME_MUTE
+    } else if frac < 0.5 {
+        icons::VOLUME_LOW
+    } else {
+        icons::VOLUME
+    }
+}
+
 pub fn draw(cx: &Ctx, bar: Rect, l: &ToolbarLayout, v: &ToolbarView) {
     let t = cx.t;
     cx.c.fill(bar, t.chrome_bg);
     // 1 px bottom border, always one physical pixel.
     cx.c.hline(bar.x, bar.bottom() - 1, bar.w, t.line);
+    let rad = cx.radius();
     for (i, (r, b)) in l.buttons.iter().zip(BUTTONS.iter()).enumerate() {
         let st = v.buttons.get(i).copied().unwrap_or_default();
-        let (bg, border, ic) = match st {
-            BtnState::Normal => (None, None, t.icon),
-            BtnState::Hover => (Some(t.hover_chrome), Some(t.hover_chrome_border), t.icon),
-            BtnState::Pressed => (Some(t.pressed), Some(t.pressed_border), t.icon),
-            BtnState::Disabled => (None, None, t.icon_disabled),
+        let (bg, ic) = match st {
+            BtnState::Normal => (None, t.icon),
+            BtnState::Hover => (Some((t.hover_chrome, t.hover_chrome_border)), t.icon),
+            BtnState::Pressed => (Some((t.pressed, t.pressed_border)), t.icon),
+            BtnState::Disabled => (None, t.icon_disabled),
         };
-        if let Some(bg) = bg {
-            cx.c.fill(*r, bg);
-        }
-        if let Some(bc) = border {
-            cx.c.frame(*r, bc, 1);
+        if let Some((fill, border)) = bg {
+            cx.round_box(*r, rad, fill, border);
         }
         cx.icon(icon_for(*b), *r, ic);
         if v.focused_button == Some(i) {
-            let f = r.inset_all(cx.px(2));
-            if t.focus_dotted {
-                cx.c.dotted_frame(f, t.focus);
-            } else {
-                cx.c.frame(f, t.accent, 1);
-            }
+            let inset = cx.px(2);
+            controls::draw_focus_ring(cx, r.inset_all(inset), rad - inset as f32);
         }
     }
     for s in [l.sep1, l.sep2, l.sep3] {
@@ -92,7 +90,7 @@ pub fn draw(cx: &Ctx, bar: Rect, l: &ToolbarLayout, v: &ToolbarView) {
         v.combo_focus,
     );
     draw_slider(cx, l.seek, v.seek_frac, v.seek);
-    cx.icon(icons::VOLUME, l.volume_icon, t.icon);
+    cx.icon(volume_icon(v.volume_frac), l.volume_icon, t.icon);
     draw_slider(cx, l.volume, v.volume_frac, v.volume);
 }
 
@@ -107,22 +105,15 @@ pub fn draw_combo(cx: &Ctx, r: Rect, text: &str, hover: bool, open: bool, focus:
     controls::draw_combo(cx, r, text, look);
 }
 
-/// Seek / volume slider inside its 22 px hit area.
+/// Seek / volume slider inside its 22 px hit area (§7.3). Disabled (the
+/// seekbar while stopped or on a stream): the track alone, no fill, no thumb.
 pub fn draw_slider(cx: &Ctx, hit: Rect, frac: f32, st: ThumbState) {
-    let t = cx.t;
-    let disabled = st == ThumbState::Disabled;
-    let p = slider_parts(hit, if disabled { 0.0 } else { frac }, cx.s);
-    cx.c.fill(p.track, t.slider_track);
-    if !disabled {
-        cx.c.fill(p.fill, t.accent);
-    }
-    let thumb = match st {
-        ThumbState::Normal => t.accent,
-        ThumbState::Hover => t.accent_hover,
-        ThumbState::Drag => t.accent_pressed,
-        ThumbState::Disabled => t.slider_disabled,
+    let look = SliderLook {
+        thumb: st,
+        focused: false,
+        hide_disabled_thumb: true,
     };
-    cx.c.fill(p.thumb, thumb);
+    controls::draw_slider(cx, hit, frac, look);
 }
 
 #[cfg(test)]

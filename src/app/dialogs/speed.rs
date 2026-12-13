@@ -15,10 +15,9 @@ use crate::sys::window::{self, Event, MouseButton, WindowId};
 use crate::sys::SysResult;
 use crate::t;
 use crate::ui::draw::Ctx;
-use crate::ui::layout::{slider_frac_at, slider_parts};
+use crate::ui::layout::slider_frac_at;
 use crate::ui::tokens::Tokens;
-use crate::ui::widgets::controls::{self, BUTTON_GAP, BUTTON_H};
-use crate::ui::widgets::toolbar::{draw_slider, ThumbState};
+use crate::ui::widgets::controls::{self, SliderLook, ThumbState, BUTTON_GAP, BUTTON_H};
 
 /// Client size (96 DPI).
 pub const CLIENT: (i32, i32) = (320, 124);
@@ -371,21 +370,12 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     let (value, slider, range) = p.rows;
     cx.text(t!("dialog.speed.speed"), value, t.text);
     cx.text_right(&label(p.value), value, t.text);
-    draw_slider(&cx, slider, frac(p.value), p.thumb);
-    if p.slider_focus {
-        let thumb = slider_parts(slider, frac(p.value), p.scale).thumb;
-        let r = Rect::new(
-            thumb.x - cx.px(2),
-            thumb.y - cx.px(2),
-            thumb.w + cx.px(4),
-            thumb.h + cx.px(4),
-        );
-        if t.focus_dotted {
-            c.dotted_frame(r, t.focus);
-        } else {
-            c.frame(r, t.accent, 1);
-        }
-    }
+    let look = SliderLook {
+        thumb: p.thumb,
+        focused: p.slider_focus,
+        hide_disabled_thumb: false,
+    };
+    controls::draw_slider(&cx, slider, frac(p.value), look);
     cx.text(&label(MIN), range, t.text_secondary);
     cx.text_right(&label(MAX), range, t.text_secondary);
     p.buttons.draw(&cx, p.button_focus);

@@ -1,7 +1,6 @@
 //! Theme selection: Follow system / Light / Dark (§5.3 "Tema takibi").
 
-use super::tokens::{Tokens, DEFAULT_ACCENT};
-use crate::geom::Color;
+use super::tokens::Tokens;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum ThemeMode {
@@ -31,19 +30,17 @@ impl ThemeMode {
 }
 
 /// System inputs for theme resolution (read from the registry at run time,
-/// fixed values in snapshots and tests).
+/// fixed values in snapshots and tests). Only the light/dark app mode is
+/// followed: both themes use their own fixed accent (Faz 18), so
+/// `COLOR_HIGHLIGHT` no longer changes any colour.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SystemTheme {
     pub apps_light: bool,
-    pub highlight: Color,
 }
 
 impl Default for SystemTheme {
     fn default() -> SystemTheme {
-        SystemTheme {
-            apps_light: true,
-            highlight: DEFAULT_ACCENT,
-        }
+        SystemTheme { apps_light: true }
     }
 }
 
@@ -51,13 +48,11 @@ impl SystemTheme {
     pub fn read() -> SystemTheme {
         SystemTheme {
             apps_light: crate::sys::registry::apps_use_light_theme(),
-            highlight: crate::sys::registry::highlight_color(),
         }
     }
 }
 
-/// Resolves the effective tokens. The light accent comes from `COLOR_HIGHLIGHT`;
-/// a missing or unusable value falls back to `#0078D7`.
+/// Resolves the effective tokens.
 pub fn resolve(mode: ThemeMode, sys: SystemTheme) -> Tokens {
     let dark = match mode {
         ThemeMode::System => !sys.apps_light,
@@ -67,12 +62,7 @@ pub fn resolve(mode: ThemeMode, sys: SystemTheme) -> Tokens {
     if dark {
         Tokens::dark()
     } else {
-        let accent = if sys.highlight.contrast(Color::WHITE) >= 4.5 {
-            sys.highlight
-        } else {
-            DEFAULT_ACCENT
-        };
-        Tokens::light(accent)
+        Tokens::light()
     }
 }
 
@@ -82,17 +72,14 @@ mod tests {
 
     #[test]
     fn resolution() {
-        let sys = SystemTheme {
-            apps_light: false,
-            highlight: Color::hex(0x0078D7),
-        };
+        let sys = SystemTheme { apps_light: false };
         assert!(resolve(ThemeMode::System, sys).dark);
         assert!(!resolve(ThemeMode::Light, sys).dark);
-        let pale = SystemTheme {
-            apps_light: true,
-            highlight: Color::hex(0xFFFF00),
-        };
-        assert_eq!(resolve(ThemeMode::System, pale).accent, DEFAULT_ACCENT);
+        assert!(resolve(ThemeMode::Dark, SystemTheme::default()).dark);
+        // The light accent is fixed: Windows' accent colour is not followed.
+        let light = resolve(ThemeMode::System, SystemTheme::default());
+        assert!(!light.dark);
+        assert_eq!(light.accent, super::super::tokens::LIGHT_ACCENT);
         assert_eq!(ThemeMode::parse("Dark"), Some(ThemeMode::Dark));
     }
 }

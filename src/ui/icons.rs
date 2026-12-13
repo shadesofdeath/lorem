@@ -1,221 +1,528 @@
 //! Icon geometries (§7.8): 16×16 design grid, single colour, drawn with Direct2D.
+//!
+//! Fluent-style glyphs (Faz 18): filled, softly rounded shapes; line glyphs
+//! (chevrons, checks, sound waves) are filled outlines with round caps and
+//! joins, so every glyph is drawn the same way and keeps one weight. Straight
+//! edges sit on whole pixels of the 16 px grid. The outlines were generated
+//! from rounded polygons (corner arcs as cubic Béziers); holes wind the other
+//! way (the fill mode is non-zero).
 
-use crate::sys::d2d::PathCmd::{Close, Cubic, Line, Move};
+use crate::sys::d2d::PathCmd::{self, Close, Cubic, Line, Move};
 use crate::sys::d2d::Shape;
 
-pub const STOP: &[Shape] = &[Shape::Rect {
-    x: 3.0,
-    y: 3.0,
-    w: 10.0,
-    h: 10.0,
-}];
-
-pub const PLAY: &[Shape] = &[Shape::Path {
-    cmds: &[Move(4.0, 2.5), Line(4.0, 13.5), Line(13.0, 8.0), Close],
+/// Rounded square 10×10, corner radius 2.
+pub const STOP: &[Shape] = &[Shape::Path {
+    cmds: STOP_PATH,
     stroke: 0.0,
 }];
 
-pub const PAUSE: &[Shape] = &[
-    Shape::Rect {
-        x: 3.5,
-        y: 3.0,
-        w: 3.0,
-        h: 10.0,
-    },
-    Shape::Rect {
-        x: 9.5,
-        y: 3.0,
-        w: 3.0,
-        h: 10.0,
-    },
+const STOP_PATH: &[PathCmd] = &[
+    Move(5.0, 3.0),
+    Line(11.0, 3.0),
+    Cubic(12.105, 3.0, 13.0, 3.895, 13.0, 5.0),
+    Line(13.0, 11.0),
+    Cubic(13.0, 12.105, 12.105, 13.0, 11.0, 13.0),
+    Line(5.0, 13.0),
+    Cubic(3.895, 13.0, 3.0, 12.105, 3.0, 11.0),
+    Line(3.0, 5.0),
+    Cubic(3.0, 3.895, 3.895, 3.0, 5.0, 3.0),
+    Close,
 ];
 
-pub const PREVIOUS: &[Shape] = &[
-    Shape::Rect {
-        x: 3.0,
-        y: 3.0,
-        w: 2.0,
-        h: 10.0,
-    },
-    Shape::Path {
-        cmds: &[Move(13.0, 3.0), Line(13.0, 13.0), Line(6.0, 8.0), Close],
-        stroke: 0.0,
-    },
+/// Rounded triangle, 13 px tall (a triangle needs more height than the
+/// square to look as large).
+pub const PLAY: &[Shape] = &[Shape::Path {
+    cmds: PLAY_PATH,
+    stroke: 0.0,
+}];
+
+const PLAY_PATH: &[PathCmd] = &[
+    Move(6.61, 3.155),
+    Line(12.252, 6.733),
+    Cubic(13.181, 7.322, 13.181, 8.678, 12.252, 9.267),
+    Line(6.61, 12.845),
+    Cubic(5.479, 13.562, 4.0, 12.749, 4.0, 11.409),
+    Line(4.0, 4.591),
+    Cubic(4.0, 3.251, 5.479, 2.438, 6.61, 3.155),
+    Close,
 ];
 
-pub const NEXT: &[Shape] = &[
-    Shape::Path {
-        cmds: &[Move(3.0, 3.0), Line(3.0, 13.0), Line(10.0, 8.0), Close],
-        stroke: 0.0,
-    },
-    Shape::Rect {
-        x: 11.0,
-        y: 3.0,
-        w: 2.0,
-        h: 10.0,
-    },
+/// Two rounded bars 3×10.
+pub const PAUSE: &[Shape] = &[Shape::Path {
+    cmds: PAUSE_PATH,
+    stroke: 0.0,
+}];
+
+const PAUSE_PATH: &[PathCmd] = &[
+    Move(5.0, 3.0),
+    Line(6.0, 3.0),
+    Cubic(6.552, 3.0, 7.0, 3.448, 7.0, 4.0),
+    Line(7.0, 12.0),
+    Cubic(7.0, 12.552, 6.552, 13.0, 6.0, 13.0),
+    Line(5.0, 13.0),
+    Cubic(4.448, 13.0, 4.0, 12.552, 4.0, 12.0),
+    Line(4.0, 4.0),
+    Cubic(4.0, 3.448, 4.448, 3.0, 5.0, 3.0),
+    Close,
+    Move(10.0, 3.0),
+    Line(11.0, 3.0),
+    Cubic(11.552, 3.0, 12.0, 3.448, 12.0, 4.0),
+    Line(12.0, 12.0),
+    Cubic(12.0, 12.552, 11.552, 13.0, 11.0, 13.0),
+    Line(10.0, 13.0),
+    Cubic(9.448, 13.0, 9.0, 12.552, 9.0, 12.0),
+    Line(9.0, 4.0),
+    Cubic(9.0, 3.448, 9.448, 3.0, 10.0, 3.0),
+    Close,
 ];
 
+/// Rounded bar + rounded triangle pointing left.
+pub const PREVIOUS: &[Shape] = &[Shape::Path {
+    cmds: PREVIOUS_PATH,
+    stroke: 0.0,
+}];
+
+const PREVIOUS_PATH: &[PathCmd] = &[
+    Move(4.0, 3.0),
+    Line(4.0, 3.0),
+    Cubic(4.552, 3.0, 5.0, 3.448, 5.0, 4.0),
+    Line(5.0, 12.0),
+    Cubic(5.0, 12.552, 4.552, 13.0, 4.0, 13.0),
+    Line(4.0, 13.0),
+    Cubic(3.448, 13.0, 3.0, 12.552, 3.0, 12.0),
+    Line(3.0, 4.0),
+    Cubic(3.0, 3.448, 3.448, 3.0, 4.0, 3.0),
+    Close,
+    Move(13.0, 5.242),
+    Line(13.0, 10.758),
+    Cubic(13.0, 11.716, 11.932, 12.288, 11.134, 11.756),
+    Line(6.873, 8.915),
+    Cubic(6.22, 8.48, 6.22, 7.52, 6.873, 7.085),
+    Line(11.134, 4.244),
+    Cubic(11.932, 3.712, 13.0, 4.284, 13.0, 5.242),
+    Close,
+];
+
+/// Rounded triangle pointing right + rounded bar.
+pub const NEXT: &[Shape] = &[Shape::Path {
+    cmds: NEXT_PATH,
+    stroke: 0.0,
+}];
+
+const NEXT_PATH: &[PathCmd] = &[
+    Move(4.866, 4.244),
+    Line(9.127, 7.085),
+    Cubic(9.78, 7.52, 9.78, 8.48, 9.127, 8.915),
+    Line(4.866, 11.756),
+    Cubic(4.068, 12.288, 3.0, 11.716, 3.0, 10.758),
+    Line(3.0, 5.242),
+    Cubic(3.0, 4.284, 4.068, 3.712, 4.866, 4.244),
+    Close,
+    Move(12.0, 3.0),
+    Line(12.0, 3.0),
+    Cubic(12.552, 3.0, 13.0, 3.448, 13.0, 4.0),
+    Line(13.0, 12.0),
+    Cubic(13.0, 12.552, 12.552, 13.0, 12.0, 13.0),
+    Line(12.0, 13.0),
+    Cubic(11.448, 13.0, 11.0, 12.552, 11.0, 12.0),
+    Line(11.0, 4.0),
+    Cubic(11.0, 3.448, 11.448, 3.0, 12.0, 3.0),
+    Close,
+];
+
+/// Random track: a die (rounded outline, 1.25 px) showing four pips.
 pub const RANDOM: &[Shape] = &[
-    Shape::RectOutline {
-        x: 2.5,
-        y: 2.5,
-        w: 11.0,
-        h: 11.0,
-        stroke: 1.0,
-    },
-    Shape::Circle {
-        cx: 5.5,
-        cy: 5.5,
-        r: 1.2,
+    Shape::Path {
+        cmds: RANDOM_RING_PATH,
         stroke: 0.0,
     },
     Shape::Circle {
-        cx: 8.0,
-        cy: 8.0,
-        r: 1.2,
+        cx: 6.0,
+        cy: 6.0,
+        r: 1.1,
         stroke: 0.0,
     },
     Shape::Circle {
-        cx: 10.5,
-        cy: 10.5,
-        r: 1.2,
+        cx: 10.0,
+        cy: 6.0,
+        r: 1.1,
+        stroke: 0.0,
+    },
+    Shape::Circle {
+        cx: 6.0,
+        cy: 10.0,
+        r: 1.1,
+        stroke: 0.0,
+    },
+    Shape::Circle {
+        cx: 10.0,
+        cy: 10.0,
+        r: 1.1,
         stroke: 0.0,
     },
 ];
 
-/// Speaker body + 1.2 px arc. The arc `c0.9 0.7 1.4 1.6 1.4 2.5 s-0.5 1.8 -1.4 2.5`
-/// is converted to absolute cubic segments.
+const RANDOM_RING_PATH: &[PathCmd] = &[
+    Move(5.0, 2.0),
+    Line(11.0, 2.0),
+    Cubic(12.657, 2.0, 14.0, 3.343, 14.0, 5.0),
+    Line(14.0, 11.0),
+    Cubic(14.0, 12.657, 12.657, 14.0, 11.0, 14.0),
+    Line(5.0, 14.0),
+    Cubic(3.343, 14.0, 2.0, 12.657, 2.0, 11.0),
+    Line(2.0, 5.0),
+    Cubic(2.0, 3.343, 3.343, 2.0, 5.0, 2.0),
+    Close,
+    Move(5.0, 12.75),
+    Line(11.0, 12.75),
+    Cubic(11.966, 12.75, 12.75, 11.966, 12.75, 11.0),
+    Line(12.75, 5.0),
+    Cubic(12.75, 4.034, 11.966, 3.25, 11.0, 3.25),
+    Line(5.0, 3.25),
+    Cubic(4.034, 3.25, 3.25, 4.034, 3.25, 5.0),
+    Line(3.25, 11.0),
+    Cubic(3.25, 11.966, 4.034, 12.75, 5.0, 12.75),
+    Close,
+];
+
+/// Volume, high: speaker + two sound waves (round caps).
 pub const VOLUME: &[Shape] = &[
     Shape::Path {
-        cmds: &[
-            Move(2.0, 6.0),
-            Line(5.0, 6.0),
-            Line(9.0, 3.0),
-            Line(9.0, 13.0),
-            Line(5.0, 10.0),
-            Line(2.0, 10.0),
-            Close,
-        ],
+        cmds: SPEAKER_PATH,
         stroke: 0.0,
     },
     Shape::Path {
-        cmds: &[
-            Move(11.0, 5.5),
-            Cubic(11.9, 6.2, 12.4, 7.1, 12.4, 8.0),
-            Cubic(12.4, 8.9, 11.9, 9.8, 11.0, 10.5),
-        ],
-        stroke: 1.2,
+        cmds: WAVE1_PATH,
+        stroke: 0.0,
+    },
+    Shape::Path {
+        cmds: WAVE2_PATH,
+        stroke: 0.0,
     },
 ];
 
-/// Combo arrow / expanded tree node.
+/// Volume, low: speaker + one wave.
+pub const VOLUME_LOW: &[Shape] = &[
+    Shape::Path {
+        cmds: SPEAKER_PATH,
+        stroke: 0.0,
+    },
+    Shape::Path {
+        cmds: WAVE1_PATH,
+        stroke: 0.0,
+    },
+];
+
+/// Volume at zero (muted): speaker + a small cross.
+pub const VOLUME_MUTE: &[Shape] = &[
+    Shape::Path {
+        cmds: SPEAKER_PATH,
+        stroke: 0.0,
+    },
+    Shape::Path {
+        cmds: MUTE_X_PATH,
+        stroke: 0.0,
+    },
+];
+
+const SPEAKER_PATH: &[PathCmd] = &[
+    Move(3.0, 5.0),
+    Line(5.0, 5.0),
+    Line(8.5, 2.5),
+    Line(8.4, 2.5),
+    Cubic(8.731, 2.5, 9.0, 2.769, 9.0, 3.1),
+    Line(9.0, 12.9),
+    Cubic(9.0, 13.231, 8.731, 13.5, 8.4, 13.5),
+    Line(8.5, 13.5),
+    Line(5.0, 11.0),
+    Line(3.0, 11.0),
+    Cubic(2.448, 11.0, 2.0, 10.552, 2.0, 10.0),
+    Line(2.0, 6.0),
+    Cubic(2.0, 5.448, 2.448, 5.0, 3.0, 5.0),
+    Close,
+];
+
+const WAVE1_PATH: &[PathCmd] = &[
+    Move(11.089, 5.51),
+    Cubic(11.825, 6.128, 12.25, 7.039, 12.25, 8.0),
+    Cubic(12.25, 8.961, 11.825, 9.872, 11.089, 10.49),
+    Cubic(10.814, 10.72, 10.404, 10.685, 10.173, 10.41),
+    Cubic(9.943, 10.135, 9.978, 9.725, 10.253, 9.494),
+    Cubic(10.695, 9.123, 10.95, 8.576, 10.95, 8.0),
+    Cubic(10.95, 7.424, 10.695, 6.877, 10.253, 6.506),
+    Cubic(9.978, 6.275, 9.943, 5.865, 10.173, 5.59),
+    Cubic(10.404, 5.315, 10.814, 5.28, 11.089, 5.51),
+    Close,
+];
+
+const WAVE2_PATH: &[PathCmd] = &[
+    Move(12.478, 3.548),
+    Cubic(13.849, 4.619, 14.65, 6.261, 14.65, 8.0),
+    Cubic(14.65, 9.739, 13.849, 11.381, 12.478, 12.452),
+    Cubic(12.196, 12.673, 11.787, 12.623, 11.566, 12.34),
+    Cubic(11.345, 12.057, 11.395, 11.649, 11.678, 11.428),
+    Cubic(12.733, 10.603, 13.35, 9.339, 13.35, 8.0),
+    Cubic(13.35, 6.661, 12.733, 5.397, 11.678, 4.572),
+    Cubic(11.395, 4.351, 11.345, 3.943, 11.566, 3.66),
+    Cubic(11.787, 3.377, 12.196, 3.327, 12.478, 3.548),
+    Close,
+];
+
+const MUTE_X_PATH: &[PathCmd] = &[
+    Move(11.71, 5.79),
+    Line(14.71, 8.79),
+    Cubic(14.963, 9.044, 14.963, 9.456, 14.71, 9.71),
+    Cubic(14.456, 9.963, 14.044, 9.963, 13.79, 9.71),
+    Line(10.79, 6.71),
+    Cubic(10.537, 6.456, 10.537, 6.044, 10.79, 5.79),
+    Cubic(11.044, 5.537, 11.456, 5.537, 11.71, 5.79),
+    Close,
+    Move(14.71, 6.71),
+    Line(11.71, 9.71),
+    Cubic(11.456, 9.963, 11.044, 9.963, 10.79, 9.71),
+    Cubic(10.537, 9.456, 10.537, 9.044, 10.79, 8.79),
+    Line(13.79, 5.79),
+    Cubic(14.044, 5.537, 14.456, 5.537, 14.71, 5.79),
+    Cubic(14.963, 6.044, 14.963, 6.456, 14.71, 6.71),
+    Close,
+];
+
+/// Combo arrow / expanded tree node (1.25 px, round caps and join).
 pub const CHEVRON_DOWN: &[Shape] = &[Shape::Path {
-    cmds: &[Move(4.5, 6.5), Line(8.0, 10.0), Line(11.5, 6.5)],
-    stroke: 1.2,
+    cmds: CHEVRON_DOWN_PATH,
+    stroke: 0.0,
 }];
+
+const CHEVRON_DOWN_PATH: &[PathCmd] = &[
+    Move(4.942, 5.808),
+    Line(8.0, 8.866),
+    Line(11.058, 5.808),
+    Cubic(11.302, 5.564, 11.698, 5.564, 11.942, 5.808),
+    Cubic(12.186, 6.052, 12.186, 6.448, 11.942, 6.692),
+    Line(8.442, 10.192),
+    Cubic(8.198, 10.436, 7.802, 10.436, 7.558, 10.192),
+    Line(4.058, 6.692),
+    Cubic(3.814, 6.448, 3.814, 6.052, 4.058, 5.808),
+    Cubic(4.302, 5.564, 4.698, 5.564, 4.942, 5.808),
+    Close,
+];
 
 /// Collapsed tree node / submenu arrow.
 pub const CHEVRON_RIGHT: &[Shape] = &[Shape::Path {
-    cmds: &[Move(6.5, 4.5), Line(10.0, 8.0), Line(6.5, 11.5)],
-    stroke: 1.2,
+    cmds: CHEVRON_RIGHT_PATH,
+    stroke: 0.0,
 }];
 
+const CHEVRON_RIGHT_PATH: &[PathCmd] = &[
+    Move(6.692, 4.058),
+    Line(10.192, 7.558),
+    Cubic(10.436, 7.802, 10.436, 8.198, 10.192, 8.442),
+    Line(6.692, 11.942),
+    Cubic(6.448, 12.186, 6.052, 12.186, 5.808, 11.942),
+    Cubic(5.564, 11.698, 5.564, 11.302, 5.808, 11.058),
+    Line(8.866, 8.0),
+    Line(5.808, 4.942),
+    Cubic(5.564, 4.698, 5.564, 4.302, 5.808, 4.058),
+    Cubic(6.052, 3.814, 6.448, 3.814, 6.692, 4.058),
+    Close,
+];
+
+/// Magnifier: 1.2 px ring + 1.5 px handle.
 pub const SEARCH: &[Shape] = &[
-    Shape::Circle {
-        cx: 7.0,
-        cy: 7.0,
-        r: 4.5,
-        stroke: 1.2,
+    Shape::Path {
+        cmds: SEARCH_RING_PATH,
+        stroke: 0.0,
     },
     Shape::Path {
-        cmds: &[Move(10.3, 10.3), Line(14.0, 14.0)],
-        stroke: 1.2,
+        cmds: SEARCH_HANDLE_PATH,
+        stroke: 0.0,
     },
 ];
 
+const SEARCH_RING_PATH: &[PathCmd] = &[
+    Move(12.1, 7.0),
+    Cubic(12.1, 9.817, 9.817, 12.1, 7.0, 12.1),
+    Cubic(4.183, 12.1, 1.9, 9.817, 1.9, 7.0),
+    Cubic(1.9, 4.183, 4.183, 1.9, 7.0, 1.9),
+    Cubic(9.817, 1.9, 12.1, 4.183, 12.1, 7.0),
+    Close,
+    Move(10.9, 7.0),
+    Cubic(10.9, 4.846, 9.154, 3.1, 7.0, 3.1),
+    Cubic(4.846, 3.1, 3.1, 4.846, 3.1, 7.0),
+    Cubic(3.1, 9.154, 4.846, 10.9, 7.0, 10.9),
+    Cubic(9.154, 10.9, 10.9, 9.154, 10.9, 7.0),
+    Close,
+];
+
+const SEARCH_HANDLE_PATH: &[PathCmd] = &[
+    Move(10.93, 9.87),
+    Line(14.03, 12.97),
+    Cubic(14.323, 13.263, 14.323, 13.737, 14.03, 14.03),
+    Cubic(13.737, 14.323, 13.263, 14.323, 12.97, 14.03),
+    Line(9.87, 10.93),
+    Cubic(9.577, 10.637, 9.577, 10.163, 9.87, 9.87),
+    Cubic(10.163, 9.577, 10.637, 9.577, 10.93, 9.87),
+    Close,
+];
+
+/// Playing row marker.
 pub const MARK_PLAYING: &[Shape] = &[Shape::Path {
-    cmds: &[Move(5.0, 4.0), Line(5.0, 12.0), Line(12.0, 8.0), Close],
+    cmds: MARK_PLAYING_PATH,
     stroke: 0.0,
 }];
 
-pub const MARK_PAUSED: &[Shape] = &[
-    Shape::Rect {
-        x: 5.0,
-        y: 4.0,
-        w: 2.0,
-        h: 8.0,
-    },
-    Shape::Rect {
-        x: 9.0,
-        y: 4.0,
-        w: 2.0,
-        h: 8.0,
-    },
+const MARK_PLAYING_PATH: &[PathCmd] = &[
+    Move(6.817, 4.59),
+    Line(10.928, 7.057),
+    Cubic(11.64, 7.484, 11.64, 8.516, 10.928, 8.943),
+    Line(6.817, 11.41),
+    Cubic(6.018, 11.889, 5.0, 11.313, 5.0, 10.381),
+    Line(5.0, 5.619),
+    Cubic(5.0, 4.687, 6.018, 4.111, 6.817, 4.59),
+    Close,
 ];
 
-/// 7×4 sort arrows.
-pub const SORT_ASC: &[Shape] = &[Shape::Path {
-    cmds: &[Move(0.0, 4.0), Line(3.5, 0.0), Line(7.0, 4.0), Close],
+/// Paused row marker.
+pub const MARK_PAUSED: &[Shape] = &[Shape::Path {
+    cmds: MARK_PAUSED_PATH,
     stroke: 0.0,
 }];
+
+const MARK_PAUSED_PATH: &[PathCmd] = &[
+    Move(5.8, 4.0),
+    Line(6.2, 4.0),
+    Cubic(6.642, 4.0, 7.0, 4.358, 7.0, 4.8),
+    Line(7.0, 11.2),
+    Cubic(7.0, 11.642, 6.642, 12.0, 6.2, 12.0),
+    Line(5.8, 12.0),
+    Cubic(5.358, 12.0, 5.0, 11.642, 5.0, 11.2),
+    Line(5.0, 4.8),
+    Cubic(5.0, 4.358, 5.358, 4.0, 5.8, 4.0),
+    Close,
+    Move(9.8, 4.0),
+    Line(10.2, 4.0),
+    Cubic(10.642, 4.0, 11.0, 4.358, 11.0, 4.8),
+    Line(11.0, 11.2),
+    Cubic(11.0, 11.642, 10.642, 12.0, 10.2, 12.0),
+    Line(9.8, 12.0),
+    Cubic(9.358, 12.0, 9.0, 11.642, 9.0, 11.2),
+    Line(9.0, 4.8),
+    Cubic(9.0, 4.358, 9.358, 4.0, 9.8, 4.0),
+    Close,
+];
+
+/// 7×4 sort arrows (slightly rounded).
+pub const SORT_ASC: &[Shape] = &[Shape::Path {
+    cmds: SORT_ASC_PATH,
+    stroke: 0.0,
+}];
+
+const SORT_ASC_PATH: &[PathCmd] = &[
+    Move(0.871, 3.005),
+    Line(3.048, 0.516),
+    Cubic(3.288, 0.243, 3.712, 0.243, 3.952, 0.516),
+    Line(6.129, 3.005),
+    Cubic(6.469, 3.393, 6.193, 4.0, 5.678, 4.0),
+    Line(1.322, 4.0),
+    Cubic(0.807, 4.0, 0.531, 3.393, 0.871, 3.005),
+    Close,
+];
 
 pub const SORT_DESC: &[Shape] = &[Shape::Path {
-    cmds: &[Move(0.0, 0.0), Line(7.0, 0.0), Line(3.5, 4.0), Close],
+    cmds: SORT_DESC_PATH,
     stroke: 0.0,
 }];
 
-/// 12×12 size grip.
+const SORT_DESC_PATH: &[PathCmd] = &[
+    Move(1.322, 0.0),
+    Line(5.678, 0.0),
+    Cubic(6.193, 0.0, 6.469, 0.607, 6.129, 0.995),
+    Line(3.952, 3.484),
+    Cubic(3.712, 3.757, 3.288, 3.757, 3.048, 3.484),
+    Line(0.871, 0.995),
+    Cubic(0.531, 0.607, 0.807, 0.0, 1.322, 0.0),
+    Close,
+];
+
+/// 12×12 size grip: six round dots.
 pub const SIZE_GRIP: &[Shape] = &[
-    Shape::Rect {
-        x: 9.0,
-        y: 9.0,
-        w: 2.0,
-        h: 2.0,
+    Shape::Circle {
+        cx: 10.0,
+        cy: 10.0,
+        r: 1.0,
+        stroke: 0.0,
     },
-    Shape::Rect {
-        x: 9.0,
-        y: 5.0,
-        w: 2.0,
-        h: 2.0,
+    Shape::Circle {
+        cx: 10.0,
+        cy: 6.0,
+        r: 1.0,
+        stroke: 0.0,
     },
-    Shape::Rect {
-        x: 5.0,
-        y: 9.0,
-        w: 2.0,
-        h: 2.0,
+    Shape::Circle {
+        cx: 6.0,
+        cy: 10.0,
+        r: 1.0,
+        stroke: 0.0,
     },
-    Shape::Rect {
-        x: 9.0,
-        y: 1.0,
-        w: 2.0,
-        h: 2.0,
+    Shape::Circle {
+        cx: 10.0,
+        cy: 2.0,
+        r: 1.0,
+        stroke: 0.0,
     },
-    Shape::Rect {
-        x: 5.0,
-        y: 5.0,
-        w: 2.0,
-        h: 2.0,
+    Shape::Circle {
+        cx: 6.0,
+        cy: 6.0,
+        r: 1.0,
+        stroke: 0.0,
     },
-    Shape::Rect {
-        x: 1.0,
-        y: 9.0,
-        w: 2.0,
-        h: 2.0,
+    Shape::Circle {
+        cx: 2.0,
+        cy: 10.0,
+        r: 1.0,
+        stroke: 0.0,
     },
 ];
 
-/// Menu / combo check mark (16×16 grid).
+/// Menu / combo check mark (16×16 grid, 1.3 px, round caps and join).
 pub const CHECK: &[Shape] = &[Shape::Path {
-    cmds: &[Move(3.5, 8.0), Line(6.5, 11.0), Line(12.5, 5.0)],
-    stroke: 1.2,
+    cmds: CHECK_PATH,
+    stroke: 0.0,
 }];
 
-/// Checkbox tick inside a 13×13 box, 1.5 px line.
+const CHECK_PATH: &[PathCmd] = &[
+    Move(4.21, 7.79),
+    Line(6.5, 10.081),
+    Line(11.79, 4.79),
+    Cubic(12.044, 4.537, 12.456, 4.537, 12.71, 4.79),
+    Cubic(12.963, 5.044, 12.963, 5.456, 12.71, 5.71),
+    Line(6.96, 11.46),
+    Cubic(6.706, 11.713, 6.294, 11.713, 6.04, 11.46),
+    Line(3.29, 8.71),
+    Cubic(3.037, 8.456, 3.037, 8.044, 3.29, 7.79),
+    Cubic(3.544, 7.537, 3.956, 7.537, 4.21, 7.79),
+    Close,
+];
+
+/// Checkbox tick inside a 13×13 box, 1.5 px.
 pub const CHECKBOX_TICK: &[Shape] = &[Shape::Path {
-    cmds: &[Move(2.5, 6.5), Line(5.2, 9.2), Line(10.5, 3.8)],
-    stroke: 1.5,
+    cmds: CHECKBOX_TICK_PATH,
+    stroke: 0.0,
 }];
+
+const CHECKBOX_TICK_PATH: &[PathCmd] = &[
+    Move(3.53, 6.22),
+    Line(5.4, 8.089),
+    Line(9.67, 3.82),
+    Cubic(9.963, 3.527, 10.437, 3.527, 10.73, 3.82),
+    Cubic(11.023, 4.113, 11.023, 4.587, 10.73, 4.88),
+    Line(5.93, 9.68),
+    Cubic(5.637, 9.973, 5.163, 9.973, 4.87, 9.68),
+    Line(2.47, 7.28),
+    Cubic(2.177, 6.987, 2.177, 6.513, 2.47, 6.22),
+    Cubic(2.763, 5.927, 3.237, 5.927, 3.53, 6.22),
+    Close,
+];
 
 /// Application logo: filled square (draw in the theme colour)…
 pub const LOGO_SQUARE: &[Shape] = &[Shape::Rect {

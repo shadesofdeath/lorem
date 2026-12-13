@@ -1037,6 +1037,9 @@ impl Gui {
     fn apply_titlebar(&self) {
         let t = &self.ctl.u.t;
         self.main.set_titlebar_theme(t.dark, Some(t.caption));
+        // Native menus (the tray menu) follow the effective theme too; this
+        // runs at start-up, on View › Theme and when Windows' mode changes.
+        crate::sys::darkmode::set_native_menus_dark(t.dark);
     }
 
     fn set_scale(&mut self, scale: f32) {

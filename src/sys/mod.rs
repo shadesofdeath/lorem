@@ -9,6 +9,7 @@ pub mod ape;
 pub mod clipboard;
 pub mod com;
 pub mod d2d;
+pub mod darkmode;
 pub mod dialogs;
 pub mod dragdrop;
 pub mod edit;

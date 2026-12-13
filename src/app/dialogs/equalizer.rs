@@ -27,12 +27,12 @@ use crate::sys::edit::Edit;
 use crate::sys::window::{self, Event, Mods, MouseButton, WindowId};
 use crate::sys::SysResult;
 use crate::ui::draw::{font, Ctx, BASE_PX, W_REGULAR};
+use crate::ui::layout::{SliderParts, SLIDER_THUMB};
 use crate::ui::menu::{Item, Menu, Outcome};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{
-    self, CheckLook, ComboLook, BUTTON_GAP, BUTTON_H, CHECK_BOX, EDIT_H,
+    self, CheckLook, ComboLook, SliderLook, ThumbState, BUTTON_GAP, BUTTON_H, CHECK_BOX, EDIT_H,
 };
-use crate::ui::widgets::toolbar::ThumbState;
 use crate::util::text::natural_cmp;
 use crate::{i18n, t};
 
@@ -84,15 +84,15 @@ const BAND_PITCH: i32 = 42;
 const COLUMN_W: i32 = 42;
 /// The Preamp label may be wider than its column.
 const PREAMP_LABEL_W: i32 = 64;
-/// The seekbar's parts turned upright (§7.3: track 4, thumb 8×18): track at
-/// x + 10, thumb 18×8 at x + 3.
+/// The seekbar's parts turned upright (§7.3): track 4 px wide at x + 10, the
+/// round 18 px thumb at x + 3 (centred on the track).
 const TRACK_X: i32 = 10;
 const TRACK_W: i32 = 4;
 const THUMB_X: i32 = 3;
-const THUMB_W: i32 = 18;
-const THUMB_H: i32 = 8;
-/// The keyboard focus frame lies this far outside the slider.
-const FOCUS_OUT: i32 = 2;
+/// The keyboard focus ring around the thumb stays within this distance of
+/// the slider's rectangle.
+#[cfg(test)]
+const FOCUS_OUT: i32 = 3;
 
 const NAME_ID: u16 = 260;
 const EN_SETFOCUS: u16 = 0x0100;
@@ -279,18 +279,8 @@ fn combo_step(selected: Option<usize>, n: usize, vk: u32) -> Option<usize> {
     (Some(next) != selected).then_some(next)
 }
 
-/// Parts of a vertical slider: track 4 px wide over the full height, thumb
-/// 18×8 travelling so its centre spans the track (+12 dB at the top), and the
-/// fill from the 0 dB point to the thumb centre.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct VParts {
-    track: Rect,
-    fill: Rect,
-    thumb: Rect,
-}
-
 fn travel(hit: Rect, s: f32) -> i32 {
-    (hit.h - px(THUMB_H, s)).max(0)
+    (hit.h - px(SLIDER_THUMB, s)).max(0)
 }
 
 /// 0 at +12 dB (top) … 1 at −12 dB (bottom).
@@ -298,9 +288,11 @@ fn frac(db: f32) -> f32 {
     (MAX_GAIN_DB - clamp_db(db)) / (2.0 * MAX_GAIN_DB)
 }
 
+/// The round thumb's square (it stays inside the slider: +12 dB at the top).
 fn thumb_rect(hit: Rect, db: f32, s: f32) -> Rect {
     let y = hit.y + (travel(hit, s) as f32 * frac(db)).round() as i32;
-    Rect::new(hit.x + px(THUMB_X, s), y, px(THUMB_W, s), px(THUMB_H, s))
+    let d = px(SLIDER_THUMB, s);
+    Rect::new(hit.x + px(THUMB_X, s), y, d, d)
 }
 
 /// The value (on the 0.5 dB grid) of a thumb whose top edge is at `top`.
@@ -309,17 +301,21 @@ fn db_at(hit: Rect, top: i32, s: f32) -> f32 {
     snap_db(MAX_GAIN_DB - f * 2.0 * MAX_GAIN_DB)
 }
 
-fn vparts(hit: Rect, db: f32, s: f32) -> VParts {
+/// Parts of a vertical slider: the track 4 px wide over the full height, the
+/// round thumb travelling inside the slider, and the fill from the 0 dB point
+/// to the thumb's centre (`thumb` and `knob` are the same square).
+fn vparts(hit: Rect, db: f32, s: f32) -> SliderParts {
     let track = Rect::new(hit.x + px(TRACK_X, s), hit.y, px(TRACK_W, s), hit.h);
-    let thumb = thumb_rect(hit, db, s);
-    let half = thumb.h / 2;
+    let knob = thumb_rect(hit, db, s);
+    let half = knob.h / 2;
     let zero = thumb_rect(hit, 0.0, s).y + half;
-    let centre = thumb.y + half;
+    let centre = knob.y + half;
     let (a, b) = (zero.min(centre), zero.max(centre));
-    VParts {
+    SliderParts {
         track,
+        thumb: knob,
         fill: Rect::new(track.x, a, track.w, b - a),
-        thumb,
+        knob,
     }
 }
 
@@ -1381,37 +1377,13 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
         } else {
             ThumbState::Normal
         };
-        draw_vslider(&cx, l.sliders[i], p.values[i], st);
-        if p.slider_focus == Some(i) {
-            draw_focus(&cx, l.sliders[i].inset_all(-px(FOCUS_OUT, s)));
-        }
+        let look = SliderLook {
+            thumb: st,
+            focused: p.slider_focus == Some(i),
+            hide_disabled_thumb: false,
+        };
+        controls::draw_slider_parts(&cx, &vparts(l.sliders[i], p.values[i], s), look);
         c.text(&format_db(p.values[i]), l.values[i], &value_style);
-    }
-}
-
-/// Track `slider.track`, fill `accent`; thumb `accent`, hover `accent.hover`,
-/// dragged `accent.pressed` (§7.6 "Slider başparmağı").
-fn draw_vslider(cx: &Ctx, hit: Rect, db: f32, st: ThumbState) {
-    let t = cx.t;
-    let parts = vparts(hit, db, cx.s);
-    cx.c.fill(parts.track, t.slider_track);
-    cx.c.fill(parts.fill, t.accent);
-    let thumb = match st {
-        ThumbState::Normal => t.accent,
-        ThumbState::Hover => t.accent_hover,
-        ThumbState::Drag => t.accent_pressed,
-        ThumbState::Disabled => t.slider_disabled,
-    };
-    cx.c.fill(parts.thumb, thumb);
-}
-
-/// Keyboard focus rectangle (§7.1 `focus`: light 1 px dotted, dark 1 px solid
-/// `accent`).
-fn draw_focus(cx: &Ctx, r: Rect) {
-    if cx.t.focus_dotted {
-        cx.c.dotted_frame(r, cx.t.focus);
-    } else {
-        cx.c.frame(r, cx.t.accent, 1);
     }
 }
 
@@ -1496,7 +1468,7 @@ mod tests {
     fn slider_values_map_to_positions_and_back() {
         for s in [1.0f32, 1.25, 1.5, 2.0] {
             let hit = Rect::new(px(97, s), px(SLIDER_Y, s), px(SLIDER_W, s), px(SLIDER_H, s));
-            let th = px(THUMB_H, s);
+            let th = px(SLIDER_THUMB, s);
             // +12 at the top, −12 at the bottom, 0 dB in the middle.
             assert_eq!(thumb_rect(hit, MAX_GAIN_DB, s).y, hit.y, "{s}");
             assert_eq!(
@@ -1532,20 +1504,24 @@ mod tests {
     #[test]
     fn vertical_slider_parts_at_96_dpi() {
         let hit = Rect::new(139, 73, 24, 140);
+        // The 18 px thumb travels over 122 px.
         let p = vparts(hit, 0.0, 1.0);
         assert_eq!(p.track, Rect::new(149, 73, 4, 140));
-        assert_eq!(p.thumb, Rect::new(142, 139, 18, 8));
+        assert_eq!(p.knob, Rect::new(142, 134, 18, 18));
         assert_eq!(p.fill.h, 0, "no fill at 0 dB");
-        // +3.5 dB: thumb at 73 + round(132 × 8.5 / 24) = 120; fill up from 143.
+        // +3.5 dB: thumb at 73 + round(122 × 8.5 / 24) = 116; fill up from 143.
         let p = vparts(hit, 3.5, 1.0);
-        assert_eq!(p.thumb, Rect::new(142, 120, 18, 8));
-        assert_eq!(p.fill, Rect::new(149, 124, 4, 19));
+        assert_eq!(p.knob, Rect::new(142, 116, 18, 18));
+        assert_eq!(p.fill, Rect::new(149, 125, 4, 18));
         // −3 dB: the fill runs down from the 0 dB point to the thumb centre.
         let p = vparts(hit, -3.0, 1.0);
-        assert_eq!(p.thumb, Rect::new(142, 156, 18, 8));
-        assert_eq!(p.fill, Rect::new(149, 143, 4, 17));
+        assert_eq!(p.knob, Rect::new(142, 149, 18, 18));
+        assert_eq!(p.fill, Rect::new(149, 143, 4, 15));
         let p = vparts(hit, MAX_GAIN_DB, 1.0);
-        assert_eq!(p.fill, Rect::new(149, 77, 4, 66));
+        assert_eq!(p.knob.y, hit.y);
+        assert_eq!(p.fill, Rect::new(149, 82, 4, 61));
+        // The thumb is centred on the track.
+        assert_eq!(p.knob.x + p.knob.w / 2, p.track.x + p.track.w / 2);
     }
 
     #[test]

@@ -38,11 +38,11 @@ use crate::sys::edit::Edit;
 use crate::sys::mmdevice::DeviceInfo;
 use crate::sys::window::{Mods, WindowId};
 use crate::ui::draw::{Ctx, W_REGULAR, W_SEMIBOLD};
-use crate::ui::layout::{slider_frac_at, slider_parts};
+use crate::ui::layout::slider_frac_at;
 use crate::ui::menu::{Item, Menu};
 use crate::ui::widgets::controls::{
-    self, ButtonLook, CheckLook, ComboLook, BUTTON_H, BUTTON_MIN_W, BUTTON_PAD, CHECK_BOX,
-    CHECK_ROW, EDIT_H,
+    self, ButtonLook, CheckLook, ComboLook, SliderLook, ThumbState, BUTTON_H, BUTTON_MIN_W,
+    BUTTON_PAD, CHECK_BOX, CHECK_ROW, EDIT_H,
 };
 
 /// Height of a title, a line of text and a read-only value.
@@ -1250,37 +1250,24 @@ impl FormPage {
     /// Track, fill up to the thumb, thumb (`accent`, hover / drag shades;
     /// disabled: no fill and a `slider.disabled` thumb at the value) and the
     /// focus frame 2 px outside the thumb.
+    /// The shared WinUI-style slider (`controls::draw_slider`), as in the
+    /// toolbar, the Equalizer and the Speed window.
     fn paint_slider(&self, cx: &Ctx, hit: Rect, frac: f32, row: usize, enabled: bool, focus: bool) {
-        let t = cx.t;
-        let parts = slider_parts(hit, frac, cx.s);
-        cx.c.fill(parts.track, t.slider_track);
-        if enabled {
-            cx.c.fill(parts.fill, t.accent);
-        }
         let thumb = if !enabled {
-            t.slider_disabled
+            ThumbState::Disabled
         } else if self.drag == Some(row) {
-            t.accent_pressed
+            ThumbState::Drag
         } else if self.hover == Some(Target::row(row)) {
-            t.accent_hover
+            ThumbState::Hover
         } else {
-            t.accent
+            ThumbState::Normal
         };
-        cx.c.fill(parts.thumb, thumb);
-        if focus && enabled {
-            let th = parts.thumb;
-            let fr = Rect::new(
-                th.x - cx.px(2),
-                th.y - cx.px(2),
-                th.w + cx.px(4),
-                th.h + cx.px(4),
-            );
-            if t.focus_dotted {
-                cx.c.dotted_frame(fr, t.focus);
-            } else {
-                cx.c.frame(fr, t.accent, 1);
-            }
-        }
+        let look = SliderLook {
+            thumb,
+            focused: focus && enabled,
+            hide_disabled_thumb: false,
+        };
+        controls::draw_slider(cx, hit, frac, look);
     }
 }
 

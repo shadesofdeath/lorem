@@ -25,7 +25,7 @@ use crate::sys::window::WindowId;
 use crate::sys::SysResult;
 use crate::ui::icons;
 use crate::ui::paint::button_enabled;
-use crate::ui::tokens::{Tokens, DEFAULT_ACCENT};
+use crate::ui::tokens::Tokens;
 use crate::util::text::fnv1a64;
 use crate::{log_debug, log_warn};
 
@@ -404,7 +404,7 @@ pub fn progress_calls(
 /// light one (the icon colours of the dark and light themes).
 pub fn icon_color(light_taskbar: bool) -> Color {
     if light_taskbar {
-        Tokens::light(DEFAULT_ACCENT).icon
+        Tokens::light().icon
     } else {
         Tokens::dark().icon
     }
@@ -1264,7 +1264,7 @@ mod tests {
     #[test]
     fn icon_colours_follow_the_taskbar() {
         assert_eq!(icon_color(false), Tokens::dark().icon);
-        assert_eq!(icon_color(true), Tokens::light(DEFAULT_ACCENT).icon);
+        assert_eq!(icon_color(true), Tokens::light().icon);
         assert_ne!(icon_color(false), icon_color(true));
     }
 

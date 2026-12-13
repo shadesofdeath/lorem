@@ -1,4 +1,5 @@
-//! Menu bar (§7.3: 20 px, item padding 0 7, 1 px border on hover/press, left gap 2).
+//! Menu bar (§7.3: 20 px, item padding 0 7, left gap 2; hover / open items get
+//! a rounded background with a 1 px border in the same family).
 
 use crate::geom::{px, Rect};
 use crate::i18n::Lang;
@@ -105,17 +106,12 @@ pub fn draw(
 ) {
     let t = cx.t;
     cx.c.fill(bar, t.menubar_bg);
+    let rad = cx.radius();
     for (i, (r, (label, mn))) in items.iter().zip(labels.iter()).enumerate() {
         match state(i) {
             ItemState::Normal => {}
-            ItemState::Hover => {
-                cx.c.fill(*r, t.hover_chrome);
-                cx.c.frame(*r, t.hover_chrome_border, 1);
-            }
-            ItemState::Open => {
-                cx.c.fill(*r, t.pressed);
-                cx.c.frame(*r, t.pressed_border, 1);
-            }
+            ItemState::Hover => cx.round_box(*r, rad, t.hover_chrome, t.hover_chrome_border),
+            ItemState::Open => cx.round_box(*r, rad, t.pressed, t.pressed_border),
         }
         let style = cx
             .style(t.text)

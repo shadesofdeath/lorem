@@ -221,6 +221,31 @@ fn update_notice_hover(c: &mut Controller, g: &Gfx) {
     }
 }
 
+/// Faz 18: the pointer over the volume slider (the thumb's dot grows).
+fn volume_hover(c: &mut Controller, g: &Gfx) {
+    let r = c.f.toolbar.volume;
+    c.mouse_move(g, r.x + r.w / 2, r.y + r.h / 2, Mods::NONE);
+}
+
+/// Faz 18: a slider pressed and dragged, the button still down (the thumb's
+/// dot shrinks, `accent.pressed`).
+fn slider_drag(c: &mut Controller, g: &Gfx, r: lorem::geom::Rect, from: i32, to: i32) {
+    let y = r.y + r.h / 2;
+    c.mouse_move(g, r.x + from, y, Mods::NONE);
+    c.mouse_down(g, MouseButton::Left, r.x + from, y, Mods::NONE, false);
+    c.mouse_move(g, r.x + to, y, Mods::NONE);
+}
+
+fn seek_drag(c: &mut Controller, g: &Gfx) {
+    let r = c.f.toolbar.seek;
+    slider_drag(c, g, r, r.w / 3, r.w / 2);
+}
+
+fn volume_drag(c: &mut Controller, g: &Gfx) {
+    let r = c.f.toolbar.volume;
+    slider_drag(c, g, r, r.w / 2, r.w / 3);
+}
+
 /// (file name, matrix entry it starts from, script).
 pub const SCRIPTS: &[(&str, &str, Script)] = &[
     (
@@ -277,6 +302,16 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
         update_notice_hover,
     ),
     ("b-light-script-update", "b-light-playing", update_notice),
+    (
+        "a-light-script-volume-hover",
+        "a-light-playing",
+        volume_hover,
+    ),
+    ("a-dark-script-volume-hover", "a-dark-playing", volume_hover),
+    ("a-light-script-seek-drag", "a-light-playing", seek_drag),
+    ("a-dark-script-seek-drag", "a-dark-playing", seek_drag),
+    ("a-light-script-volume-drag", "a-light-playing", volume_drag),
+    ("a-dark-script-volume-drag", "a-dark-playing", volume_drag),
 ];
 
 pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
