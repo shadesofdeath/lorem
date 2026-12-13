@@ -4,4 +4,5 @@ pub mod discord;
 pub mod lastfm;
 pub mod listenbrainz;
 pub mod scrobble;
+pub mod similar;
 pub mod update;

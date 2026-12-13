@@ -13,14 +13,17 @@ pub mod audio;
 pub mod build_info;
 pub mod config;
 pub mod geom;
+pub mod health;
 pub mod i18n;
 pub mod integrations;
 pub mod library;
 pub mod lyrics;
 pub mod net;
 pub mod playlist;
+pub mod plugins;
 pub mod radio;
 pub mod tags;
+pub mod transcode;
 pub mod ui;
 pub mod util;
 
