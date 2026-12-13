@@ -1,11 +1,13 @@
 //! Developer tasks: `cargo xtask <command>`.
 //!
+//! * `gen-fixtures [--many N] [--out DIR]` — test audio files (tagged WAVs for scans).
 //! * `icon` — render the logo with WIC/Direct2D and pack `res/lorem.ico`.
 //! * `snapshots [dir] [filter]` — render the §20.4 snapshot review matrix.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod fixtures;
 mod icon;
 mod snapshots;
 
@@ -19,10 +21,11 @@ fn main() -> ExitCode {
     let cmd = args.first().map(String::as_str).unwrap_or("");
     let rest = if args.len() > 1 { &args[1..] } else { &[][..] };
     let result = match cmd {
+        "gen-fixtures" => fixtures::run(&repo_root(), rest),
         "icon" => icon::run(&repo_root(), rest),
         "snapshots" => snapshots::run(&repo_root(), rest),
         _ => {
-            eprintln!("usage: cargo xtask <icon|snapshots>");
+            eprintln!("usage: cargo xtask <gen-fixtures|icon|snapshots>");
             Err("unknown command".to_string())
         }
     };

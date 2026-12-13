@@ -544,8 +544,10 @@ fn styles(kind: WindowKind) -> (WINDOW_STYLE, WINDOW_EX_STYLE, PCWSTR) {
         ),
         WindowKind::Dialog { resizable } => {
             let mut s = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+            // Resizable dialogs keep only the close button: an owned window
+            // has no minimize, and a lone maximize box draws a disabled one.
             if resizable {
-                s |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+                s |= WS_THICKFRAME;
             }
             (s, WS_EX_CONTROLPARENT, CLASS_WINDOW)
         }

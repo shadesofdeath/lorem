@@ -1,0 +1,542 @@
+//! Library service (§10): the database behind two background threads.
+//!
+//! * The writer thread owns the scanning connection: folder changes, scans (at
+//!   startup, on Rescan, on watcher batches), play counts and ratings.
+//! * The reader thread answers searches, autoplaylist queries, folder lists,
+//!   statistics and counts on its own connection (WAL lets both run at once).
+//!
+//! Results come back as [`LibEvent`]s; the UI is woken with `APP_LIBRARY`.
+
+use crate::library::db::{Db, Folder, Stats};
+use crate::library::query;
+use crate::library::scan::{self, Progress, ScanResult};
+use crate::library::track::TrackInfo;
+use crate::library::watch::{Changes, LibraryWatcher};
+use crate::sys::window::Poster;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+/// `WM_APP` message id: library results are waiting in [`Library::take`].
+pub const APP_LIBRARY: u32 = 4;
+/// Missing files are removed after this many days (§10.2).
+const PURGE_DAYS: i64 = 30;
+
+/// What the library reports back to the UI.
+#[derive(Debug)]
+pub enum LibEvent {
+    /// Scan progress (`Scanning library… done / total`).
+    Progress(Progress),
+    /// A scan or a watcher batch finished.
+    Scanned(ScanResult),
+    /// Library contents changed: autoplaylists and counts are stale.
+    Changed,
+    Folders(Vec<Folder>),
+    Counts(u64, u64),
+    /// Results of [`Library::search`] number `seq`.
+    Search {
+        seq: u64,
+        result: Result<Vec<TrackInfo>, String>,
+    },
+    /// New contents of autoplaylist `playlist` (file id).
+    Auto {
+        playlist: u32,
+        result: Result<Vec<TrackInfo>, String>,
+    },
+    /// Play statistics for tracks shown in playlists (`path#subsong` keys).
+    Stats(HashMap<String, Stats>),
+    /// Something failed (status bar message).
+    Error(String),
+}
+
+enum WriteCmd {
+    Rescan,
+    AddFolder(String),
+    RemoveFolder(String),
+    SetWatch(bool),
+    Batch(Changes),
+    RecordPlay { key: String, when: i64 },
+    SetRating { keys: Vec<String>, rating: u8 },
+    Quit,
+}
+
+enum ReadCmd {
+    Search {
+        seq: u64,
+        query: String,
+        order: Option<(String, bool)>,
+    },
+    Auto {
+        playlist: u32,
+        query: String,
+        sort: String,
+    },
+    Folders,
+    Counts,
+    Stats(Vec<String>),
+    Quit,
+}
+
+/// Handle owned by the UI thread.
+pub struct Library {
+    write: Sender<WriteCmd>,
+    read: Sender<ReadCmd>,
+    events: Receiver<LibEvent>,
+    writer_thread: Option<JoinHandle<()>>,
+    reader_thread: Option<JoinHandle<()>>,
+    cancel: Arc<AtomicBool>,
+    /// Set while an `APP_LIBRARY` wake-up is queued.
+    posted: Arc<AtomicBool>,
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Sends an event and wakes the UI once per burst.
+#[derive(Clone)]
+struct Out {
+    tx: Sender<LibEvent>,
+    poster: Option<Poster>,
+    posted: Arc<AtomicBool>,
+}
+
+impl Out {
+    fn send(&self, e: LibEvent) {
+        if self.tx.send(e).is_ok() && !self.posted.swap(true, Ordering::AcqRel) {
+            if let Some(p) = &self.poster {
+                p.post(APP_LIBRARY, 0, 0);
+            }
+        }
+    }
+}
+
+impl Library {
+    /// Opens `db_path` on two threads and starts the startup work (purge,
+    /// incremental rescan, watchers). `poster` wakes the UI (none in tests).
+    pub fn start(db_path: &Path, poster: Option<Poster>) -> Library {
+        let (wtx, wrx) = mpsc::channel::<WriteCmd>();
+        let (rtx, rrx) = mpsc::channel::<ReadCmd>();
+        let (etx, erx) = mpsc::channel::<LibEvent>();
+        let posted = Arc::new(AtomicBool::new(false));
+        let out = Out {
+            tx: etx,
+            poster,
+            posted: Arc::clone(&posted),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        // The reader opens the database once the writer has created / migrated it.
+        let (ready_tx, ready_rx) = mpsc::channel::<()>();
+        let (path_w, out_w, cancel_w, wtx_w) = (
+            db_path.to_path_buf(),
+            out.clone(),
+            Arc::clone(&cancel),
+            wtx.clone(),
+        );
+        let writer_thread = std::thread::Builder::new()
+            .name("lorem-library".into())
+            .spawn(move || writer(&path_w, wrx, wtx_w, out_w, cancel_w, ready_tx))
+            .ok();
+        let (path_r, out_r) = (db_path.to_path_buf(), out);
+        let reader_thread = std::thread::Builder::new()
+            .name("lorem-library-read".into())
+            .spawn(move || {
+                // Err: the writer could not open the database (or never ran).
+                if ready_rx.recv().is_ok() {
+                    reader(&path_r, rrx, out_r);
+                }
+            })
+            .ok();
+        Library {
+            write: wtx,
+            read: rtx,
+            events: erx,
+            writer_thread,
+            reader_thread,
+            cancel,
+            posted,
+        }
+    }
+
+    /// Everything reported since the last call (re-arms the UI wake-up).
+    pub fn take(&self) -> Vec<LibEvent> {
+        self.posted.store(false, Ordering::Release);
+        self.events.try_iter().collect()
+    }
+
+    pub fn rescan(&self) {
+        let _ = self.write.send(WriteCmd::Rescan);
+    }
+
+    pub fn add_folder(&self, path: &Path) {
+        let _ = self
+            .write
+            .send(WriteCmd::AddFolder(path.to_string_lossy().into_owned()));
+    }
+
+    pub fn remove_folder(&self, path: &str) {
+        let _ = self.write.send(WriteCmd::RemoveFolder(path.to_string()));
+    }
+
+    /// "Watch for changes" for every folder.
+    pub fn set_watch(&self, on: bool) {
+        let _ = self.write.send(WriteCmd::SetWatch(on));
+    }
+
+    pub fn record_play(&self, key: String, when: i64) {
+        let _ = self.write.send(WriteCmd::RecordPlay { key, when });
+    }
+
+    pub fn set_rating(&self, keys: Vec<String>, rating: u8) {
+        let _ = self.write.send(WriteCmd::SetRating { keys, rating });
+    }
+
+    pub fn search(&self, seq: u64, query: &str, order: Option<(String, bool)>) {
+        let _ = self.read.send(ReadCmd::Search {
+            seq,
+            query: query.to_string(),
+            order,
+        });
+    }
+
+    pub fn autoplaylist(&self, playlist: u32, query: &str, sort: &str) {
+        let _ = self.read.send(ReadCmd::Auto {
+            playlist,
+            query: query.to_string(),
+            sort: sort.to_string(),
+        });
+    }
+
+    pub fn request_folders(&self) {
+        let _ = self.read.send(ReadCmd::Folders);
+    }
+
+    pub fn request_counts(&self) {
+        let _ = self.read.send(ReadCmd::Counts);
+    }
+
+    pub fn request_stats(&self, keys: Vec<String>) {
+        if !keys.is_empty() {
+            let _ = self.read.send(ReadCmd::Stats(keys));
+        }
+    }
+}
+
+impl Drop for Library {
+    /// Stops a running scan, closes the reader, then the writer: the writer's
+    /// connection is the last one, so the log is folded into the database file.
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        let _ = self.read.send(ReadCmd::Quit);
+        if let Some(h) = self.reader_thread.take() {
+            let _ = h.join();
+        }
+        let _ = self.write.send(WriteCmd::Quit);
+        if let Some(h) = self.writer_thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Sort field and direction of an autoplaylist (`"artist"`, `"year desc"`).
+pub fn parse_sort(sort: &str) -> Result<Option<(String, bool)>, String> {
+    let s = sort.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let lower = s.to_lowercase();
+    let (field, desc) = match lower.strip_suffix(" desc") {
+        Some(f) => (f.trim().to_string(), true),
+        None => match lower.strip_suffix(" asc") {
+            Some(f) => (f.trim().to_string(), false),
+            None => (lower.clone(), false),
+        },
+    };
+    if query::order_by(&field, desc).is_none() {
+        return Err(format!("unknown sort field: {field}"));
+    }
+    Ok(Some((field, desc)))
+}
+
+fn roots_of(folders: &[Folder]) -> Vec<PathBuf> {
+    folders.iter().map(|f| PathBuf::from(&f.path)).collect()
+}
+
+/// Restarts the folder watcher on the watched folders and reports the list.
+fn restart_watch(db: &Db, watcher: &mut Option<LibraryWatcher>, tx: &Sender<WriteCmd>, out: &Out) {
+    let folders = db.folders().unwrap_or_default();
+    let roots: Vec<PathBuf> = folders
+        .iter()
+        .filter(|f| f.watch)
+        .map(|f| PathBuf::from(&f.path))
+        .collect();
+    if watcher
+        .as_ref()
+        .is_some_and(|w| w.roots() == roots.as_slice())
+    {
+        out.send(LibEvent::Folders(folders));
+        return;
+    }
+    // Changes still waiting for their quiet time are delivered (the watcher
+    // handles its messages in order), then the old watcher stops before the new
+    // one starts.
+    if let Some(w) = watcher.as_ref() {
+        w.flush();
+    }
+    *watcher = None;
+    if !roots.is_empty() {
+        let tx = tx.clone();
+        *watcher = Some(LibraryWatcher::start(
+            &roots,
+            Box::new(move |c| {
+                let _ = tx.send(WriteCmd::Batch(c));
+            }),
+        ));
+    }
+    out.send(LibEvent::Folders(folders));
+}
+
+fn writer(
+    path: &Path,
+    rx: Receiver<WriteCmd>,
+    tx: Sender<WriteCmd>,
+    out: Out,
+    cancel: Arc<AtomicBool>,
+    ready: Sender<()>,
+) {
+    let mut db = match Db::open(path) {
+        Ok(db) => db,
+        Err(e) => {
+            crate::log_error!("library database: {e}");
+            out.send(LibEvent::Error(format!(
+                "Library database unavailable: {e}"
+            )));
+            return;
+        }
+    };
+    let _ = ready.send(());
+    if let Err(e) = db.purge_missing(now_unix(), PURGE_DAYS) {
+        crate::log_error!("library purge: {e}");
+    }
+    let mut watcher: Option<LibraryWatcher> = None;
+    restart_watch(&db, &mut watcher, &tx, &out);
+    // Startup: bring the database up to date with changes made while closed.
+    let mut pending_scan = true;
+    loop {
+        if pending_scan {
+            pending_scan = false;
+            let roots = roots_of(&db.folders().unwrap_or_default());
+            run_scan(&mut db, &roots, &out, &cancel);
+        }
+        let Ok(cmd) = rx.recv() else {
+            break;
+        };
+        match cmd {
+            WriteCmd::Quit => break,
+            WriteCmd::Rescan => pending_scan = true,
+            WriteCmd::AddFolder(p) => {
+                let added = db.add_folder(&p, true);
+                restart_watch(&db, &mut watcher, &tx, &out);
+                match added {
+                    // Only the new folder needs reading.
+                    Ok(_) => run_scan(&mut db, &[PathBuf::from(&p)], &out, &cancel),
+                    Err(e) => out.send(LibEvent::Error(format!("Cannot add folder: {e}"))),
+                }
+            }
+            WriteCmd::RemoveFolder(p) => {
+                if let Err(e) = db.remove_folder(&p) {
+                    out.send(LibEvent::Error(format!("Cannot remove folder: {e}")));
+                }
+                restart_watch(&db, &mut watcher, &tx, &out);
+                out.send(LibEvent::Changed);
+            }
+            WriteCmd::SetWatch(on) => {
+                for f in db.folders().unwrap_or_default() {
+                    if let Err(e) = db.set_watch(&f.path, on) {
+                        crate::log_error!("library watch flag: {e}");
+                    }
+                }
+                restart_watch(&db, &mut watcher, &tx, &out);
+            }
+            WriteCmd::Batch(c) => {
+                // Lost events / recovered roots first; `update_paths` then applies
+                // renames, removals and changes (see the watcher's contract).
+                if !c.rescan.is_empty() {
+                    // Events were lost (buffer overflow) or a folder came back.
+                    run_scan(&mut db, &c.rescan, &out, &cancel);
+                }
+                if c.changed.is_empty() && c.removed.is_empty() && c.renamed.is_empty() {
+                    continue;
+                }
+                let roots = roots_of(&db.folders().unwrap_or_default());
+                match scan::update_paths(
+                    &mut db,
+                    &roots,
+                    &c.changed,
+                    &c.removed,
+                    &c.renamed,
+                    now_unix(),
+                ) {
+                    Ok(r) => {
+                        log_scan_errors(&r);
+                        out.send(LibEvent::Scanned(r));
+                        out.send(LibEvent::Changed);
+                    }
+                    Err(e) => crate::log_error!("library update: {e}"),
+                }
+            }
+            WriteCmd::RecordPlay { key, when } => {
+                if let Err(e) = db.record_play(&key, when) {
+                    crate::log_error!("play count: {e}");
+                }
+            }
+            WriteCmd::SetRating { keys, rating } => {
+                for k in keys {
+                    if let Err(e) = db.set_rating(&k, rating) {
+                        crate::log_error!("rating: {e}");
+                    }
+                }
+            }
+        }
+    }
+    drop(watcher);
+    // The reader is closed by now: fold the write-ahead log into the database.
+    if let Err(e) = db.checkpoint() {
+        crate::log_error!("library checkpoint: {e}");
+    }
+}
+
+/// Scans `roots` (library folders) with progress in the status bar.
+fn run_scan(db: &mut Db, roots: &[PathBuf], out: &Out, cancel: &AtomicBool) {
+    if roots.is_empty() {
+        out.send(LibEvent::Changed);
+        return;
+    }
+    let mut last = std::time::Instant::now();
+    let mut progress = |p: Progress| {
+        // At most ~10 updates a second reach the UI.
+        if p.done == p.total || last.elapsed().as_millis() >= 100 {
+            last = std::time::Instant::now();
+            out.send(LibEvent::Progress(p));
+        }
+    };
+    match scan::scan(db, roots, now_unix(), cancel, &mut progress) {
+        Ok(r) => {
+            log_scan_errors(&r);
+            out.send(LibEvent::Scanned(r));
+        }
+        // The application is closing.
+        Err(e) if e == scan::CANCELLED => return,
+        Err(e) => {
+            crate::log_error!("library scan: {e}");
+            out.send(LibEvent::Error(format!("Library scan failed: {e}")));
+        }
+    }
+    out.send(LibEvent::Changed);
+}
+
+/// Files and folders a scan could not read go to the log (the first few).
+fn log_scan_errors(r: &ScanResult) {
+    const SHOWN: usize = 20;
+    for (path, reason) in r.errors.iter().take(SHOWN) {
+        crate::log_error!("library scan: {path}: {reason}");
+    }
+    if r.errors.len() > SHOWN {
+        crate::log_error!(
+            "library scan: {} more unreadable files",
+            r.errors.len() - SHOWN
+        );
+    }
+}
+
+fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out) {
+    let db = match Db::open(path) {
+        Ok(db) => db,
+        Err(e) => {
+            crate::log_error!("library database (reader): {e}");
+            return;
+        }
+    };
+    while let Ok(cmd) = rx.recv() {
+        // Only the newest search matters while the user types.
+        let cmd = match cmd {
+            ReadCmd::Search { .. } => {
+                let mut last = cmd;
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        ReadCmd::Search { .. } => last = next,
+                        other => {
+                            handle_read(&db, other, &out);
+                        }
+                    }
+                }
+                last
+            }
+            other => other,
+        };
+        if matches!(cmd, ReadCmd::Quit) {
+            break;
+        }
+        handle_read(&db, cmd, &out);
+    }
+}
+
+fn run_query(db: &Db, q: &str, order: Option<(String, bool)>) -> Result<Vec<TrackInfo>, String> {
+    let compiled = query::compile(q, now_unix()).map_err(|e| e.to_string())?;
+    let order = order.as_ref().map(|(f, d)| (f.as_str(), *d));
+    Ok(db
+        .search(&compiled, order)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect())
+}
+
+fn handle_read(db: &Db, cmd: ReadCmd, out: &Out) {
+    match cmd {
+        ReadCmd::Quit => {}
+        ReadCmd::Search { seq, query, order } => {
+            let result = run_query(db, &query, order);
+            out.send(LibEvent::Search { seq, result });
+        }
+        ReadCmd::Auto {
+            playlist,
+            query,
+            sort,
+        } => {
+            let result = parse_sort(&sort).and_then(|order| run_query(db, &query, order));
+            out.send(LibEvent::Auto { playlist, result });
+        }
+        ReadCmd::Folders => match db.folders() {
+            Ok(f) => out.send(LibEvent::Folders(f)),
+            Err(e) => crate::log_error!("library folders: {e}"),
+        },
+        ReadCmd::Counts => match db.counts() {
+            Ok((t, a)) => out.send(LibEvent::Counts(t, a)),
+            Err(e) => crate::log_error!("library counts: {e}"),
+        },
+        ReadCmd::Stats(keys) => match db.stats_for(&keys) {
+            Ok(m) => out.send(LibEvent::Stats(m)),
+            Err(e) => crate::log_error!("library stats: {e}"),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sort_field_parsing() {
+        assert_eq!(parse_sort(""), Ok(None));
+        assert_eq!(parse_sort("artist"), Ok(Some(("artist".into(), false))));
+        assert_eq!(parse_sort("Year DESC"), Ok(Some(("year".into(), true))));
+        assert!(parse_sort("nonsense").is_err());
+    }
+}

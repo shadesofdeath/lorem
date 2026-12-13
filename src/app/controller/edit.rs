@@ -151,6 +151,35 @@ impl Controller {
         true
     }
 
+    /// Replaces the contents of playlist `pl` with `ids` as one undo step
+    /// (Library search › Send to playlist).
+    pub(super) fn replace_items(&mut self, pl: usize, ids: &[u32]) -> bool {
+        let Some(p) = self.m.playlists.get_mut(pl) else {
+            return false;
+        };
+        if p.items == ids {
+            return false;
+        }
+        let before = p.items.clone();
+        let map = remap::by_ids(&before, ids);
+        p.set_items(ids.to_vec());
+        p.sort = None;
+        if !ids.is_empty() {
+            p.focus = Some(0);
+            p.anchor = Some(0);
+        }
+        if let Some(h) = self.history(pl) {
+            h.record(Edit::Replace {
+                before,
+                after: ids.to_vec(),
+            });
+        }
+        self.m.remap_items(pl, &map);
+        self.player.remap_items(pl, &map);
+        self.items_changed(pl);
+        true
+    }
+
     /// Inserts `ids` into playlist `pl` at `at` (clamped); they become the selection.
     pub(super) fn insert_items(&mut self, pl: usize, at: usize, ids: &[u32]) -> Option<usize> {
         if ids.is_empty() {
@@ -193,7 +222,7 @@ impl Controller {
         }
     }
 
-    fn new_playlist_id(&self) -> u32 {
+    pub(super) fn new_playlist_id(&self) -> u32 {
         let used: Vec<u32> = self.m.playlists.iter().map(|p| p.file_id).collect();
         crate::playlist::persist::next_file_id(&used)
     }
@@ -234,6 +263,12 @@ impl Controller {
             return;
         }
         let playing = self.m.now.as_ref().map(|n| n.track);
+        let keys: Vec<String> = tracks
+            .iter()
+            .filter(|t| !t.is_stream())
+            .map(|t| t.key())
+            .collect();
+        self.want_stats(keys);
         for mut t in tracks {
             if let Some(old) = self
                 .m
@@ -986,6 +1021,7 @@ impl Controller {
             Cmd::Paste => self.fx.platform.push(Cmd::Paste),
             Cmd::RemoveDead => self.check_dead(),
             Cmd::RemoveDuplicates => self.remove_duplicates(),
+            Cmd::Rate(r) => self.rate_selection(r),
             Cmd::Undo => self.undo_redo(false),
             Cmd::Redo => self.undo_redo(true),
             Cmd::SortArtist => self.sort_preset(SortPreset::Artist),

@@ -3,8 +3,10 @@
 pub mod args;
 pub mod commands;
 pub mod controller;
+pub mod dialogs;
 pub mod fixture;
 pub mod gui;
+pub mod library;
 pub mod loader;
 pub mod menus;
 pub mod model;

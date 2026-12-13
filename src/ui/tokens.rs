@@ -111,7 +111,7 @@ impl Tokens {
             control_border: Color::hex(0xADADAD),
             control_hover_bg: Color::hex(0xE5F1FB),
             control_hover_border: Color::hex(0x0078D7),
-            search_bg: Color::hex(0xFFFFFF),
+            search_bg: Color::hex(0xE1E1E1),
             slider_track: Color::hex(0xB4B4B4),
             slider_disabled: Color::hex(0xC2C2C2),
             nowplaying_bg: Some(Color::hex(0xFFFFE1)),

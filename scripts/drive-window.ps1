@@ -10,6 +10,11 @@
   window's DPI):
     move:X,Y  click:X,Y  dblclick:X,Y  rclick:X,Y  down:X,Y  up:X,Y
     key:VK (hex or decimal)  syskey:VK  char:C  syschar:C  wait:MS  shot:FILE
+    target:TITLE   send the following steps to the process's top-level window
+                   with this title (a dialog); target:main goes back
+    type:TEXT      characters to the focused control (e.g. a dialog's EDIT)
+    fkey:VK        a key to the focused control
+    close          WM_CLOSE to the main window, then wait for the process to exit
 
 .EXAMPLE
   scripts\drive-window.ps1 -Exe target\debug\lorem.exe -Steps "click:18,10","wait:300","shot:scratch\file.png"
@@ -18,7 +23,8 @@ param(
     [string]$Exe = "target\release\lorem.exe",
     [string]$AppArgs = "--fixture demo",
     [string[]]$Steps = @(),
-    [int]$StartWaitMs = 1500
+    [int]$StartWaitMs = 1500,
+    [string]$HomeName = "lorem-drive"
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,13 +41,38 @@ public static class LoremDrive {
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT p);
     [DllImport("user32.dll")] public static extern IntPtr FindWindow(string cls, string title);
-    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lp);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, StringBuilder sb, int n);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, StringBuilder sb, int n);
+    [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint tid, ref GUITHREADINFO info);
+    [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO {
+        public int cbSize; public int flags; public IntPtr hwndActive; public IntPtr hwndFocus;
+        public IntPtr hwndCapture; public IntPtr hwndMenuOwner; public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret; public RECT rcCaret;
+    }
+    public static IntPtr Focused(IntPtr anyWindowOfThread) {
+        uint pid; uint tid = GetWindowThreadProcessId(anyWindowOfThread, out pid);
+        var gi = new GUITHREADINFO(); gi.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (!GetGUIThreadInfo(tid, ref gi)) return IntPtr.Zero;
+        return gi.hwndFocus;
+    }
+    public static IntPtr ByTitle(uint pid, string title) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p == pid && IsWindowVisible(h)) {
+                var sb = new StringBuilder(256); GetWindowText(h, sb, 256);
+                if (sb.ToString() == title) { found = h; return false; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
     public static List<IntPtr> Popups(uint pid) {
@@ -68,8 +99,9 @@ function Get-WinRect([IntPtr]$h) {
     return $r
 }
 
-function Save-Shot([IntPtr]$main, [uint32]$procId, [string]$file) {
-    $wins = @($main) + @([LoremDrive]::Popups($procId))
+function Save-Shot([IntPtr]$main, [uint32]$procId, [string]$file, [bool]$withPopups = $true) {
+    $wins = @($main)
+    if ($withPopups) { $wins += @([LoremDrive]::Popups($procId)) }
     $rects = $wins | ForEach-Object { Get-WinRect $_ }
     $left = ($rects | Measure-Object -Property Left -Minimum).Minimum
     $top = ($rects | Measure-Object -Property Top -Minimum).Minimum
@@ -98,9 +130,13 @@ function Save-Shot([IntPtr]$main, [uint32]$procId, [string]$file) {
 }
 
 $env:LOREM_NULL_OUTPUT = "1"
-$env:LOREM_HOME = Join-Path $env:TEMP "lorem-drive"
+$env:LOREM_HOME = Join-Path $env:TEMP $HomeName
 New-Item -ItemType Directory -Force $env:LOREM_HOME | Out-Null
-$proc = Start-Process -FilePath $Exe -ArgumentList $AppArgs -PassThru
+if ($AppArgs) {
+    $proc = Start-Process -FilePath $Exe -ArgumentList $AppArgs -PassThru
+} else {
+    $proc = Start-Process -FilePath $Exe -PassThru
+}
 try {
     $hwnd = [IntPtr]::Zero
     $deadline = (Get-Date).AddSeconds(10)
@@ -109,6 +145,7 @@ try {
         $hwnd = [LoremDrive]::FindWindow("LoremMainWindow", [NullString]::Value)
     }
     if ($hwnd -eq [IntPtr]::Zero) { throw "main window not found" }
+    $mainHwnd = $hwnd
     Start-Sleep -Milliseconds $StartWaitMs
     $scale = [LoremDrive]::GetDpiForWindow($hwnd) / 96.0
     function LParam([string]$xy) {
@@ -155,7 +192,40 @@ try {
             "char" { [void][LoremDrive]::PostMessage($hwnd, 0x102, [IntPtr][int][char]$arg, [IntPtr]1) }
             "syschar" { [void][LoremDrive]::PostMessage($hwnd, 0x106, [IntPtr][int][char]$arg, [IntPtr]0x20000001) }
             "wait" { Start-Sleep -Milliseconds ([int]$arg) }
-            "shot" { Start-Sleep -Milliseconds 150; Save-Shot $hwnd ([uint32]$proc.Id) $arg }
+            "shot" { Start-Sleep -Milliseconds 150; Save-Shot $hwnd ([uint32]$proc.Id) $arg ($hwnd -eq $mainHwnd) }
+            "target" {
+                if ($arg -eq "main") { $hwnd = $mainHwnd } else {
+                    $h = [IntPtr]::Zero
+                    $deadline = (Get-Date).AddSeconds(5)
+                    while ($h -eq [IntPtr]::Zero -and (Get-Date) -lt $deadline) {
+                        $h = [LoremDrive]::ByTitle([uint32]$proc.Id, $arg)
+                        if ($h -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 100 }
+                    }
+                    if ($h -eq [IntPtr]::Zero) { throw "window '$arg' not found" }
+                    $hwnd = $h
+                }
+            }
+            "type" {
+                foreach ($ch in $arg.ToCharArray()) {
+                    $f = [LoremDrive]::Focused($hwnd)
+                    if ($f -eq [IntPtr]::Zero) { $f = $hwnd }
+                    [void][LoremDrive]::PostMessage($f, 0x102, [IntPtr][int]$ch, [IntPtr]1)
+                    Start-Sleep -Milliseconds 15
+                }
+            }
+            "fkey" {
+                $vk = [Convert]::ToInt32($arg, $(if ($arg -like "0x*") { 16 } else { 10 }))
+                $f = [LoremDrive]::Focused($hwnd)
+                if ($f -eq [IntPtr]::Zero) { $f = $hwnd }
+                [void][LoremDrive]::PostMessage($f, 0x100, [IntPtr]$vk, [IntPtr]1)
+                [void][LoremDrive]::PostMessage($f, 0x101, [IntPtr]$vk, [IntPtr]0xC0000001)
+            }
+            "close" {
+                # WM_CLOSE to the main window; waits for a clean exit.
+                [void][LoremDrive]::PostMessage($mainHwnd, 0x10, [IntPtr]0, [IntPtr]0)
+                if (-not $proc.WaitForExit(10000)) { throw "the window did not close within 10 s" }
+                "closed, exit code $($proc.ExitCode)"
+            }
             default { throw "unknown step $s" }
         }
     }

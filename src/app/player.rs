@@ -89,6 +89,12 @@ impl Player {
         self.backend.is_some()
     }
 
+    /// Identity of the current play: changes whenever playback (re)starts or
+    /// moves to another track (play counts use it).
+    pub fn serial(&self) -> u64 {
+        self.cur.map(|c| c.token).unwrap_or(0)
+    }
+
     fn token(&mut self) -> u64 {
         self.last_token += 1;
         if self.last_token & TOKEN_MASK == 0 {

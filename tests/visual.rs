@@ -132,3 +132,51 @@ fn pixels_a_dark_and_stopped() {
     assert_eq!(at(&p, 700, 129), 0x1A1B1E);
     assert_eq!(at(&p, 700, 167), 0x264040);
 }
+
+#[test]
+fn pixels_dialogs() {
+    // Preferences › Library (light), focused, first folder selected.
+    let o = SnapshotOpts {
+        theme: ThemeMode::Light,
+        dialog: Some("preferences:Library".into()),
+        ..Default::default()
+    };
+    let p = render(&o);
+    assert_eq!((p.0, p.1.len()), (720, 720 * 520), "720×520 client");
+    assert_eq!(at(&p, 2, 2), 0xF0F0F0);
+    assert_eq!(at(&p, 100, 22), 0x0078D7, "selected page");
+    assert_eq!(at(&p, 300, 48), 0x0078D7, "selected folder");
+    assert_eq!(at(&p, 600, 70), 0xFFFFFF, "list surface");
+    assert_eq!(at(&p, 12, 100), 0xD9D9D9, "page list frame");
+
+    // Library search (dark): focused query box, framed result list with the demo
+    // query's results grouped by album.
+    let o = SnapshotOpts {
+        theme: ThemeMode::Dark,
+        dialog: Some("library-search".into()),
+        ..Default::default()
+    };
+    let p = render(&o);
+    assert_eq!((p.0, p.1.len()), (760, 760 * 500), "760×500 client");
+    assert_eq!(at(&p, 2, 2), 0x222327);
+    assert_eq!(at(&p, 12, 20), 0x4DB6AC, "focused query box");
+    assert_eq!(at(&p, 12, 100), 0x33353A, "list frame");
+    // First group header (rows start at y 79): its title text is drawn.
+    let mut ink = 0;
+    for y in 82..98 {
+        for x in 20..300 {
+            if at(&p, x, y) != 0x1A1B1E {
+                ink += 1;
+            }
+        }
+    }
+    assert!(ink > 50, "group title expected, {ink} pixels");
+    // An unknown page is an error, not a blank image.
+    let o = SnapshotOpts {
+        dialog: Some("preferences:Output".into()),
+        ..Default::default()
+    };
+    let _com = ComGuard::mta();
+    let gfx = Gfx::new().expect("gfx");
+    assert!(lorem::ui::snapshot::render(&gfx, &o).is_err());
+}

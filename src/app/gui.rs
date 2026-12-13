@@ -4,6 +4,11 @@
 use super::args::{Args, Command};
 use super::commands::Cmd;
 use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
+use super::dialogs::autoplaylist::AutoplaylistDialog;
+use super::dialogs::prefs::PrefsWindow;
+use super::dialogs::search::SearchWindow;
+use super::dialogs::{self as dlg, Action};
+use super::library::{LibEvent, Library, APP_LIBRARY};
 use super::loader::{AddMode, Loader};
 use super::model::{Model, PlayStatus};
 use super::player::Player;
@@ -21,6 +26,7 @@ use crate::ui::draw::{font, Ctx, W_REGULAR};
 use crate::ui::menu;
 use crate::ui::state::UiState;
 use crate::ui::theme::{SystemTheme, ThemeMode};
+use crate::util::text::format_thousands;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -44,6 +50,8 @@ enum DialogResult {
         path: PathBuf,
         filter: usize,
     },
+    /// Preferences › Library › Add…: a folder for the library.
+    LibraryFolder(PathBuf),
 }
 
 /// "Audio files" / "Playlists" / "All files" filters of the open dialogs.
@@ -169,6 +177,11 @@ pub struct Gui {
     paths: Option<Paths>,
     settings: Settings,
     state: State,
+    /// The media library (windowed app only).
+    library: Option<Library>,
+    search: Option<SearchWindow>,
+    auto_dlg: Option<AutoplaylistDialog>,
+    prefs: Option<PrefsWindow>,
 }
 
 impl Gui {
@@ -489,6 +502,56 @@ impl Gui {
                     }));
                 }
             }
+            Cmd::LibrarySearch => {
+                if let Some(w) = &self.search {
+                    w.activate();
+                } else {
+                    let env = dlg::Env {
+                        gfx: &self.gfx,
+                        t: &self.ctl.u.t,
+                        software: self.software,
+                    };
+                    self.search = SearchWindow::open(
+                        self.main,
+                        &env,
+                        self.ctl.u.columns(),
+                        &self.ctl.u.group_format,
+                    );
+                }
+            }
+            Cmd::NewAutoplaylist => {
+                if let Some(w) = &self.auto_dlg {
+                    w.activate();
+                } else {
+                    let env = dlg::Env {
+                        gfx: &self.gfx,
+                        t: &self.ctl.u.t,
+                        software: self.software,
+                    };
+                    self.auto_dlg = AutoplaylistDialog::open(self.main, &env);
+                }
+            }
+            Cmd::ConfigureFolders | Cmd::Preferences => {
+                if let Some(w) = &self.prefs {
+                    w.activate();
+                } else {
+                    let env = dlg::Env {
+                        gfx: &self.gfx,
+                        t: &self.ctl.u.t,
+                        software: self.software,
+                    };
+                    self.prefs = PrefsWindow::open(self.main, &env);
+                    if let Some(lib) = &self.library {
+                        lib.request_folders();
+                        lib.request_counts();
+                    }
+                }
+            }
+            Cmd::Rescan => {
+                if let Some(lib) = &self.library {
+                    lib.rescan();
+                }
+            }
             Cmd::Paste => match clipboard::get(self.main) {
                 Ok(c) => {
                     let data = crate::app::controller::PasteData {
@@ -536,6 +599,11 @@ impl Gui {
                 DialogResult::Export { id, path, filter } => {
                     if let Err(e) = self.ctl.export_playlist(id, &path, filter) {
                         self.ctl.message(format!("Could not save playlist: {e}"));
+                    }
+                }
+                DialogResult::LibraryFolder(dir) => {
+                    if let Some(lib) = &self.library {
+                        lib.add_folder(&dir);
                     }
                 }
             }
@@ -598,6 +666,20 @@ impl Gui {
         if fx.save_state {
             self.save_state();
             self.save_settings();
+        }
+        if let Some(lib) = &self.library {
+            for (key, when) in fx.played {
+                lib.record_play(key, when);
+            }
+            for (keys, rating) in fx.rated {
+                lib.set_rating(keys, rating);
+            }
+            if !fx.stats_wanted.is_empty() {
+                lib.request_stats(fx.stats_wanted);
+            }
+            for (id, query, sort) in fx.auto_refresh {
+                lib.autoplaylist(id, &query, &sort);
+            }
         }
         if let Some(c) = fx.clipboard {
             if let Err(e) = clipboard::set(self.main, &c.files, &c.text, Some(&c.private)) {
@@ -721,8 +803,15 @@ impl Gui {
         self.apply();
     }
 
-    fn on_event(&mut self, id: WindowId, ev: Event) -> Option<isize> {
-        if id != self.main {
+    /// Events of dialog windows and popups.
+    fn other_event(&mut self, id: WindowId, ev: Event) -> Option<isize> {
+        let which = if self.search.as_ref().is_some_and(|w| w.win() == id) {
+            1
+        } else if self.auto_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            2
+        } else if self.prefs.as_ref().is_some_and(|w| w.win() == id) {
+            3
+        } else {
             if let Event::Paint = ev {
                 if let Some(i) = self.popups.iter().position(|p| p.win == id) {
                     self.paint_popup(i);
@@ -732,6 +821,153 @@ impl Gui {
                 return Some(0);
             }
             return None;
+        };
+        if let Event::Destroy = ev {
+            match which {
+                1 => self.search = None,
+                2 => self.auto_dlg = None,
+                _ => self.prefs = None,
+            }
+            return None;
+        }
+        let mut out = Vec::new();
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let r = match which {
+            1 => self
+                .search
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            2 => self
+                .auto_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            _ => self
+                .prefs
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+        };
+        if !out.is_empty() {
+            for a in out {
+                self.dialog_action(id, a);
+            }
+            self.apply();
+        }
+        r
+    }
+
+    /// Carries out what a dialog asked for.
+    fn dialog_action(&mut self, from: WindowId, a: Action) {
+        match a {
+            // Destroying an owned window activates its owner again.
+            Action::Close => from.destroy(),
+            Action::Search { seq, query } => {
+                if let Some(lib) = &self.library {
+                    lib.search(seq, &query, None);
+                }
+            }
+            Action::Send(tracks, mode) => self.ctl.send_tracks(&self.gfx, tracks, mode),
+            Action::CreateAuto { name, query, sort } => {
+                self.ctl
+                    .create_autoplaylist(&self.gfx, &name, &query, &sort);
+            }
+            Action::PickFolder => {
+                let tx = self.dialog_tx.clone();
+                let main = self.main;
+                window::defer(Box::new(move || {
+                    let dir = dialogs::pick_folder(Some(from), "Add library folder")
+                        .ok()
+                        .flatten()?;
+                    tx.send(DialogResult::LibraryFolder(dir)).ok()?;
+                    Some((
+                        main,
+                        Event::App {
+                            msg: APP_DIALOG,
+                            wparam: 0,
+                            lparam: 0,
+                        },
+                    ))
+                }));
+            }
+            Action::RemoveFolder(p) => {
+                if let Some(lib) = &self.library {
+                    lib.remove_folder(&p);
+                }
+            }
+            Action::Rescan => {
+                if let Some(lib) = &self.library {
+                    lib.rescan();
+                }
+            }
+            Action::SetWatch(on) => {
+                if let Some(lib) = &self.library {
+                    lib.set_watch(on);
+                }
+            }
+        }
+    }
+
+    /// Results from the library threads.
+    fn library_events(&mut self) {
+        let events = match &self.library {
+            Some(lib) => lib.take(),
+            None => return,
+        };
+        for e in events {
+            match e {
+                LibEvent::Progress(p) => {
+                    let text = (p.done < p.total).then(|| {
+                        format!(
+                            "Scanning library\u{2026} {} / {}",
+                            format_thousands(p.done as u64),
+                            format_thousands(p.total as u64)
+                        )
+                    });
+                    self.ctl.set_progress(text);
+                }
+                LibEvent::Scanned(_) => self.ctl.set_progress(None),
+                LibEvent::Changed => {
+                    self.ctl.refresh_autoplaylists();
+                    if let (Some(lib), true) = (&self.library, self.prefs.is_some()) {
+                        lib.request_counts();
+                        lib.request_folders();
+                    }
+                }
+                LibEvent::Folders(f) => {
+                    if let Some(w) = self.prefs.as_mut() {
+                        w.set_folders(f);
+                    }
+                }
+                LibEvent::Counts(t, a) => {
+                    if let Some(w) = self.prefs.as_mut() {
+                        w.set_counts(t, a);
+                    }
+                }
+                LibEvent::Search { seq, result } => {
+                    if let Some(w) = self.search.as_mut() {
+                        match result {
+                            Ok(tracks) => w.set_results(seq, tracks),
+                            Err(e) => w.set_error(seq, e),
+                        }
+                    }
+                }
+                LibEvent::Auto { playlist, result } => match result {
+                    Ok(tracks) => self.ctl.set_auto_contents(playlist, tracks),
+                    Err(e) => self.ctl.message(format!("Autoplaylist: {e}")),
+                },
+                LibEvent::Stats(m) => self.ctl.apply_stats(&m),
+                LibEvent::Error(e) => self.ctl.message(e),
+            }
+        }
+        self.apply();
+    }
+
+    fn on_event(&mut self, id: WindowId, ev: Event) -> Option<isize> {
+        if id != self.main {
+            return self.other_event(id, ev);
         }
         let r = match ev {
             Event::Paint => {
@@ -809,15 +1045,20 @@ impl Gui {
                 self.ctl.sys_char(&self.gfx, c);
                 Some(0)
             }
-            Event::SetFocus => {
-                self.ctl.focus_changed(true);
+            // Focus and activation messages sent while a handler runs are queued
+            // and arrive after it (e.g. a click that focuses the window and opens a
+            // menu): act on the focus the window has now, not on the stale message.
+            Event::SetFocus | Event::KillFocus => {
+                self.ctl.focus_changed(self.main.has_focus());
                 None
             }
-            Event::KillFocus => {
-                self.ctl.focus_changed(false);
+            Event::Activate(false) | Event::ActivateApp(false) => {
+                if !self.main.has_focus() {
+                    self.ctl.close_menu();
+                }
                 None
             }
-            Event::Activate(false) | Event::ActivateApp(false) | Event::CancelMode => {
+            Event::CancelMode => {
                 self.ctl.close_menu();
                 None
             }
@@ -865,6 +1106,12 @@ impl Gui {
                 self.dialog_done();
                 Some(0)
             }
+            Event::App {
+                msg: APP_LIBRARY, ..
+            } => {
+                self.library_events();
+                Some(0)
+            }
             Event::EditKey { ctl, vk, .. }
                 if self.rename_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
             {
@@ -906,6 +1153,16 @@ impl Gui {
             }
             Event::Destroy => {
                 self.save_all();
+                let dialogs = [
+                    self.search.as_ref().map(|w| w.win()),
+                    self.auto_dlg.as_ref().map(|w| w.win()),
+                    self.prefs.as_ref().map(|w| w.win()),
+                ];
+                for w in dialogs.into_iter().flatten() {
+                    w.destroy();
+                }
+                // Stops the library threads (and the folder watcher).
+                self.library = None;
                 self.drop_target = None;
                 window::quit(0);
                 None
@@ -1029,7 +1286,14 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         paths: saving.then(|| paths.clone()),
         settings,
         state,
+        library: None,
+        search: None,
+        auto_dlg: None,
+        prefs: None,
     };
+    if saving {
+        gui.library = Some(Library::start(&paths.library_db(), Some(main.poster())));
+    }
     match dragdrop::register(main) {
         Ok(t) => gui.drop_target = Some(t),
         Err(e) => log_error!("drag and drop: {e}"),

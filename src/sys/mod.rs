@@ -17,6 +17,7 @@ pub mod sync;
 pub mod text;
 pub mod time;
 pub mod wasapi;
+pub mod watch;
 pub mod wic;
 pub mod window;
 

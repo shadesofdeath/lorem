@@ -94,6 +94,78 @@ pub fn write_wav(
     std::fs::File::create(path)?.write_all(&f)
 }
 
+/// Text tags for a WAV `LIST`/`INFO` chunk (what `xtask gen-fixtures --many`
+/// writes: small real files with realistic metadata for library scans).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InfoTags {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub genre: String,
+    /// `ICRD`, e.g. `2019`.
+    pub date: String,
+    /// `ITRK`; 0 leaves it out.
+    pub track: u32,
+}
+
+/// The `LIST`/`INFO` chunk for `tags` (empty fields are left out).
+fn info_chunk(tags: &InfoTags) -> Vec<u8> {
+    let track = if tags.track > 0 {
+        tags.track.to_string()
+    } else {
+        String::new()
+    };
+    let fields = [
+        (b"INAM", tags.title.as_str()),
+        (b"IART", tags.artist.as_str()),
+        (b"IPRD", tags.album.as_str()),
+        (b"IGNR", tags.genre.as_str()),
+        (b"ICRD", tags.date.as_str()),
+        (b"ITRK", track.as_str()),
+    ];
+    let mut body = b"INFO".to_vec();
+    for (id, value) in fields {
+        if value.is_empty() {
+            continue;
+        }
+        // NUL-terminated, padded to an even length.
+        let mut v = value.as_bytes().to_vec();
+        v.push(0);
+        body.extend_from_slice(id);
+        body.extend_from_slice(&(v.len() as u32).to_le_bytes());
+        if v.len() % 2 == 1 {
+            v.push(0);
+        }
+        body.extend_from_slice(&v);
+    }
+    let mut out = b"LIST".to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+/// Writes a RIFF/WAVE file with a `LIST`/`INFO` tag chunk after the data.
+pub fn write_wav_tagged(
+    path: &Path,
+    rate: u32,
+    channels: u16,
+    pcm: Pcm,
+    samples: &[f32],
+    tags: &InfoTags,
+) -> io::Result<()> {
+    write_wav(path, rate, channels, pcm, samples)?;
+    let mut f = std::fs::read(path)?;
+    if f.len() % 2 == 1 {
+        f.push(0);
+    }
+    f.extend_from_slice(&info_chunk(tags));
+    let riff = (f.len() - 8) as u32;
+    if let Some(size) = f.get_mut(4..8) {
+        size.copy_from_slice(&riff.to_le_bytes());
+    }
+    std::fs::write(path, &f)
+}
+
 /// 80-bit IEEE extended encoding of a sample rate (AIFF `COMM`).
 fn extended(rate: u32) -> [u8; 10] {
     let mut out = [0u8; 10];
@@ -170,6 +242,30 @@ mod tests {
         // 44100 Hz = 0x400E AC44 0000 0000 0000
         assert_eq!(extended(44100), [0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0]);
         assert_eq!(extended(48000)[..4], [0x40, 0x0E, 0xBB, 0x80]);
+    }
+
+    #[test]
+    fn tagged_wavs_are_read_back() {
+        let dir = std::env::temp_dir().join(format!("lorem-info-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("t.wav");
+        let tags = InfoTags {
+            title: "Paper Boats".into(),
+            artist: "Northern Static".into(),
+            album: "Low Tide Radio".into(),
+            genre: "Indie Rock".into(),
+            date: "2019".into(),
+            track: 3,
+        };
+        write_wav_tagged(&path, 8000, 1, Pcm::I16, &vec![0.0; 800], &tags).expect("write");
+        let t = crate::tags::read::read(&path).expect("read");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(t.title, "Paper Boats");
+        assert_eq!(t.artist, "Northern Static");
+        assert_eq!(t.album, "Low Tide Radio");
+        assert_eq!(t.genre, "Indie Rock");
+        assert_eq!(t.track_no, 3);
+        assert_eq!(t.duration_ms, 100);
     }
 
     #[test]

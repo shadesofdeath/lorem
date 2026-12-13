@@ -1,0 +1,272 @@
+//! Phase 6 library service end to end (§10): a temporary database, a folder of
+//! small tagged WAVs, the startup scan, searches, autoplaylist queries, play
+//! counts and ratings — through the same `Library` handle the window uses.
+
+use lorem::app::library::{LibEvent, Library};
+use lorem::audio::fixtures::{write_wav_tagged, InfoTags, Pcm};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> TempDir {
+        let p = std::env::temp_dir().join(format!("lorem-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).expect("temp dir");
+        TempDir(p)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn wav(
+    dir: &Path,
+    artist: &str,
+    album: &str,
+    genre: &str,
+    year: u32,
+    track: u32,
+    title: &str,
+) -> PathBuf {
+    let d = dir.join(artist).join(album);
+    std::fs::create_dir_all(&d).expect("dir");
+    let p = d.join(format!("{track:02} {title}.wav"));
+    let tags = InfoTags {
+        title: title.into(),
+        artist: artist.into(),
+        album: album.into(),
+        genre: genre.into(),
+        date: year.to_string(),
+        track,
+    };
+    write_wav_tagged(&p, 8000, 1, Pcm::I16, &vec![0.0; 800], &tags).expect("wav");
+    p
+}
+
+/// A library handle with the events taken from it but not looked at yet.
+struct Events {
+    lib: Library,
+    backlog: VecDeque<LibEvent>,
+}
+
+impl Events {
+    fn new(lib: Library) -> Events {
+        Events {
+            lib,
+            backlog: VecDeque::new(),
+        }
+    }
+
+    /// Collects events until `done` returns true for one of them (or times out);
+    /// later events stay for the next call.
+    fn wait(&mut self, what: &str, mut done: impl FnMut(&LibEvent) -> bool) -> Vec<LibEvent> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = Vec::new();
+        loop {
+            self.backlog.extend(self.lib.take());
+            while let Some(e) = self.backlog.pop_front() {
+                let stop = done(&e);
+                seen.push(e);
+                if stop {
+                    return seen;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}: {seen:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+fn search(ev: &mut Events, seq: u64, q: &str) -> Vec<String> {
+    ev.lib.search(seq, q, None);
+    let ev = ev.wait(
+        q,
+        |e| matches!(e, LibEvent::Search { seq: s, .. } if *s == seq),
+    );
+    match ev.into_iter().last() {
+        Some(LibEvent::Search { result, .. }) => {
+            let mut titles: Vec<String> = result
+                .expect("search")
+                .into_iter()
+                .map(|t| t.title)
+                .collect();
+            titles.sort();
+            titles
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn scan_search_autoplaylist_and_statistics() {
+    let home = TempDir::new("libsvc-home");
+    let music = TempDir::new("libsvc-music");
+    let a = wav(
+        &music.0,
+        "Northern Static",
+        "Low Tide Radio",
+        "Indie Rock",
+        2019,
+        1,
+        "Harbour Lights",
+    );
+    wav(
+        &music.0,
+        "Northern Static",
+        "Low Tide Radio",
+        "Indie Rock",
+        2019,
+        2,
+        "Static Bloom",
+    );
+    wav(
+        &music.0,
+        "Mara Velden",
+        "Glass Orchard",
+        "Jazz",
+        2021,
+        1,
+        "Cold Fruit",
+    );
+    wav(
+        &music.0,
+        "Ömer Işık",
+        "İstanbul Gece",
+        "Jazz",
+        2012,
+        1,
+        "Kıyı",
+    );
+
+    let db = home.0.join("library.db");
+    let mut lib = Events::new(Library::start(&db, None));
+    // Empty library: the startup scan has nothing to do.
+    lib.wait("startup", |e| matches!(e, LibEvent::Changed));
+    lib.lib.add_folder(&music.0);
+    lib.wait(
+        "folder list",
+        |e| matches!(e, LibEvent::Folders(f) if f.len() == 1),
+    );
+    lib.wait("first scan", |e| matches!(e, LibEvent::Scanned(_)));
+
+    assert_eq!(
+        search(&mut lib, 1, "artist HAS static"),
+        ["Harbour Lights", "Static Bloom"]
+    );
+    assert_eq!(
+        search(&mut lib, 2, "genre IS jazz AND year GREATER 2015"),
+        ["Cold Fruit"]
+    );
+    // Plain words search title/artist/album/genre; Turkish İ/ı fold (§10.3).
+    assert_eq!(search(&mut lib, 3, "istanbul"), ["Kıyı"]);
+    assert_eq!(search(&mut lib, 4, "KIYI"), ["Kıyı"]);
+    assert_eq!(search(&mut lib, 5, "orchard"), ["Cold Fruit"]);
+
+    // Autoplaylist query with a sort field.
+    lib.lib.autoplaylist(7, "genre IS jazz", "year desc");
+    let ev = lib.wait("autoplaylist", |e| {
+        matches!(e, LibEvent::Auto { playlist: 7, .. })
+    });
+    match ev.into_iter().last() {
+        Some(LibEvent::Auto { result, .. }) => {
+            let titles: Vec<String> = result.expect("auto").into_iter().map(|t| t.title).collect();
+            assert_eq!(titles, ["Cold Fruit", "Kıyı"], "year desc");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    lib.lib.autoplaylist(8, "genre IS", "");
+    let ev = lib.wait("bad autoplaylist", |e| {
+        matches!(e, LibEvent::Auto { playlist: 8, .. })
+    });
+    assert!(matches!(
+        ev.last(),
+        Some(LibEvent::Auto { result: Err(_), .. })
+    ));
+
+    // Play counts and ratings live in the stats table, keyed by path#subsong.
+    let key = format!("{}#0", a.display());
+    lib.lib.record_play(key.clone(), 1_750_000_000);
+    lib.lib.record_play(key.clone(), 1_750_000_100);
+    lib.lib.set_rating(vec![key.clone()], 4);
+    lib.lib.request_stats(vec![key.clone()]);
+    let ev = lib.wait("stats", |e| matches!(e, LibEvent::Stats(_)));
+    match ev.into_iter().last() {
+        Some(LibEvent::Stats(m)) => {
+            let s = m.get(&key).copied().expect("stats for the track");
+            assert_eq!(s.play_count, 2);
+            assert_eq!(s.first_played, 1_750_000_000);
+            assert_eq!(s.last_played, 1_750_000_100);
+            assert_eq!(s.rating, 4);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert_eq!(
+        search(&mut lib, 9, "playcount GREATER 1 AND rating IS 4"),
+        ["Harbour Lights"]
+    );
+
+    lib.lib.request_counts();
+    let ev = lib.wait("counts", |e| matches!(e, LibEvent::Counts(..)));
+    assert!(matches!(ev.last(), Some(LibEvent::Counts(4, 3))), "{ev:?}");
+    drop(lib);
+    // The writer closes last and folds the write-ahead log into the file.
+    assert!(!db.with_extension("db-wal").exists(), "log left behind");
+
+    // Statistics survive a restart and a rescan.
+    let mut lib = Events::new(Library::start(&db, None));
+    lib.wait("rescan", |e| matches!(e, LibEvent::Scanned(_)));
+    assert_eq!(search(&mut lib, 1, "rating GREATER 3"), ["Harbour Lights"]);
+}
+
+#[test]
+fn watched_folders_pick_up_new_renamed_and_deleted_files() {
+    let home = TempDir::new("libwatch-home");
+    let music = TempDir::new("libwatch-music");
+    wav(
+        &music.0,
+        "Northern Static",
+        "Low Tide Radio",
+        "Indie Rock",
+        2019,
+        1,
+        "Harbour Lights",
+    );
+    let db = home.0.join("library.db");
+    let mut lib = Events::new(Library::start(&db, None));
+    lib.wait("startup", |e| matches!(e, LibEvent::Changed));
+    lib.lib.add_folder(&music.0);
+    lib.wait("first scan", |e| matches!(e, LibEvent::Scanned(_)));
+    assert_eq!(search(&mut lib, 1, "harbour"), ["Harbour Lights"]);
+
+    // A new album folder appears while the library runs (watcher: 2 s quiet time).
+    let new = wav(
+        &music.0,
+        "Mara Velden",
+        "Glass Orchard",
+        "Jazz",
+        2021,
+        1,
+        "Cold Fruit",
+    );
+    lib.wait("watcher batch", |e| matches!(e, LibEvent::Scanned(_)));
+    assert_eq!(search(&mut lib, 2, "cold fruit"), ["Cold Fruit"]);
+
+    // Renamed: same row, new path; deleted: gone from searches.
+    let renamed = new.with_file_name("01 Cold Fruit (2021 mix).wav");
+    std::fs::rename(&new, &renamed).expect("rename");
+    lib.wait("rename batch", |e| matches!(e, LibEvent::Scanned(_)));
+    assert_eq!(search(&mut lib, 3, "cold fruit"), ["Cold Fruit"]);
+    assert_eq!(search(&mut lib, 4, "path HAS mix"), ["Cold Fruit"]);
+    std::fs::remove_file(&renamed).expect("delete");
+    lib.wait("delete batch", |e| matches!(e, LibEvent::Scanned(_)));
+    assert!(search(&mut lib, 5, "cold fruit").is_empty());
+}

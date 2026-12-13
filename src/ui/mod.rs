@@ -9,6 +9,7 @@ pub mod hittest;
 pub mod icons;
 pub mod layout;
 pub mod layout_a;
+pub mod layout_b;
 pub mod menu;
 pub mod paint;
 pub mod snapshot;

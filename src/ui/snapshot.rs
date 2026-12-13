@@ -1,4 +1,5 @@
-//! Snapshot mode (§20.2): renders the main window into a WIC bitmap and writes a PNG.
+//! Snapshot mode (§20.2): renders the main window (or a dialog, `--dialog`)
+//! into a WIC bitmap and writes a PNG.
 
 use super::frame::{self, Frame};
 use super::hit::Hit;
@@ -165,8 +166,100 @@ pub fn render_controller(
     Ok(target)
 }
 
+/// Query shown by `--dialog library-search`.
+pub const DEMO_QUERY: &str = "year GREATER 2018";
+
+/// The demo playlist's tracks searched with `query` through the real library
+/// database (in memory), as the Library search window would show them.
+pub fn demo_search(
+    m: &Model,
+    query: &str,
+) -> Result<Vec<crate::library::track::TrackInfo>, String> {
+    use crate::library::db::Db;
+    let tracks: Vec<crate::library::track::TrackInfo> = m
+        .playlists
+        .first()
+        .map(|p| {
+            p.items
+                .iter()
+                .filter_map(|&id| m.store.get(id).map(|t| (**t).clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut db = Db::open_in_memory().map_err(|e| e.to_string())?;
+    db.upsert_tracks(&tracks, true).map_err(|e| e.to_string())?;
+    let compiled = crate::library::query::compile(query, 0).map_err(|e| e.to_string())?;
+    Ok(db
+        .search(&compiled, None)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(_, t)| t)
+        .collect())
+}
+
+/// `--dialog library-search | new-autoplaylist | preferences[:Page]`: the
+/// dialog's client area at its default size.
+fn render_dialog(
+    gfx: &Gfx,
+    spec: &str,
+    m: &Model,
+    u: &UiState,
+) -> crate::sys::SysResult<crate::sys::d2d::BitmapTarget> {
+    use crate::app::dialogs::{prefs, search};
+    use crate::sys::SysError;
+    let (name, page) = spec.split_once(':').unwrap_or((spec, ""));
+    match name.trim().to_ascii_lowercase().as_str() {
+        "library-search" => {
+            let tracks = demo_search(m, DEMO_QUERY).map_err(SysError::msg)?;
+            search::snapshot(
+                gfx,
+                &u.t,
+                u.scale,
+                DEMO_QUERY,
+                tracks,
+                u.columns(),
+                &u.group_format,
+            )
+        }
+        "new-autoplaylist" => crate::app::dialogs::autoplaylist::snapshot(
+            gfx,
+            &u.t,
+            u.scale,
+            "genre IS jazz AND rating GREATER",
+            "year desc",
+        ),
+        "preferences" => {
+            let folders = vec![
+                crate::library::db::Folder {
+                    id: 1,
+                    path: "C:\\Music".into(),
+                    watch: true,
+                },
+                crate::library::db::Folder {
+                    id: 2,
+                    path: "D:\\Archive\\Lossless".into(),
+                    watch: true,
+                },
+            ];
+            prefs::snapshot(
+                gfx,
+                &u.t,
+                u.scale,
+                page.trim(),
+                &folders,
+                Some((150_000, 12_034)),
+            )
+            .map_err(SysError::msg)
+        }
+        other => Err(SysError::msg(format!("unknown dialog {other:?}"))),
+    }
+}
+
 pub fn render(gfx: &Gfx, o: &SnapshotOpts) -> crate::sys::SysResult<crate::sys::d2d::BitmapTarget> {
     let (m, mut u) = build_state(gfx, o);
+    if let Some(spec) = &o.dialog {
+        return render_dialog(gfx, spec, &m, &u);
+    }
     if let Some(spec) = &o.menu {
         return render_with_menu(gfx, o, spec, m, u);
     }
@@ -389,12 +482,41 @@ pub const MATRIX: &[(&str, &str)] = &[
     ),
     ("a-dark-combo", "--layout a --theme dark --menu combo:order"),
     (
-        "a-light-combo-hover",
+        "a-light-combo-menu-hover",
         "--layout a --theme light --menu combo:order --hover 230,81",
     ),
     (
         "a-light-menu-800x469",
         "--layout a --theme light --size 800x469 --menu context@700,400",
+    ),
+    // Dialogs (§7.7).
+    (
+        "dialog-library-search-light",
+        "--theme light --dialog library-search",
+    ),
+    (
+        "dialog-library-search-dark",
+        "--theme dark --dialog library-search",
+    ),
+    (
+        "dialog-library-search-150",
+        "--theme light --scale 1.5 --dialog library-search",
+    ),
+    (
+        "dialog-new-autoplaylist-light",
+        "--theme light --dialog new-autoplaylist",
+    ),
+    (
+        "dialog-new-autoplaylist-dark",
+        "--theme dark --dialog new-autoplaylist",
+    ),
+    (
+        "dialog-preferences-library-light",
+        "--theme light --dialog preferences:Library",
+    ),
+    (
+        "dialog-preferences-library-dark",
+        "--theme dark --dialog preferences:Library",
     ),
 ];
 

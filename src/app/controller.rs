@@ -27,9 +27,11 @@ use crate::ui::theme::ThemeMode;
 use crate::ui::widgets::{listview, menubar, props};
 
 mod edit;
+mod library;
 mod persist;
 mod transfer;
 pub use edit::{min_col_width, MIN_COL_W};
+pub use library::SendMode;
 pub use persist::{Persist, TIMER_AUTOSAVE, TIMER_STATE};
 pub use transfer::{ClipData, PasteData};
 
@@ -139,6 +141,14 @@ pub struct Effects {
     pub clipboard: Option<ClipData>,
     /// Time to write `state.toml` (every 30 s, §8.1).
     pub save_state: bool,
+    /// Plays to count in the library: (`path#subsong`, Unix time).
+    pub played: Vec<(String, i64)>,
+    /// Ratings to store in the library: (keys, rating 0–5).
+    pub rated: Vec<(Vec<String>, u8)>,
+    /// Tracks whose play statistics should be read from the library.
+    pub stats_wanted: Vec<String>,
+    /// Autoplaylists to (re)query: (file id, query, sort).
+    pub auto_refresh: Vec<(u32, String, String)>,
 }
 
 /// The tab rename box (§15: native EDIT over the tab).
@@ -246,6 +256,8 @@ pub struct Controller {
     histories: std::collections::HashMap<u32, crate::playlist::undo::History>,
     /// Saving (windowed app only).
     persist: Option<Persist>,
+    /// Listening progress of the playing track (play counts).
+    listen: library::Listen,
 }
 
 fn default_clock() -> u64 {
@@ -282,6 +294,7 @@ impl Controller {
             dropping: false,
             histories: std::collections::HashMap::new(),
             persist: None,
+            listen: library::Listen::default(),
         };
         c.ensure_playlist_ids();
         c
@@ -1938,6 +1951,7 @@ impl Controller {
             self.dirty(self.f.toolbar.seek);
             self.dirty_status();
         }
+        self.check_play();
         let playing = self.player.has_backend() && self.m.status == PlayStatus::Playing;
         match (playing, self.m.now.as_ref()) {
             (true, Some(n)) => {
@@ -1969,6 +1983,13 @@ impl Controller {
         if loaded.tracks.is_empty() && loaded.mode != AddMode::NewTab {
             return;
         }
+        let keys: Vec<String> = loaded
+            .tracks
+            .iter()
+            .filter(|t| !t.is_stream())
+            .map(|t| t.key())
+            .collect();
+        self.want_stats(keys);
         let ids: Vec<u32> = loaded
             .tracks
             .into_iter()

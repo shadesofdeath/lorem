@@ -225,6 +225,26 @@ impl UiState {
     }
 }
 
+/// A fresh group cache for playlist `pl` of `m` (dialogs with their own model,
+/// such as Library search, use this instead of [`UiState::prepare`]).
+pub fn build_cache(m: &Model, pl: usize, fmt: &str, row_h: u32, group_h: u32) -> ListCache {
+    let Some(p) = m.playlists.get(pl) else {
+        return ListCache::default();
+    };
+    let (keys, titles) = group_keys(m, &p.items, fmt);
+    let groups = if fmt.trim().is_empty() {
+        Groups::build(None, p.items.len(), group_h, row_h)
+    } else {
+        Groups::build(Some(&keys), p.items.len(), group_h, row_h)
+    };
+    ListCache {
+        rev: p.rev(),
+        valid: true,
+        groups,
+        titles,
+    }
+}
+
 /// Per-item group ids (consecutive equal header texts share an id) and the texts.
 fn group_keys(m: &Model, items: &[u32], fmt: &str) -> (Vec<u32>, Vec<String>) {
     let mut keys = Vec::with_capacity(items.len());
