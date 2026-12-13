@@ -44,6 +44,7 @@ use crate::art::cache::Cache;
 use crate::art::lookup::{self as art_lookup, ArtOptions, ArtRequest, RateLimiter};
 use crate::audio::engine::{Engine, Notifier};
 use crate::audio::output::OutputKind;
+use crate::audio::waveform::{WaveformCache, WaveformService, APP_WAVEFORM};
 use crate::config::settings::OutputSettings;
 use crate::config::{Paths, Settings, State};
 use crate::geom::{px, Rect};
@@ -273,6 +274,11 @@ pub struct Gui {
     tag_seq: u64,
     /// Album art loader thread (§12; not in the demo fixture, whose covers are drawn).
     art: Option<ArtLoader>,
+    /// Measures the playing track's waveform for the seekbar (Faz 25), what it
+    /// was asked for (track id, path, region) and the request number.
+    waveform: Option<WaveformService>,
+    wave_want: Option<(u32, String, u64, Option<u64>)>,
+    wave_key: u64,
     /// Disk cache of downloaded covers (originals for Save cover as / Copy).
     art_cache: Option<Arc<Cache>>,
     /// Last art panel request and what it asked for (the same is not asked again).
@@ -383,6 +389,38 @@ impl Gui {
         }
         self.request_panel_art();
         self.request_thumbs();
+    }
+
+    /// The seekbar's waveform (Faz 25): asked for when the playing track
+    /// changes (from the disk cache when measured before); none for streams,
+    /// while stopped or with View › Waveform seekbar off.
+    fn refresh_waveform(&mut self) {
+        let Some(svc) = &self.waveform else {
+            return;
+        };
+        let m = &self.ctl.m;
+        let want = m
+            .now
+            .as_ref()
+            .filter(|_| self.ctl.u.waveform_seekbar && m.status != PlayStatus::Stopped)
+            .filter(|n| !n.info.is_stream() && !n.info.path.is_empty())
+            .map(|n| (n.track, n.info.path.clone(), n.info.start_ms, n.info.end_ms));
+        if want == self.wave_want {
+            return;
+        }
+        self.wave_key += 1;
+        match &want {
+            Some((_, path, start, end)) => svc.request(
+                self.wave_key,
+                std::path::Path::new(path),
+                Some((*start, *end)),
+            ),
+            None => svc.cancel(),
+        }
+        self.wave_want = want;
+        if self.ctl.u.waveform.take().is_some() {
+            self.main.invalidate_rect(self.ctl.f.toolbar.seek);
+        }
     }
 
     /// The cover the art panel should show (§7.4: the playing track, else the
@@ -1940,6 +1978,7 @@ impl Gui {
             self.update_grip();
             self.sync_search();
         }
+        self.refresh_waveform();
         if fx.art {
             self.refresh_art();
             if let Some((r, _)) = self.ctl.f.art() {
@@ -3496,6 +3535,17 @@ impl Gui {
                 Some(0)
             }
             Event::App {
+                msg: APP_WAVEFORM, ..
+            } => {
+                if let Some(r) = self.waveform.as_ref().and_then(WaveformService::take) {
+                    if r.key == self.wave_key {
+                        self.ctl.u.waveform = r.waveform.ok().map(Arc::new);
+                        self.main.invalidate_rect(self.ctl.f.toolbar.seek);
+                    }
+                }
+                Some(0)
+            }
+            Event::App {
                 msg: APP_ORGANIZE, ..
             } => {
                 let env = dlg::Env {
@@ -3918,6 +3968,9 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         tagger: (!args.fixture_demo).then(|| Tagger::start(Some(main.poster()))),
         tag_seq: 0,
         art: None,
+        waveform: None,
+        wave_want: None,
+        wave_key: 0,
         art_cache: None,
         art_seq: 0,
         art_want: None,
@@ -3977,6 +4030,10 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
             Arc::new(RateLimiter::musicbrainz()),
         ));
         gui.art_cache = Some(cache);
+        gui.waveform = Some(WaveformService::start(
+            Some(WaveformCache::for_paths(paths)),
+            Some(main.poster()),
+        ));
         gui.lyrics = Some(LyricsLoader::start(
             Some(main.poster()),
             Some(paths.library_db()),

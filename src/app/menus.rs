@@ -189,6 +189,8 @@ fn view(e: &MenuEnv) -> Menu {
             .checked(e.lyrics_visible),
         e.item(tx("menu.view.status_bar"), Cmd::StatusBar)
             .checked(e.u.status_visible),
+        e.item(tx("menu.view.waveform_seekbar"), Cmd::WaveformSeekbar)
+            .checked(e.u.waveform_seekbar),
         e.item(tx("menu.view.always_on_top"), Cmd::AlwaysOnTop)
             .checked(e.always_on_top),
     ])

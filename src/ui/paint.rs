@@ -120,6 +120,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         seek: thumb(Hit::Seek, u.seek_drag.is_some(), seek_enabled),
         volume_frac: volume_frac(m.volume_db),
         volume: thumb(Hit::Volume, u.volume_drag, true),
+        waveform: u.waveform.as_deref().filter(|_| u.waveform_seekbar),
     };
     toolbar::draw(&cx, f.chrome.toolbar, &f.toolbar, &tv);
 

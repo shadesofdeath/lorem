@@ -47,6 +47,8 @@ pub enum Cmd {
     ThemeDark,
     Lyrics,
     StatusBar,
+    /// View › Waveform seekbar (Faz 25).
+    WaveformSeekbar,
     AlwaysOnTop,
     // Playback
     Play,
@@ -206,6 +208,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::ThemeDark, "view.theme_dark"),
     (Cmd::Lyrics, "view.lyrics"),
     (Cmd::StatusBar, "view.status_bar"),
+    (Cmd::WaveformSeekbar, "view.waveform_seekbar"),
     (Cmd::AlwaysOnTop, "view.always_on_top"),
     (Cmd::Play, "playback.play"),
     (Cmd::Pause, "playback.pause"),

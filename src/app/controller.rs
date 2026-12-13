@@ -2595,6 +2595,12 @@ impl Controller {
                 self.fx.art = true;
                 self.fx.platform.push(cmd);
             }
+            Cmd::WaveformSeekbar => {
+                self.u.waveform_seekbar = !self.u.waveform_seekbar;
+                // The window asks for the playing track's waveform (or drops it).
+                self.fx.art = true;
+                self.dirty(self.f.toolbar.seek);
+            }
             Cmd::StatusBar => {
                 self.u.status_visible = !self.u.status_visible;
                 self.u.a.status_visible = self.u.status_visible;

@@ -144,6 +144,10 @@ const NAMES: &[(&str, &[&str])] = &[
     ("view.theme_dark", &[VIEW, THEME, "menu.view.theme_dark"]),
     ("view.lyrics", &[VIEW, "menu.view.lyrics"]),
     ("view.status_bar", &[VIEW, "menu.view.status_bar"]),
+    (
+        "view.waveform_seekbar",
+        &[VIEW, "menu.view.waveform_seekbar"],
+    ),
     ("view.always_on_top", &[VIEW, "menu.view.always_on_top"]),
     ("playback.play", &[PLAYBACK, "menu.play"]),
     ("playback.pause", &[PLAYBACK, "menu.playback.pause"]),

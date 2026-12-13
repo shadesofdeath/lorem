@@ -39,6 +39,8 @@ pub struct SnapshotOpts {
     pub tree_filter: Option<String>,
     pub tree_view: Option<crate::library::tree::View>,
     pub alt: bool,
+    /// `--waveform`: the playing track's seekbar shows a demo waveform (Faz 25).
+    pub waveform: bool,
 }
 
 impl Default for SnapshotOpts {
@@ -67,6 +69,7 @@ impl Default for SnapshotOpts {
             tree_filter: None,
             tree_view: None,
             alt: false,
+            waveform: false,
         }
     }
 }
@@ -266,6 +269,9 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Args {
                     a.errors.push(format!("invalid value for {key}: {v}"));
                 }
             }
+            "--waveform" => {
+                snap.get_or_insert_with(SnapshotOpts::default).waveform = true;
+            }
             "--alt" => {
                 snap.get_or_insert_with(SnapshotOpts::default).alt = true;
             }
@@ -314,6 +320,13 @@ mod tests {
 
     #[test]
     fn snapshot_options() {
+        assert!(
+            p("--snapshot out.png --waveform")
+                .snapshot
+                .expect("snapshot")
+                .waveform
+        );
+        assert!(!p("--snapshot out.png").snapshot.expect("snapshot").waveform);
         let a = p("--snapshot out.png --layout b --theme dark --scale 1.5 --size 800x469 --fixture demo --state paused --tab 2 --select 2,5-7 --focus 3 --pane tree --hover 10,20 --menu context@100,200");
         let s = a.snapshot.clone().unwrap_or_default();
         assert_eq!(s.out, PathBuf::from("out.png"));

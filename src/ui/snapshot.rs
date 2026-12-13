@@ -77,6 +77,9 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
         u.pane = p;
     }
     u.mnemonics = o.alt;
+    if o.waveform {
+        u.waveform = demo_waveform(&m);
+    }
     u.prepare(&m);
     let (w, h) = o.size;
     let f = compute_frame(gfx, &m, &u, w, h);
@@ -90,6 +93,42 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
         demo_lyrics(&m, &mut u, view);
     }
     (m, u)
+}
+
+/// A waveform for the playing demo track (`--waveform`, Faz 25): a song's
+/// shape — a quiet intro, verses, louder choruses, a fading end — with a
+/// fixed pseudo-random ripple, so snapshots are stable.
+pub fn demo_waveform(m: &Model) -> Option<std::sync::Arc<crate::audio::waveform::Waveform>> {
+    use crate::audio::waveform::{level, Column, Waveform};
+    let now = m.now.as_ref()?;
+    let duration = now.duration_ms.max(1);
+    const N: usize = 2048;
+    let mut seed: u32 = 0x9E37_79B9;
+    let columns = (0..N)
+        .map(|i| {
+            let x = i as f32 / N as f32;
+            let section = match x {
+                x if x < 0.06 => 0.18 + x * 6.0,
+                x if x < 0.30 => 0.55,
+                x if x < 0.42 => 0.85,
+                x if x < 0.62 => 0.6,
+                x if x < 0.80 => 0.9,
+                x if x < 0.92 => 0.7,
+                x => 0.7 * (1.0 - (x - 0.92) / 0.08),
+            };
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let ripple = (seed >> 8) as f32 / (1u32 << 24) as f32;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let ripple2 = (seed >> 8) as f32 / (1u32 << 24) as f32;
+            let peak = (section * (0.7 + 0.3 * ripple)).clamp(0.0, 1.0);
+            let rms = peak * (0.22 + 0.14 * ripple2);
+            Column {
+                peak: level(peak),
+                rms: level(rms),
+            }
+        })
+        .collect();
+    Some(std::sync::Arc::new(Waveform::new(columns, duration)))
 }
 
 /// The demo's lyrics panel (§13.4): Ek B's `Harbour Lights.lrc` for the
@@ -710,6 +749,26 @@ pub const MATRIX: &[(&str, &str)] = &[
         "--layout a --theme light --state stopped",
     ),
     ("a-dark-playing", "--layout a --theme dark --state playing"),
+    (
+        "a-light-waveform",
+        "--layout a --theme light --state playing --waveform",
+    ),
+    (
+        "a-dark-waveform",
+        "--layout a --theme dark --state playing --waveform",
+    ),
+    (
+        "a-dark-waveform-hover",
+        "--layout a --theme dark --state playing --waveform --hover 600,44",
+    ),
+    (
+        "b-dark-waveform",
+        "--layout b --theme dark --state playing --waveform",
+    ),
+    (
+        "a-light-waveform-scale-1.5",
+        "--layout a --theme light --state playing --waveform --scale 1.5",
+    ),
     ("a-dark-paused", "--layout a --theme dark --state paused"),
     ("a-dark-stopped", "--layout a --theme dark --state stopped"),
     // Empty playlist (tab 3 = New Playlist).

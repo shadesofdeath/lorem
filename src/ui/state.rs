@@ -85,6 +85,10 @@ pub struct UiState {
     /// Image shown in the album art panel.
     pub art: Option<PixelImage>,
     pub art_key: u64,
+    /// The playing track's waveform for the seekbar (Faz 25), once measured.
+    pub waveform: Option<std::sync::Arc<crate::audio::waveform::Waveform>>,
+    /// View › Waveform seekbar.
+    pub waveform_seekbar: bool,
     /// Transient status bar message (text, expiry tick ms).
     pub message: Option<(String, u64)>,
     pub hover: Hit,
@@ -161,6 +165,8 @@ impl UiState {
             lists: Vec::new(),
             art: None,
             art_key: 0,
+            waveform: None,
+            waveform_seekbar: true,
             message: None,
             hover: Hit::None,
             pressed: Hit::None,

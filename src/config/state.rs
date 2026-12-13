@@ -303,6 +303,8 @@ pub struct ViewState {
     pub lyrics_visible: bool,
     /// Layout B: the lyrics panel under the album art is shown.
     pub lyrics_panel: bool,
+    /// The seekbar shows the playing track's waveform (Faz 25).
+    pub waveform_seekbar: bool,
 }
 
 impl Default for ViewState {
@@ -312,6 +314,7 @@ impl Default for ViewState {
             always_on_top: false,
             lyrics_visible: false,
             lyrics_panel: true,
+            waveform_seekbar: true,
         }
     }
 }
@@ -399,6 +402,7 @@ mod tests {
             always_on_top: true,
             lyrics_visible: true,
             lyrics_panel: false,
+            waveform_seekbar: false,
         };
         s.resume = ResumeState {
             playlist: 2,

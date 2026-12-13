@@ -1053,6 +1053,7 @@ theme_light = "&Açık"
 theme_dark = "&Koyu"
 lyrics = "&Şarkı sözleri"
 status_bar = "&Durum çubuğu"
+waveform_seekbar = "Dalga &formlu ilerleme çubuğu"
 always_on_top = "&Her zaman üstte"
 
 [menu.playback]

@@ -416,6 +416,7 @@ impl Controller {
         self.converter = converter_from_state(&st.converter);
         self.organizer = organizer_from_state(&st.organizer);
         self.u.status_visible = st.view.status_bar;
+        self.u.waveform_seekbar = st.view.waveform_seekbar;
         self.u.a.status_visible = st.view.status_bar;
         self.u.b.status_visible = st.view.status_bar;
         self.u.c.status_visible = st.view.status_bar;
@@ -496,6 +497,7 @@ impl Controller {
         st.converter = converter_to_state(&self.converter);
         st.organizer = organizer_to_state(&self.organizer);
         st.view.status_bar = self.u.status_visible;
+        st.view.waveform_seekbar = self.u.waveform_seekbar;
         st.view.always_on_top = self.env.always_on_top;
         st.view.lyrics_visible = self.env.lyrics_visible;
         st.view.lyrics_panel = self.u.b.lyrics_visible;

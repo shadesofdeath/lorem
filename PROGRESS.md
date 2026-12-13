@@ -300,3 +300,13 @@
 - Testler: 1850/1850 + 12 yoksayılan (`LOREM_NULL_OUTPUT=1 cargo test --all`; düzenleyici ve dalga formu motoru birleştirmeleri dahil); Faz 22'ye ait yeni: pencere (5: ayar anahtarları, planlama öncesi denetim, önizleme satırları ve özet, yeniden adlandırma satırları, rapor ve geri alma metinleri), `app::organizer` (plan + çalıştırma + geri alma iş parçacıklarında), `[organizer]` gidiş-dönüş (2), `files_moved`, kitaplık servisi uçtan uca (duraklat, taşı, satır ve çalma sayısı, kapatınca günlük silinir, izleme yeniden başlar); clippy `-D warnings` ve rustfmt temiz; x86_64 release ✔ (12,3 MB).
 - Yerelleştirme: 1098 anahtar (EN ve TR aynı; +114).
 - Açık TODO: yok
+
+## Faz 25 — Dalga formlu ilerleme çubuğu — TAMAMLANDI
+- Kapsam: kullanıcının 13 Aralık seçimindeki "dalga formlu ilerleme çubuğu" (hareketsiz çizim, animasyon yok). Motor (`audio::waveform`: kod çözme, sütun başına tepe + RMS, disk önbelleği `<data>\waveforms`, arka plan servisi) ajan dalında yazılıp birleştirildi; bu faz çizimi ve bağlantıyı ekliyor.
+- Çizim: çalan parçanın dalga formu ilerleme çubuğunun yerinde, başparmağın gezdiği genişlikte (tıklama `slider_frac_at` ile aynı noktaya düşer); 3 px'te bir 2 px çubuk, ortadan aynalı; tepe açık, RMS koyu; çalınan kısım vurgu renginde, kalan kısım gri. Yükseklik genliğin karekökü (yüksek sesli kayıtlar çubuğu doldurmaz, sessiz bölümler görünür); sessizlik 2 px çizgi. Üzerine gelince ya da sürüklerken konumda dikey çizgi.
+- Bağlantı: parça değişince (yol + CUE bölgesi) servis istenir, önceden ölçülmüşse önbellekten gelir; yanıt `APP_WAVEFORM` iletisiyle döner, yalnız en yeni istek uygulanır. Akış, durmuş çalar ya da kapalı ayarda dalga formu yok: düz kaydırıcı. Hazır olana kadar düz kaydırıcı.
+- Ayar: Görünüm › Dalga formlu ilerleme çubuğu (varsayılan açık; `state.toml` `[view] waveform_seekbar`; kısayol adı `view.waveform_seekbar`).
+- Ekran görüntüleri (`docs/snapshots/faz-25/`, 6 adet): light/dark, üzerine gelme çizgisi, B yerleşimi dark, 1.5× ölçek, Görünüm menüsü. `--waveform` anlık görüntü bayrağı demo parçaya sabit (rastgelesiz) bir dalga formu verir; altın görüntüler değişmedi.
+- Testler: 1886/1886 + 12 yoksayılan (`LOREM_NULL_OUTPUT=1 cargo test --all`; etiket puan katmanı birleştirmesi dahil); Faz 25'e ait yeni: çizim piksel testi (çalınan/kalan renkler, boşluk, üzerine gelme çizgisi, sessizlik çizgisi), Görünüm anahtarı + kayıt gidiş-dönüşü, `--waveform` bayrağı; clippy `-D warnings` ve rustfmt temiz; x86_64 release ✔ (12,4 MB).
+- Yerelleştirme: 1099 anahtar (EN ve TR aynı; +1).
+- Açık TODO: yok

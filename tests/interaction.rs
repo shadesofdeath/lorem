@@ -548,6 +548,20 @@ fn commands_toggle_view_state() {
     assert_eq!(c.f.chrome.body.bottom(), 769);
     c.exec(&gfx, Cmd::StatusBar);
     assert_eq!(c.f.chrome.status.map(|r| r.h), Some(22));
+    // View › Waveform seekbar (Faz 25): on by default; turning it off asks the
+    // window (through the art effect) to drop the waveform, and it is saved.
+    assert!(c.u.waveform_seekbar);
+    let _ = c.take_effects();
+    c.exec(&gfx, Cmd::WaveformSeekbar);
+    assert!(!c.u.waveform_seekbar);
+    assert!(c.take_effects().art);
+    let st = c.state_out(&lorem::config::state::State::default());
+    assert!(!st.view.waveform_seekbar);
+    c.exec(&gfx, Cmd::WaveformSeekbar);
+    assert!(c.u.waveform_seekbar);
+    c.apply_state(&st);
+    assert!(!c.u.waveform_seekbar);
+    c.exec(&gfx, Cmd::WaveformSeekbar);
     c.exec(&gfx, Cmd::ThemeDark);
     assert!(c.u.t.dark);
     c.exec(&gfx, Cmd::SelectAll);
