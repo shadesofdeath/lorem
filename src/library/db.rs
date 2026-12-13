@@ -14,6 +14,8 @@
 //!   `tracks`: rescans, missing files and purges never touch it; renames move it.
 //! * `missing` is the Unix time a file was found missing (0 = present), so that
 //!   [`Db::purge_missing`] can drop rows after 30 days.
+//! * `plays` and `play_keys` are the listening history, keyed like `stats` and
+//!   moved with it (see `db/history.rs` and [`Db::record_listen`]).
 //! * Paths are Windows paths with `\` separators, compared ASCII-case-insensitively
 //!   (`COLLATE NOCASE`); folder prefixes match on component boundaries.
 //!
@@ -39,11 +41,13 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod history;
 mod scrobble_queue;
+pub use history::{Listen, Outcome, SkipStats, HISTORY_MAX};
 pub use scrobble_queue::QueuedScrobble;
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 
 /// How long a statement waits for another connection's write transaction.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,7 +64,7 @@ type Migration = fn(&Transaction<'_>, bool) -> rusqlite::Result<()>;
 
 /// `MIGRATIONS[n]` upgrades version `n` to `n + 1`. Append new steps; never change a
 /// shipped one.
-const MIGRATIONS: &[Migration] = &[migrate_v1, migrate_v2, migrate_v3];
+const MIGRATIONS: &[Migration] = &[migrate_v1, migrate_v2, migrate_v3, migrate_v4];
 
 const _: () = assert!(MIGRATIONS.len() == SCHEMA_VERSION as usize);
 
@@ -898,9 +902,11 @@ impl Db {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).db()?;
         tx.execute("UPDATE stats SET rating = NULL WHERE key = ?1", [&key])
             .db()?;
-        // A row left without plays or rating carries nothing.
+        // A row left without plays, skips, listens or rating carries nothing (the
+        // row of a key with listens stays: renames move listens with it).
         tx.execute(
-            "DELETE FROM stats WHERE key = ?1 AND COALESCE(play_count, 0) = 0",
+            "DELETE FROM stats WHERE key = ?1 AND COALESCE(play_count, 0) = 0
+               AND skip_count = 0 AND NOT EXISTS (SELECT 1 FROM play_keys WHERE key = ?1)",
             [&key],
         )
         .db()?;
@@ -1513,6 +1519,13 @@ fn migrate_v2(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
 /// 17 ms at 150,000 tracks) are reused as the library grows, without a VACUUM.
 fn migrate_v3(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
     tx.execute_batch("DROP INDEX IF EXISTS tracks_path;")
+}
+
+/// Version 4 (Faz 29): the listening history — `plays` and `play_keys`, skip counts
+/// on `stats` and the trigger that moves listens with their statistics (see
+/// `db/history.rs`). Existing rows keep their values; old statistics get no skips.
+fn migrate_v4(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
+    tx.execute_batch(history::SCHEMA_V4)
 }
 
 fn text_or_null(s: &str) -> Option<&str> {
@@ -3145,6 +3158,10 @@ mod tests {
             "tracks_fts_ai",
             "tracks_fts_ad",
             "tracks_fts_au",
+            "plays",
+            "play_keys",
+            "plays_kid",
+            "stats_key_au",
         ] {
             assert!(names.iter().any(|n| n == name), "{name} missing");
         }
@@ -3985,7 +4002,7 @@ mod tests {
             assert_eq!(has_index, 1, "version 2 has it");
         }
         let db = Db::open(&v2).expect("upgrade");
-        assert_eq!(db.schema_version(), Ok(3));
+        assert_eq!(db.schema_version(), Ok(SCHEMA_VERSION));
         let indexes: Vec<String> = {
             let mut stmt = db
                 .conn
@@ -4031,6 +4048,135 @@ mod tests {
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .expect("integrity");
         assert_eq!(ok, "ok");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_3_files_gain_the_listening_history() {
+        let dir = temp_dir("migrate-v4");
+        let v3 = dir.join("v3.db");
+        let (a, b) = (
+            r"C:\Music\a.flac#0".to_owned(),
+            r"C:\Music\b.flac#0".to_owned(),
+        );
+        {
+            let mut conn = Connection::open(&v3).expect("open v3");
+            register_functions(&conn).expect("functions");
+            let fts = fts5_compiled(&conn);
+            let tx = conn.transaction().expect("tx");
+            migrate_v1(&tx, fts).expect("schema v1");
+            migrate_v2(&tx, fts).expect("schema v2");
+            migrate_v3(&tx, fts).expect("schema v3");
+            tx.pragma_update(None, "user_version", 3).expect("version");
+            for (i, path) in [r"C:\Music\a.flac", r"C:\Music\b.flac", r"C:\Music\c.flac"]
+                .iter()
+                .enumerate()
+            {
+                tx.execute(
+                    "INSERT INTO tracks(path, subsong, title, artist, in_library) \
+                     VALUES (?1, 0, ?2, 'X', 1)",
+                    params![path, format!("T{i}")],
+                )
+                .expect("row");
+            }
+            tx.execute(
+                "INSERT INTO stats(key, play_count, first_played, last_played, rating) \
+                 VALUES (?1, 7, ?2, ?3, 4)",
+                params![a, NOW - 900, NOW - 100],
+            )
+            .expect("stats");
+            tx.execute(
+                "INSERT INTO stats(key, play_count, first_played, last_played, rating) \
+                 VALUES (?1, NULL, NULL, NULL, 2)",
+                [&b],
+            )
+            .expect("stats");
+            tx.execute(
+                "INSERT INTO lyrics_offsets(key, offset_ms) VALUES ('k', 250)",
+                [],
+            )
+            .expect("offset");
+            tx.commit().expect("commit");
+        }
+        let mut db = Db::open(&v3).expect("upgrade");
+        assert_eq!(db.schema_version(), Ok(4));
+        // Tracks, statistics and the other tables keep their rows.
+        let keys = [a.clone(), b.clone()];
+        let stats = db.stats_for(&keys).expect("stats");
+        assert_eq!(
+            stats.get(&a),
+            Some(&Stats {
+                play_count: 7,
+                first_played: NOW - 900,
+                last_played: NOW - 100,
+                rating: 4
+            })
+        );
+        assert_eq!(
+            stats.get(&b),
+            Some(&Stats {
+                rating: 2,
+                ..Stats::default()
+            })
+        );
+        assert_eq!(db.lyrics_offset("k"), Ok(250));
+        assert_eq!(ids(&db, "playcount IS 7 AND rating IS 4").len(), 1);
+        assert_eq!(ids(&db, "artist IS X").len(), 3);
+        // Old statistics have no skips; the history starts empty.
+        let (skips, last): (i64, Option<i64>) = db
+            .conn
+            .query_row(
+                "SELECT skip_count, last_skipped FROM stats WHERE key = ?1",
+                [&a],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("row");
+        assert_eq!((skips, last), (0, None));
+        assert!(db.skip_stats(&keys).expect("skips").is_empty());
+        assert_eq!(db.history_len(), Ok(0));
+        // The history works on the upgraded file and follows a rename.
+        db.record_listen(&Listen {
+            key: a.clone(),
+            started: NOW - 50,
+            listened_ms: 30_000,
+            duration_ms: 200_000,
+            outcome: Outcome::Skipped,
+        })
+        .expect("listen");
+        assert_eq!(
+            db.skip_stats(&keys).expect("skips").get(&a),
+            Some(&SkipStats {
+                skip_count: 1,
+                last_skipped: NOW - 20
+            })
+        );
+        assert_eq!(
+            db.stats_for(&keys[..1])
+                .expect("stats")
+                .get(&a)
+                .map(|s| s.play_count),
+            Some(7)
+        );
+        db.rename_path(r"C:\Music\a.flac", r"C:\Music\Moved\a.flac")
+            .expect("rename");
+        assert_eq!(
+            db.listens_of(r"C:\Music\Moved\a.flac#0", 10)
+                .expect("listens")
+                .len(),
+            1
+        );
+        assert!(db.listens_of(&a, 10).expect("listens").is_empty());
+        let ok: String = db
+            .conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .expect("integrity");
+        assert_eq!(ok, "ok");
+        drop(db);
+        // Opening again does not migrate again.
+        let db = Db::open(&v3).expect("reopen");
+        assert_eq!(db.schema_version(), Ok(4));
+        assert_eq!(db.history_len(), Ok(1));
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
