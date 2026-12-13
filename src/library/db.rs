@@ -717,6 +717,68 @@ impl Db {
         self.apply_moves(&moves)
     }
 
+    /// Applies the file organizer's renames ([`crate::library::organize`]) in one
+    /// transaction: for each `(old, new)` file path in order, the rows at `old` (every
+    /// subsong; paths compare as everywhere here) take the path `new`, keeping their
+    /// ids, `added` times and values, with `missing` cleared; a row already at `new`
+    /// with the same subsong is replaced. Statistics follow (`old#n` → `new#n`), also
+    /// those of files without a row. A step's `new` may be a later step's `old`, so
+    /// apply the steps once and in order. Returns the number of rows moved.
+    ///
+    /// Only rows and statistics name files: the art cache, lyrics and the scrobble
+    /// queue use tag-based keys. A table added later that stores a `path` or a
+    /// `path#subsong` key must follow here too.
+    pub fn rename_files(&mut self, steps: &[(String, String)]) -> Result<usize, String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .db()?;
+        let mut moved = 0;
+        {
+            let mut rows = tx
+                .prepare_cached("SELECT id FROM tracks WHERE path = ?1")
+                .db()?;
+            let mut keys = tx
+                .prepare_cached("SELECT key FROM stats WHERE key >= ?1 AND key < ?2")
+                .db()?;
+            let mut stats = tx
+                .prepare_cached("UPDATE OR REPLACE stats SET key = ?2 WHERE key = ?1")
+                .db()?;
+            for (old, new) in steps {
+                let (old, new) = (normalize_path(old), normalize_path(new));
+                if old.is_empty() || new.is_empty() || old == new {
+                    continue;
+                }
+                let ids = rows
+                    .query_map([&old], |r| r.get::<_, i64>(0))
+                    .db()?
+                    .collect::<rusqlite::Result<Vec<i64>>>()
+                    .db()?;
+                let moves: Vec<(i64, String)> =
+                    ids.into_iter().map(|id| (id, new.clone())).collect();
+                moved += move_all(&tx, &moves).db()?;
+                // Statistics of files without a row: `old#n` ('$' follows '#').
+                let lo = format!("{old}#");
+                let left = keys
+                    .query_map(params![lo, format!("{old}$")], |r| r.get::<_, String>(0))
+                    .db()?
+                    .collect::<rusqlite::Result<Vec<String>>>()
+                    .db()?;
+                for key in left {
+                    let Some(subsong) = key.get(lo.len()..).filter(|s| s.parse::<u32>().is_ok())
+                    else {
+                        continue;
+                    };
+                    stats
+                        .execute(params![key, format!("{new}#{subsong}")])
+                        .db()?;
+                }
+            }
+        }
+        tx.commit().db()?;
+        Ok(moved)
+    }
+
     // -- Library tree -------------------------------------------------------------
 
     /// The leaf groups of the layout B library tree (README §7.5) in `view`, from the
@@ -3627,6 +3689,74 @@ mod tests {
         assert_eq!(at_d, id[0]);
         assert_eq!(db.tracks_by_ids(&[id[3]]), Ok(Vec::new()));
         assert_eq!(db.rename_path(r"C:\Nothing", r"C:\Else"), Ok(0));
+    }
+
+    #[test]
+    fn organizer_renames_keep_ids_and_statistics() {
+        let mut db = mem();
+        let a = track(r"C:\M\a.flac", "", "", "", "");
+        let b = track(r"C:\M\b.flac", "", "", "", "");
+        let img1 = TrackInfo {
+            subsong: 1,
+            ..track(r"C:\M\Image.flac", "", "", "", "")
+        };
+        let img2 = TrackInfo {
+            subsong: 2,
+            ..img1.clone()
+        };
+        let id = insert(&mut db, &[a.clone(), b.clone(), img1.clone(), img2.clone()]);
+        db.record_play(&a.key(), NOW).expect("play");
+        db.set_rating(&b.key(), 5).expect("rate");
+        db.set_rating(&img2.key(), 3).expect("rate");
+        // Statistics of a file without a row.
+        db.set_rating(r"C:\M\gone.flac#0", 2).expect("rate");
+        let tmp = r"C:\M\~lorem-t-1.tmp".to_owned();
+        let album = r"C:\N\Şarkı Albüm.flac".to_owned();
+        let steps = [
+            // A swap through a temporary name.
+            (a.path.clone(), tmp.clone()),
+            (b.path.clone(), a.path.clone()),
+            (tmp, b.path.clone()),
+            // An image: every subsong.
+            (img1.path.clone(), album.clone()),
+            (r"C:\M\gone.flac".to_owned(), r"C:\N\gone.flac".to_owned()),
+            (r"C:\M\nothing.flac".to_owned(), r"C:\N\x.flac".to_owned()),
+        ];
+        assert_eq!(db.rename_files(&steps), Ok(5));
+        let row = |db: &Db, p: &str, n: u32| db.track_by_path(p, n).expect("row").map(|r| r.0);
+        assert_eq!(row(&db, &b.path, 0), Some(id[0]));
+        assert_eq!(row(&db, &a.path, 0), Some(id[1]));
+        assert_eq!(row(&db, &album, 1), Some(id[2]));
+        assert_eq!(row(&db, &album, 2), Some(id[3]));
+        assert_eq!(row(&db, &img1.path, 1), None);
+        let keys = [
+            b.key(),
+            a.key(),
+            format!("{album}#2"),
+            r"C:\N\gone.flac#0".to_owned(),
+        ];
+        let stats = db.stats_for(&keys).expect("stats");
+        let get = |k: &str| stats.get(k).copied().unwrap_or_default();
+        assert_eq!(get(&keys[0]).play_count, 1);
+        assert_eq!(get(&keys[1]).rating, 5);
+        assert_eq!(get(&keys[2]).rating, 3);
+        assert_eq!(get(&keys[3]).rating, 2);
+        // A case change; empty and unchanged steps do nothing.
+        let upper = r"C:\M\A.FLAC".to_owned();
+        let steps = [
+            (a.path.clone(), upper.clone()),
+            (String::new(), r"C:\x".to_owned()),
+            (b.path.clone(), b.path.clone()),
+        ];
+        assert_eq!(db.rename_files(&steps), Ok(1));
+        assert_eq!(
+            db.track_by_path(&upper, 0)
+                .expect("row")
+                .map(|(i, t)| (i, t.path)),
+            Some((id[1], upper.clone()))
+        );
+        let stats = db.stats_for(&[format!("{upper}#0")]).expect("stats");
+        assert_eq!(stats.values().next().map(|s| s.rating), Some(5));
     }
 
     #[test]
