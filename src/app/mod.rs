@@ -13,6 +13,8 @@ pub mod model;
 pub mod playback;
 pub mod player;
 pub mod saver;
+pub mod tagedit;
+pub mod tagger;
 
 use crate::config::Paths;
 use crate::util::log::{self, Level};

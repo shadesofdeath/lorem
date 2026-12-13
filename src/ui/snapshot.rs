@@ -253,7 +253,26 @@ pub fn demo_search(
         .collect())
 }
 
-/// `--dialog library-search | new-autoplaylist | preferences[:Page]`: the
+/// Selected tracks of the active demo playlist (the focused one if none).
+fn demo_selection(m: &Model) -> Vec<std::sync::Arc<crate::library::track::TrackInfo>> {
+    let Some(p) = m.active_playlist() else {
+        return Vec::new();
+    };
+    let mut rows = p.selected();
+    if rows.is_empty() {
+        rows.extend(p.focus);
+    }
+    rows.iter()
+        .filter_map(|&i| p.items.get(i))
+        .filter_map(|&id| m.store.get(id).cloned())
+        .collect()
+}
+
+/// Pattern shown by `--dialog format-from-file-name` (fits the demo's file names).
+pub const DEMO_PATTERN: &str = "%tracknumber% %title%";
+
+/// `--dialog library-search | new-autoplaylist | preferences[:Page] |
+/// properties[:Details] | properties-readonly | format-from-file-name`: the
 /// dialog's client area at its default size.
 fn render_dialog(
     gfx: &Gfx,
@@ -306,6 +325,32 @@ fn render_dialog(
                 Some((150_000, 12_034)),
             )
             .map_err(SysError::msg)
+        }
+        "properties" | "properties-readonly" => {
+            let tab = usize::from(page.trim().eq_ignore_ascii_case("details"));
+            let writable = name.trim().eq_ignore_ascii_case("properties");
+            crate::app::dialogs::properties::snapshot(
+                gfx,
+                &u.t,
+                u.scale,
+                tab,
+                &demo_selection(m),
+                writable,
+            )
+        }
+        "format-from-file-name" => {
+            let paths: Vec<String> = m
+                .playlists
+                .first()
+                .map(|p| {
+                    p.items
+                        .iter()
+                        .take(14)
+                        .filter_map(|&id| m.store.get(id).map(|t| t.path.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            crate::app::dialogs::format::snapshot(gfx, &u.t, u.scale, &paths, DEMO_PATTERN)
         }
         other => Err(SysError::msg(format!("unknown dialog {other:?}"))),
     }
@@ -745,6 +790,35 @@ pub const MATRIX: &[(&str, &str)] = &[
         "dialog-preferences-library-dark",
         "--theme dark --dialog preferences:Library",
     ),
+    (
+        "dialog-properties-light",
+        "--theme light --dialog properties",
+    ),
+    ("dialog-properties-dark", "--theme dark --dialog properties"),
+    (
+        "dialog-properties-multi-light",
+        "--theme light --select 2,5-7 --dialog properties",
+    ),
+    (
+        "dialog-properties-details-dark",
+        "--theme dark --select 2,5-7 --dialog properties:Details",
+    ),
+    (
+        "dialog-properties-readonly-light",
+        "--theme light --dialog properties-readonly",
+    ),
+    (
+        "dialog-properties-150",
+        "--theme light --scale 1.5 --dialog properties",
+    ),
+    (
+        "dialog-format-from-file-name-light",
+        "--theme light --dialog format-from-file-name",
+    ),
+    (
+        "dialog-format-from-file-name-dark",
+        "--theme dark --dialog format-from-file-name",
+    ),
 ];
 
 /// Snapshots kept as golden images in `tests/golden/` (§20.3).
@@ -764,6 +838,10 @@ pub const GOLDEN: &[&str] = &[
     "b-light-tree-focus",
     "b-light-context-tree",
     "b-light-800x469",
+    // Faz 8: tag editing windows.
+    "dialog-properties-light",
+    "dialog-properties-details-dark",
+    "dialog-format-from-file-name-light",
 ];
 
 /// Snapshot options of a matrix entry (fixture demo).

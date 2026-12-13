@@ -1,0 +1,257 @@
+//! Tag writing (README §11, Properties §7.7): field edits applied to the file's primary
+//! tag; everything else (other fields, pictures, lyrics, ReplayGain, other tag types)
+//! stays. An existing ID3v1 tag is updated to match.
+
+use super::fields::{self, FieldMap, ALBUM, ARTIST, COMMENT, DATE, GENRE, TITLE, TRACK};
+use super::native::{self, LoadError, Native};
+use lofty::file::FileType;
+use lofty::id3::v1::GENRES;
+use lofty::id3::v2::Id3v2Version;
+use std::collections::BTreeSet;
+use std::fs::OpenOptions;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Edit {
+    Set { name: String, values: Vec<String> },
+    Remove { name: String },
+}
+
+/// Whether tags of this file can be written (lofty can write its format).
+pub fn is_writable(path: &Path) -> bool {
+    !super::dsd::is_dsd(path) && native::file_type(path).is_ok_and(native::writable)
+}
+
+/// Values as stored: NUL removed, trimmed, empty and repeated values dropped.
+fn clean(values: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for v in values {
+        let v = v.replace('\0', "").trim().to_string();
+        if !v.is_empty() && !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+fn apply_edit(map: &mut FieldMap, edit: &Edit) -> Result<(), String> {
+    let (raw, values) = match edit {
+        Edit::Set { name, values } => (name, clean(values)),
+        Edit::Remove { name } => (name, Vec::new()),
+    };
+    let Some(name) = fields::canonical_name(raw) else {
+        return Err(format!("Cannot write tags: invalid field name \"{raw}\""));
+    };
+    if values.is_empty() {
+        map.remove(&name);
+        return Ok(());
+    }
+    let digits = |v: &String| (1..=9).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit());
+    if fields::is_number(&name) && !matches!(values.as_slice(), [v] if digits(v)) {
+        return Err(format!("{name} must be a number"));
+    }
+    map.insert(name, values);
+    Ok(())
+}
+
+/// Applies the edits (in order) to the file's tags. Empty `values` in Set = remove.
+pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
+    if super::dsd::is_dsd(path) {
+        return match std::fs::metadata(path) {
+            Ok(_) => Err("Read-only format".into()),
+            Err(e) => Err(native::io_message(&e, "Cannot write tags")),
+        };
+    }
+    let loaded = match native::load(path, true) {
+        Ok(l) => l,
+        Err(LoadError::Unknown) => return Err("Read-only format".into()),
+        Err(e) => return Err(e.message("Cannot write tags")),
+    };
+    if !native::writable(loaded.file_type) {
+        return Err("Read-only format".into());
+    }
+    let (shown, _, from_primary) = loaded.shown();
+    let mut target = shown.clone();
+    for e in edits {
+        apply_edit(&mut target, e)?;
+    }
+    // Fields shown from another tag (or none) are copied into the primary tag whole.
+    let seed = loaded.primary.is_none() || !from_primary;
+    let changed: BTreeSet<String> = shown
+        .keys()
+        .chain(target.keys())
+        .filter(|n| seed || shown.get(*n) != target.get(*n))
+        .cloned()
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let ft = loaded.file_type;
+    let v23 = matches!(&loaded.primary, Some(Native::Id3v2(t)) if t.original_version() == Id3v2Version::V3);
+    let mut tag = loaded.primary.unwrap_or_else(|| native::new_primary(ft));
+    tag.apply(&native::units(&changed), &target, v23)?;
+    native::save(path, ft, &tag, v23)?;
+    if matches!(
+        ft,
+        FileType::Mpeg | FileType::Aac | FileType::Ape | FileType::WavPack | FileType::Mpc
+    ) {
+        sync_id3v1(path, &target).map_err(|e| native::io_message(&e, "Cannot write tags"))?;
+    }
+    Ok(())
+}
+
+/// Latin-1 byte for ID3v1 (Turkish letters without a Latin-1 form lose their marks).
+fn latin1(c: char) -> u8 {
+    match c {
+        'İ' => b'I',
+        'ı' => b'i',
+        'Ş' => b'S',
+        'ş' => b's',
+        'Ğ' => b'G',
+        'ğ' => b'g',
+        '‘' | '’' => b'\'',
+        '“' | '”' => b'"',
+        '–' | '—' => b'-',
+        c if c.is_control() => b' ',
+        c => u8::try_from(u32::from(c)).unwrap_or(b'?'),
+    }
+}
+
+/// Text into a fixed ID3v1 field (Latin-1, truncated, NUL padded).
+fn put(field: &mut [u8], text: &str) {
+    for (dst, c) in field.iter_mut().zip(text.chars()) {
+        *dst = latin1(c);
+    }
+}
+
+fn id3v1_bytes(f: &FieldMap) -> [u8; 128] {
+    let text = |name: &str| f.get(name).map(|v| fields::join(v)).unwrap_or_default();
+    let first = |name: &str| {
+        f.get(name)
+            .and_then(|v| v.first())
+            .cloned()
+            .unwrap_or_default()
+    };
+    let mut b = [0u8; 128];
+    b[..3].copy_from_slice(b"TAG");
+    put(&mut b[3..33], &text(TITLE));
+    put(&mut b[33..63], &text(ARTIST));
+    put(&mut b[63..93], &text(ALBUM));
+    let date = first(DATE);
+    if date.len() >= 4 && date.bytes().take(4).all(|c| c.is_ascii_digit()) {
+        put(&mut b[93..97], &date[..4]);
+    }
+    let comment = text(COMMENT);
+    match first(TRACK).parse::<u8>() {
+        Ok(n) if n > 0 => {
+            put(&mut b[97..125], &comment);
+            b[126] = n;
+        }
+        _ => put(&mut b[97..127], &comment),
+    }
+    let genre = first(GENRE);
+    b[127] = GENRES
+        .iter()
+        .position(|g| g.eq_ignore_ascii_case(&genre))
+        .and_then(|i| u8::try_from(i).ok())
+        .unwrap_or(255);
+    b
+}
+
+/// Rewrites a trailing ID3v1 tag (never adds one) to match `f`.
+fn sync_id3v1(path: &Path, f: &FieldMap) -> io::Result<()> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let len = file.seek(SeekFrom::End(0))?;
+    if len < 128 {
+        return Ok(());
+    }
+    let mut old = [0u8; 128];
+    file.seek(SeekFrom::Start(len - 128))?;
+    file.read_exact(&mut old)?;
+    if &old[..3] != b"TAG" {
+        return Ok(());
+    }
+    let new = id3v1_bytes(f);
+    if new != old {
+        file.seek(SeekFrom::Start(len - 128))?;
+        file.write_all(&new)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(pairs: &[(&str, &[&str])]) -> FieldMap {
+        pairs
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.iter().map(|s| s.to_string()).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn edits_validate_and_apply() {
+        let mut m = map(&[("Title", &["Old"]), ("MOOD", &["x"])]);
+        let set = |name: &str, values: &[&str]| Edit::Set {
+            name: name.into(),
+            values: values.iter().map(|s| s.to_string()).collect(),
+        };
+        apply_edit(&mut m, &set("title", &[" New ", ""])).expect("set");
+        apply_edit(&mut m, &set("artist", &["A", "B", "A"])).expect("set");
+        apply_edit(
+            &mut m,
+            &Edit::Remove {
+                name: "mood".into(),
+            },
+        )
+        .expect("remove");
+        apply_edit(
+            &mut m,
+            &Edit::Remove {
+                name: "LABEL".into(),
+            },
+        )
+        .expect("remove missing");
+        apply_edit(&mut m, &set("TRACKNUMBER", &["7"])).expect("number");
+        assert_eq!(
+            m,
+            map(&[
+                ("Title", &["New"]),
+                ("Artist", &["A", "B"]),
+                ("Track number", &["7"])
+            ])
+        );
+        assert_eq!(
+            apply_edit(&mut m, &set("Track number", &["7a"])),
+            Err("Track number must be a number".into())
+        );
+        assert_eq!(
+            apply_edit(&mut m, &set("Total discs", &["1", "2"])),
+            Err("Total discs must be a number".into())
+        );
+        assert!(apply_edit(&mut m, &set("A=B", &["x"])).is_err());
+        apply_edit(&mut m, &set("Title", &[])).expect("empty set removes");
+        assert!(!m.contains_key("Title"));
+    }
+
+    #[test]
+    fn id3v1_layout() {
+        let f = map(&[
+            ("Title", &["Şarkı İçin"]),
+            ("Artist", &["A", "B"]),
+            ("Date", &["2019-05-01"]),
+            ("Track number", &["7"]),
+            ("Genre", &["rock"]),
+        ]);
+        let b = id3v1_bytes(&f);
+        assert_eq!(&b[..3], b"TAG");
+        assert_eq!(&b[3..13], b"Sark\x69 \x49\xe7in");
+        assert_eq!(&b[33..37], b"A; B");
+        assert_eq!(&b[93..97], b"2019");
+        assert_eq!((b[125], b[126], b[127]), (0, 7, 17));
+        let b = id3v1_bytes(&FieldMap::new());
+        assert_eq!((b[126], b[127]), (0, 255));
+    }
+}

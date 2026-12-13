@@ -139,3 +139,34 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 7] tracks_for sanatçı/tür seçimi: önce DISTINCT ile saklı yazımlar bulunur, sonra IN/IS NULL ile indeks araması — kesin eşleşme, satır başına lkey'den hızlı (~16 ms'e karşı ~60 ms), kütüphane sırasıyla sıralamasız gelir.
 - [Faz 7] Ağaçta sanatçı: COALESCE(NULLIF(album_artist,''), artist) — tracks_library indeksi ve kütüphane sırasıyla aynı ifade, indeks kullanılabilsin.
 - [Faz 7] Klasör görünümü/seçimi: yollar ASCII büyük/küçük harf duyarsız, iç içe köklerde en derin kök kazanır; seçim klasörün altındaki tüm parçaları (iç içe kökler dahil) getirir — mevcut yol kuralı (NOCASE, is_under) ve "altındaki her şey" tanımıyla uyumlu.
+- [Faz 8] Properties yerleşimi: sekme şeridi (A stili) üstte, tablo hemen altında; Add field / Remove field tablonun altında solda, Tools ▸ en altta solda, OK · Cancel · Apply sağda; ad sütunu 150 px (en çok genişliğin %40'ı), satır 19, başlık 20 — README öğeleri sayıyor, konumlarını vermiyor; ölçüler Properties panelinden.
+- [Faz 8] Details sekmesi: Properties panelinin Location ve General grupları + ReplayGain (Track/Album gain/peak) — README yalnız sekme adını veriyor; Metadata ayrı sekmede olduğu için tekrarlanmadı.
+- [Faz 8] Etiket okuma: Properties açılınca dosyalar tag writer thread'inde okunur, tablo o sırada `Reading tags…` gösterir — büyük seçimde arayüz donmasın.
+- [Faz 8] Salt okunur: seçimde hiç yazılabilir dosya yoksa alanlar gri, Add/Remove/Tools pasif; karışık seçimde düzenleme yalnız yazılabilir dosyalara gider — tek bir DSF bütün seçimi kilitlemesin.
+- [Faz 8] CUE bölgeleri etiket düzenlemede salt okunur (alanlar kütüphane bilgisinden), akışlar seçime girmez — CUE metadatası cue dosyasında; imaj dosyasına yazmak bütün parçaları değiştirirdi.
+- [Faz 8] Yerinde düzenleme: çift tık / F2 değer hücresinde yerel EDIT açar; Enter ve odak kaybı kaydeder, Esc vazgeçer; tablodayken Enter varsayılan buton (OK) — Windows diyalog kuralı.
+- [Faz 8] Add field: yeni satırın ad hücresinde EDIT; Enter ile ad doğrulanır (standart adlar ve takma adları eşlenir, diğerleri büyük harf) ve değere geçilir; zaten olan ad o satırı seçer.
+- [Faz 8] Remove field: özel alanın satırı kaybolur, standart alan boş kalır (her zaman listelenir); bu pencerede eklenip kaydedilmemiş alan doğrudan silinir; Delete tuşu da çalışır.
+- [Faz 8] Sayı alanları (Track number, Total tracks, Disc number, Total discs) yalnız rakam kabul eder; hata Add/Remove butonlarının sağında `text.secondary` ile gösterilir.
+- [Faz 8] Apply/OK: düzenlemeler yazıcıya gider ve kaydedilmiş sayılır (sonuç beklenmez); yazma hatası durum çubuğunda `Cannot write tags: <dosya> (<neden>)`, birden fazlaysa ` and N more`; başarıda mesaj yok.
+- [Faz 8] Capitalize: seçili satıra, seçim yoksa Artist, Title, Album, Genre, Album artist, Composer alanlarına; tek harf düzenindeki metin baştan yazılır, karışık metinde iç büyük harfli sözcükler (McCartney, AC/DC) korunur; ilk ve son sözcük her zaman büyük — README yalnız Title Case ve küçük kelime listesini veriyor.
+- [Faz 8] Tools komutları Metadata sekmesine geçer; Format from file name Properties'ten açılınca sonucu pencerenin alanlarına koyar (OK/Apply ile yazılır), Library › Tagging'den açılınca doğrudan yazar; Auto track number menüden doğrudan yazar.
+- [Faz 8] Format from file name: başlangıç deseni `%tracknumber% - %title%` (§7.7 örneği), önizleme `File name | Fields` (`Track number: 03 · Title: …`, uymayan `(no match)`); hiçbir dosya uymazsa OK pasif.
+- [Faz 8] "Dosya kullanımda" = çalan veya duraklatılmış parçanın dosyası; aynı dosyaya bekleyen düzenlemeler sırayla birleşir, parça değişince/durunca yazılır; çıkışta çalma durdurulup bekleyenler yazılır — düzenleme kaybolmasın.
+- [Faz 8] Gapless için hazırlanmış sonraki parçanın dosyası yazılırsa motor onu yeniden hazırlar — önceden açılmış eski dosya tutarsız kalmasın.
+- [Faz 8] Kütüphane güncellemesi: yazıcının yeniden okuduğu TrackInfo doğrudan kütüphane yazıcısına gider (yalnız kütüphanedeki dosyalar; istatistik ve `added` korunur) — `(size, mtime)` aynı saniyede değişmeyebildiğinden tarama yoluna güvenilmedi.
+- [Faz 8] Properties tek pencere: açıkken Alt+Enter, uygulanmamış düzenleme varsa pencereyi öne getirir, yoksa yeni seçimle yeniden açar.
+- [Faz 8] Diyalog açılır menüsü (`DialogMenu`): ana menü yığını (`ui::menu::Stack`) diyaloğun popup penceresinde, fare yakalamasıyla — Tools ▸ ve sonraki fazların diyalog menüleri için.
+- [Faz 8] Açık diyaloglar tema değişince yeniden temalanır (başlık çubuğu, EDIT renkleri) — önceki fazlarda eksikti.
+- [Faz 8] Cmd::Capitalize kısayol listesine eklenmedi — yalnız Properties penceresinde anlamlı.
+- [Faz 8] drive-window.ps1 `shot` adımı hedef bir diyalogken de popup'ları yakalar (Tools menüsü için).
+- [Faz 8] Altın görüntüler: dialog-properties-light, dialog-properties-details-dark, dialog-format-from-file-name-light eklendi.
+- [Faz 8] Etiket eşleme: lofty'nin genel `Tag`'i yerine biçime özgü yerel etiketler (Id3v2Tag, VorbisComments, ApeTag, Ilst) — genel Tag MP4 çoklu değerlerini ve 4 harfli TXXX açıklamalarını kaybediyor, ID3 çerçevelerini çoğaltıyor; okuma ve silme aynı sınıflandırmayı kullanıyor.
+- [Faz 8] FLAC yazma: VORBIS_COMMENT bloğunu kendi yazıcımız yazar — lofty 0.21.1 dolgu bloğu olmayan dosyada ilk ses çerçevesini bozuyor, baştaki ID3v2'yi de desteklemiyor.
+- [Faz 8] MP4 yazma: lofty `udta`/`meta` oluşturduktan sonra stco/co64 ofsetleri biz düzeltiriz — lofty 0.21.1 bu yolda ofsetleri güncellemiyor, moov'un mdat'tan önce olduğu dosyalar çalınamaz hale geliyor.
+- [Faz 8] ID3v1: yalnızca var olan etiket güncellenir, Latin-1'e çevrilir (İ→I, ş→s, ğ→g, ı→i), asla yeni oluşturulmaz — lofty'nin ID3v1 yazıcısı UTF-8'i bayt sınırında kesip panik verebiliyor.
+- [Faz 8] DSF etiketi: metadata işaretçisindeki ID3v2 bellekte AIFF `ID3 ` parçasına sarılıp lofty ile çözülür; DSF/DFF salt okunur — lofty çıplak ID3v2 ayrıştırmayı dışa açmıyor, DSD yazma kapsam dışı.
+- [Faz 8] Bilinmeyen alan adları: büyük harfle gösterilir, biçimin özel alanına yazılır (TXXX, `----:com.apple.iTunes:AD`, Vorbis/APE anahtarı); yazarken var olan anahtarın yazımı korunur; ASCII olmayan adlar ve gizli adlar (LYRICS, REPLAYGAIN_*) reddedilir — kullanıcı alanları biçimler arasında aynı adla görünür; resim/söz/ReplayGain alan listesinde görünmez ve değiştirilmez.
+- [Faz 8] Tarih ve ID3v2.3: tam zaman damgası olmayan tarih ve v2.3'ün taşıyamadığı çerçeveler TXXX'e yazılır — lofty v2.3 kaydında bunları sessizce atıyor.
+- [Faz 8] Aynı değerlerle yazma dosyaya dokunmaz; yedek etiketten (ID3v1/RIFF INFO/APE) gösterilen alanlar ilk yazmada birincil etikete taşınır, yedek etiketler değiştirilmez — gereksiz yeniden yazma yok, kullanıcı gördüğünü kaybetmez.
+- [Faz 8] APE ve WavPack: yazma yolu var, gidiş-dönüş testi yok (fixture üretilmedi) — README'deki diğer biçimler (ID3v1/v2.3/v2.4, Vorbis comment, MP4, FLAC) testli.

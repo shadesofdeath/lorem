@@ -352,3 +352,58 @@ fn watched_folders_pick_up_new_renamed_and_deleted_files() {
     lib.wait("delete batch", |e| matches!(e, LibEvent::Scanned(_)));
     assert!(search(&mut lib, 5, "cold fruit").is_empty());
 }
+
+#[test]
+fn written_tags_update_library_records() {
+    let home = TempDir::new("libsvc-tags-home");
+    let music = TempDir::new("libsvc-tags-music");
+    let outside = TempDir::new("libsvc-tags-outside");
+    let a = wav(
+        &music.0,
+        "Northern Static",
+        "Low Tide Radio",
+        "Indie Rock",
+        2019,
+        3,
+        "Paper Boats",
+    );
+    let b = wav(&outside.0, "Nobody", "Elsewhere", "Pop", 2000, 1, "Stray");
+    let db = home.0.join("library.db");
+    let mut lib = Events::new(Library::start(&db, None));
+    lib.wait("startup", |e| matches!(e, LibEvent::Changed));
+    lib.lib.add_folder(&music.0);
+    lib.wait("first scan", |e| matches!(e, LibEvent::Scanned(_)));
+    assert_eq!(search(&mut lib, 1, "title HAS paper"), ["Paper Boats"]);
+    lib.lib
+        .record_play(format!("{}#0", a.to_string_lossy()), 1_700_000_000);
+    // The tag writer read the files again; the library takes the new tags of
+    // its own file even though its size and time did not change.
+    let mut info = lorem::tags::read::read(&a).expect("read");
+    info.title = "Paper Boats (Remastered)".into();
+    info.genre = "Dream Pop; Indie Rock".into();
+    let mut stray = lorem::tags::read::read(&b).expect("read");
+    stray.title = "Stray (Edit)".into();
+    lib.lib.tags_written(vec![info, stray]);
+    lib.wait("tag update", |e| matches!(e, LibEvent::Changed));
+    assert_eq!(
+        search(&mut lib, 2, "title HAS remastered"),
+        ["Paper Boats (Remastered)"]
+    );
+    assert_eq!(
+        search(&mut lib, 3, "genre IS \"dream pop\""),
+        ["Paper Boats (Remastered)"]
+    );
+    // Files outside the library folders are not added.
+    assert!(search(&mut lib, 4, "title HAS stray").is_empty());
+    // Statistics stay with the record.
+    lib.lib
+        .request_stats(vec![format!("{}#0", a.to_string_lossy())]);
+    let ev = lib.wait("stats", |e| matches!(e, LibEvent::Stats(_)));
+    match ev.into_iter().last() {
+        Some(LibEvent::Stats(m)) => {
+            let s = m.values().next().expect("stats row");
+            assert_eq!(s.play_count, 1);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}

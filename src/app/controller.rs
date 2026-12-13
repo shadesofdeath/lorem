@@ -30,11 +30,13 @@ use crate::ui::widgets::{listview, menubar, props};
 mod edit;
 mod library;
 mod persist;
+mod tags;
 mod transfer;
 mod tree;
 pub use edit::{min_col_width, MIN_COL_W};
 pub use library::SendMode;
 pub use persist::{Persist, TIMER_AUTOSAVE, TIMER_STATE};
+pub use tags::{taggable, QUEUED};
 pub use transfer::{ClipData, PasteData};
 pub use tree::{library_order, TreeAction, LIBRARY_SELECTION};
 
@@ -162,6 +164,10 @@ pub struct Effects {
     pub tree_wanted: Option<crate::library::tree::View>,
     /// Tracks of a tree node to read from the library: (sequence, node).
     pub tree_tracks: Option<(u64, crate::library::tree::Pick)>,
+    /// Tag edits for the tag writer thread (§11).
+    pub tag_writes: Vec<crate::app::tagger::Batch>,
+    /// Fresh information of files whose tags were written (library records).
+    pub tagged: Vec<crate::library::track::TrackInfo>,
 }
 
 /// The tab rename box (§15: native EDIT over the tab).
@@ -281,6 +287,8 @@ pub struct Controller {
     tree_pending: Option<tree::TreePending>,
     /// The search box had the keyboard when its menu opened.
     search_menu_refocus: bool,
+    /// Tag writes waiting for their file to stop playing (§11).
+    tag_deferred: crate::app::tagger::Batch,
 }
 
 fn default_clock() -> u64 {
@@ -322,6 +330,7 @@ impl Controller {
             tree_seq: 0,
             tree_pending: None,
             search_menu_refocus: false,
+            tag_deferred: Vec::new(),
         };
         c.ensure_playlist_ids();
         c
@@ -2120,6 +2129,7 @@ impl Controller {
             self.dirty(self.f.toolbar.seek);
             self.dirty_status();
             self.fx.title = true;
+            self.flush_deferred_tags();
         }
         self.tick_position();
     }
@@ -2227,6 +2237,7 @@ impl Controller {
     }
 
     fn after_playback(&mut self, gfx: &Gfx) {
+        self.flush_deferred_tags();
         self.tick_position();
         self.fx.title = true;
         self.fx.art = true;

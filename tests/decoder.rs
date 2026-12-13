@@ -1,8 +1,11 @@
 //! Decoder tests (§20.1 "her decoder: fixture'dan çözme + süre + seek") for the
-//! formats that can be written in pure Rust here: WAV (16/24-bit, float) and AIFF.
+//! formats that can be written in pure Rust here: WAV (16/24-bit, float), AIFF, FLAC
+//! (verbatim subframes) and silent MP3.
 
 use lorem::audio::decoder::{self, Decoder};
-use lorem::audio::fixtures::{quantize, sweep, write_aiff, write_wav, Pcm};
+use lorem::audio::fixtures::{
+    quantize, sweep, write_aiff, write_flac, write_mp3_silent, write_wav, Pcm, MP3_FRAME_SAMPLES,
+};
 use std::path::PathBuf;
 
 fn temp_dir(name: &str) -> PathBuf {
@@ -98,6 +101,65 @@ fn seek_is_sample_exact() {
     let _ = d.seek(10_000);
     let mut buf = vec![0.0f32; 64];
     assert_eq!(d.read(&mut buf).expect("read"), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn flac_decodes_exactly_and_seeks() {
+    let dir = temp_dir("flac");
+    let cases = [
+        // The last block is partial.
+        ("s16.flac", 44100u32, 2u16, Pcm::I16, 44100 * 3 / 2 + 77),
+        ("s24.flac", 96000, 1, Pcm::I24, 48000),
+    ];
+    for (name, rate, ch, pcm, frames) in cases {
+        let signal = sweep(rate, ch, frames, 0.8);
+        let path = dir.join(name);
+        write_flac(&path, rate, ch, pcm, &signal).expect("write");
+        let mut d = decoder::open(&path).expect(name);
+        let spec = d.spec().clone();
+        assert_eq!((spec.rate, spec.channels), (rate, ch), "{name}");
+        assert_eq!(spec.codec, "FLAC", "{name}");
+        assert!(spec.lossless);
+        let bits = if pcm == Pcm::I16 { 16 } else { 24 };
+        assert_eq!(spec.bits, bits, "{name}");
+        assert_eq!(d.frames(), Some(frames as u64), "{name}");
+        let got = read_all(d.as_mut(), 999);
+        assert_samples(&got, &signal, pcm);
+        for ms in [250u64, 0, 400] {
+            let at = d.seek(ms).expect("seek");
+            let want = ms * u64::from(rate) / 1000;
+            assert!(at.abs_diff(want) <= 1, "{name}: seek {ms} → frame {at}");
+            let mut buf = vec![0.0f32; 256 * ch as usize];
+            let n = d.read(&mut buf).expect("read");
+            assert!(n > 0);
+            let start = at as usize * ch as usize;
+            let want = &signal[start..start + n * ch as usize];
+            assert_samples(&buf[..n * ch as usize], want, pcm);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn silent_mp3_decodes_and_seeks() {
+    let dir = temp_dir("mp3");
+    let path = dir.join("silent.mp3");
+    write_mp3_silent(&path, 2, 40).expect("write");
+    let mut d = decoder::open(&path).expect("open");
+    let spec = d.spec().clone();
+    assert_eq!((spec.rate, spec.channels), (44100, 2));
+    assert_eq!((spec.codec.as_str(), spec.bitrate_kbps), ("MP3", 128));
+    assert!(!spec.lossless);
+    let frames = 40 * MP3_FRAME_SAMPLES as u64;
+    assert_eq!(d.frames(), Some(frames));
+    let got = read_all(d.as_mut(), 1000);
+    assert_eq!(got.len() as u64, frames * 2);
+    assert!(got.iter().all(|s| *s == 0.0));
+    let at = d.seek(500).expect("seek");
+    assert!(at.abs_diff(22050) <= 1, "seek 500 → frame {at}");
+    let mut buf = vec![1.0f32; 512];
+    assert!(d.read(&mut buf).expect("read") > 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

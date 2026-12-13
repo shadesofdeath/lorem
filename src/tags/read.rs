@@ -1,10 +1,14 @@
-//! Reading tags and stream properties into a [`TrackInfo`] (lofty). Writing and the
-//! full field set arrive with the tag editor (§11).
+//! Reading tags and stream properties into a [`TrackInfo`] (lofty, plus our own DSF /
+//! DSDIFF reader). Several values of a field (separate items or frames, ID3v2.4 NUL
+//! separators) are joined with `; ` (§11 "Çoklu değer" → `track_values`).
 
+use super::fields::{
+    self, FieldMap, ALBUM, ALBUM_ARTIST, ARTIST, COMMENT, DATE, DISC, DISCS, GENRE, TITLE, TRACK,
+    TRACKS,
+};
+use super::native::{self, Extras};
 use crate::library::track::TrackInfo;
 use lofty::file::FileType;
-use lofty::prelude::*;
-use lofty::tag::Tag;
 use std::path::Path;
 
 /// File types added to playlists (§9). Formats whose decoder arrives later still get
@@ -55,38 +59,58 @@ fn parse_peak(s: Option<&str>) -> Option<f32> {
     s?.trim().parse().ok()
 }
 
-fn text(v: Option<std::borrow::Cow<'_, str>>) -> String {
-    v.map(|s| s.trim().to_string()).unwrap_or_default()
+fn apply_fields(t: &mut TrackInfo, f: &FieldMap) {
+    let text = |name: &str| f.get(name).map(|v| fields::join(v)).unwrap_or_default();
+    let number = |name: &str| {
+        f.get(name)
+            .and_then(|v| v.first())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    };
+    t.title = text(TITLE);
+    t.artist = text(ARTIST);
+    t.album = text(ALBUM);
+    t.album_artist = text(ALBUM_ARTIST);
+    t.genre = text(GENRE);
+    t.comment = text(COMMENT);
+    t.date = f
+        .get(DATE)
+        .and_then(|v| v.first())
+        .cloned()
+        .unwrap_or_default();
+    t.track_no = number(TRACK);
+    t.track_total = number(TRACKS);
+    t.disc_no = number(DISC);
+    t.disc_total = number(DISCS);
 }
 
-fn apply_tag(t: &mut TrackInfo, tag: &Tag) {
-    t.title = text(tag.title());
-    t.artist = text(tag.artist());
-    t.album = text(tag.album());
-    t.genre = text(tag.genre());
-    t.comment = text(tag.comment());
-    t.album_artist = tag
-        .get_string(&ItemKey::AlbumArtist)
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    t.date = tag
-        .get_string(&ItemKey::RecordingDate)
-        .or_else(|| tag.get_string(&ItemKey::Year))
-        .map(|s| s.trim().to_string())
-        .or_else(|| tag.year().map(|y| y.to_string()))
-        .unwrap_or_default();
-    t.track_no = tag.track().unwrap_or(0);
-    t.track_total = tag.track_total().unwrap_or(0);
-    t.disc_no = tag.disk().unwrap_or(0);
-    t.disc_total = tag.disk_total().unwrap_or(0);
-    t.rg_track_gain = parse_gain(tag.get_string(&ItemKey::ReplayGainTrackGain));
-    t.rg_track_peak = parse_peak(tag.get_string(&ItemKey::ReplayGainTrackPeak));
-    t.rg_album_gain = parse_gain(tag.get_string(&ItemKey::ReplayGainAlbumGain));
-    t.rg_album_peak = parse_peak(tag.get_string(&ItemKey::ReplayGainAlbumPeak));
-    t.has_art = !tag.pictures().is_empty();
-    t.has_lyrics = tag
-        .get_string(&ItemKey::Lyrics)
-        .is_some_and(|s| !s.trim().is_empty());
+fn apply_extras(t: &mut TrackInfo, x: &Extras) {
+    t.rg_track_gain = parse_gain(x.track_gain.as_deref());
+    t.rg_track_peak = parse_peak(x.track_peak.as_deref());
+    t.rg_album_gain = parse_gain(x.album_gain.as_deref());
+    t.rg_album_peak = parse_peak(x.album_peak.as_deref());
+    t.has_art |= x.art;
+    t.has_lyrics = x.lyrics;
+}
+
+/// DSD: native rate, 1 bit, tags from the embedded ID3v2.
+fn read_dsd(t: &mut TrackInfo, path: &Path) {
+    t.codec = "DSD".into();
+    t.lossless = true;
+    let Ok(d) = super::dsd::read(path) else {
+        return;
+    };
+    let rate = u64::from(d.info.dsd_rate.max(1));
+    t.samplerate = d.info.dsd_rate;
+    t.channels = d.info.channels;
+    t.bits = 1;
+    t.duration_ms = d.info.samples_per_channel * 1000 / rate;
+    t.bitrate = u32::try_from(rate * u64::from(d.info.channels) / 1000).unwrap_or(u32::MAX);
+    if let Some(tag) = d.tag {
+        let tag = native::Native::Id3v2(tag);
+        apply_fields(t, &tag.fields());
+        apply_extras(t, &tag.extras());
+    }
 }
 
 fn modified_secs(meta: &std::fs::Metadata) -> i64 {
@@ -114,40 +138,27 @@ pub fn read(path: &Path) -> Result<TrackInfo, String> {
         mtime: modified_secs(&meta),
         ..TrackInfo::default()
     };
-    let probed = lofty::probe::Probe::open(path).and_then(|p| match p.guess_file_type() {
-        Ok(p) => p.read(),
-        Err(e) => Err(e.into()),
-    });
-    match probed {
-        Ok(f) => {
-            let p = f.properties();
-            t.duration_ms = p.duration().as_millis() as u64;
-            t.bitrate = p
-                .audio_bitrate()
-                .or_else(|| p.overall_bitrate())
-                .unwrap_or(0);
-            t.samplerate = p.sample_rate().unwrap_or(0);
-            t.channels = p.channels().map(u16::from).unwrap_or(0);
-            let bits = p.bit_depth().map(u16::from).unwrap_or(0);
-            let (codec, lossless) = codec_of(&f.file_type(), bits);
-            t.codec = codec;
-            t.lossless = lossless;
-            t.bits = if lossless { bits } else { 0 };
-            if let Some(tag) = f.primary_tag().or_else(|| f.first_tag()) {
-                apply_tag(&mut t, tag);
-            }
-        }
-        Err(_) => {
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if ext == "dsf" || ext == "dff" {
-                t.codec = "DSD".into();
-                t.lossless = true;
-            }
-        }
+    if super::dsd::is_dsd(path) {
+        read_dsd(&mut t, path);
+        return Ok(t);
+    }
+    if let Ok(f) = native::load(path, true) {
+        let p = &f.props;
+        t.duration_ms = p.duration().as_millis() as u64;
+        t.bitrate = p
+            .audio_bitrate()
+            .or_else(|| p.overall_bitrate())
+            .unwrap_or(0);
+        t.samplerate = p.sample_rate().unwrap_or(0);
+        t.channels = p.channels().map(u16::from).unwrap_or(0);
+        let bits = p.bit_depth().map(u16::from).unwrap_or(0);
+        let (codec, lossless) = codec_of(&f.file_type, bits);
+        t.codec = codec;
+        t.lossless = lossless;
+        t.bits = if lossless { bits } else { 0 };
+        t.has_art = f.block_pictures;
+        apply_fields(&mut t, &f.shown().0);
+        apply_extras(&mut t, &f.extras());
     }
     Ok(t)
 }

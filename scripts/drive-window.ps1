@@ -194,7 +194,7 @@ try {
             "char" { [void][LoremDrive]::PostMessage($hwnd, 0x102, [IntPtr][int][char]$arg, [IntPtr]1) }
             "syschar" { [void][LoremDrive]::PostMessage($hwnd, 0x106, [IntPtr][int][char]$arg, [IntPtr]0x20000001) }
             "wait" { Start-Sleep -Milliseconds ([int]$arg) }
-            "shot" { Start-Sleep -Milliseconds 150; Save-Shot $hwnd ([uint32]$proc.Id) $arg ($hwnd -eq $mainHwnd) }
+            "shot" { Start-Sleep -Milliseconds 150; Save-Shot $hwnd ([uint32]$proc.Id) $arg $true }
             "target" {
                 if ($arg -eq "main") { $hwnd = $mainHwnd } else {
                     $h = [IntPtr]::Zero

@@ -244,3 +244,62 @@ fn pixels_dialogs() {
     let gfx = Gfx::new().expect("gfx");
     assert!(lorem::ui::snapshot::render(&gfx, &o).is_err());
 }
+
+#[test]
+fn pixels_tag_dialogs() {
+    // Properties (light), Metadata tab, first row selected and focused.
+    let o = SnapshotOpts {
+        theme: ThemeMode::Light,
+        dialog: Some("properties".into()),
+        ..Default::default()
+    };
+    let p = render(&o);
+    assert_eq!((p.0, p.1.len()), (560, 560 * 520), "560×520 client");
+    assert_eq!(at(&p, 2, 2), 0xF0F0F0);
+    // Active tab (x 14..) is the surface colour and opens into the table.
+    assert_eq!(at(&p, 30, 20), 0xFFFFFF, "active tab");
+    assert_eq!(at(&p, 30, 35), 0xFFFFFF, "no line under the active tab");
+    assert_eq!(at(&p, 12, 100), 0xD9D9D9, "table frame");
+    // Header 20 px from y 36, then rows of 19 px: row 0 selected.
+    assert_eq!(at(&p, 400, 65), 0x0078D7, "selected row");
+    assert_eq!(at(&p, 400, 120), 0xFFFFFF, "unselected row");
+    // Bottom row: OK is the default button (accent border).
+    assert_eq!(at(&p, 330, 485), 0x0078D7, "OK default border");
+
+    // The darkest ink of the Title row's value (row 1: y 75..94).
+    let darkest = |p: &(u32, Vec<u32>)| {
+        let mut min = 0xFF;
+        for y in 76..93 {
+            for x in 168..300 {
+                let c = at(p, x, y);
+                min = min.min((c >> 16) & 0xFF).min((c >> 8) & 0xFF).min(c & 0xFF);
+            }
+        }
+        min
+    };
+    assert!(darkest(&p) < 0x40, "editable values use the text colour");
+    // Read-only: grey (`text.disabled` #A0A0A0) values.
+    let o = SnapshotOpts {
+        theme: ThemeMode::Light,
+        dialog: Some("properties-readonly".into()),
+        ..Default::default()
+    };
+    let p = render(&o);
+    let d = darkest(&p);
+    assert!(
+        (0x90..=0xB0).contains(&d),
+        "read-only values are grey, darkest {d:#x}"
+    );
+
+    // Format from file name (dark): 520×360, focused pattern box.
+    let o = SnapshotOpts {
+        theme: ThemeMode::Dark,
+        dialog: Some("format-from-file-name".into()),
+        ..Default::default()
+    };
+    let p = render(&o);
+    assert_eq!((p.0, p.1.len()), (520, 520 * 360), "520×360 client");
+    assert_eq!(at(&p, 2, 2), 0x222327);
+    assert_eq!(at(&p, 68, 20), 0x4DB6AC, "focused pattern box");
+    assert_eq!(at(&p, 12, 100), 0x33353A, "list frame");
+}

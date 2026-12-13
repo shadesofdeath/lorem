@@ -74,6 +74,8 @@ pub enum Cmd {
     RgRemove,
     AutoTrackNumber,
     FormatFromFileName,
+    /// Properties › Tools › Capitalize (not bindable: it acts on the window's fields).
+    Capitalize,
     LyricsSearch,
     LyricsSaveLrc,
     LyricsEmbed,

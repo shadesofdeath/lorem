@@ -240,6 +240,26 @@ impl Player {
         }
     }
 
+    /// Files of the prepared follow-up changed on disk (tags written): the engine
+    /// drops what it may have opened and prepares the track again.
+    pub fn reload_next(&mut self, paths: &[String], m: &Model, rng: &mut Rng) {
+        let Some(p) = self.pending else {
+            return;
+        };
+        let changed = m
+            .store
+            .get(p.track)
+            .is_some_and(|t| paths.iter().any(|x| x.eq_ignore_ascii_case(&t.path)));
+        if !changed {
+            return;
+        }
+        self.pending = None;
+        if let Some(b) = self.backend.as_mut() {
+            b.set_next(None);
+        }
+        self.refresh_next(m, rng);
+    }
+
     /// Handles everything the engine reported since the last call.
     pub fn poll(&mut self, m: &mut Model, rng: &mut Rng) -> Outcome {
         let mut out = Outcome::default();

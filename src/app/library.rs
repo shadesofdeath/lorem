@@ -68,8 +68,16 @@ enum WriteCmd {
     RemoveFolder(String),
     SetWatch(bool),
     Batch(Changes),
-    RecordPlay { key: String, when: i64 },
-    SetRating { keys: Vec<String>, rating: u8 },
+    RecordPlay {
+        key: String,
+        when: i64,
+    },
+    SetRating {
+        keys: Vec<String>,
+        rating: u8,
+    },
+    /// Fresh information of files whose tags were written.
+    Tagged(Vec<TrackInfo>),
     Quit,
 }
 
@@ -210,6 +218,14 @@ impl Library {
     }
 
     /// "Watch for changes" for every folder.
+    /// Tags written by the application: the records of these files (read again
+    /// after writing) are updated; files that are not in the library are ignored.
+    pub fn tags_written(&self, tracks: Vec<TrackInfo>) {
+        if !tracks.is_empty() {
+            let _ = self.write.send(WriteCmd::Tagged(tracks));
+        }
+    }
+
     pub fn set_watch(&self, on: bool) {
         let _ = self.write.send(WriteCmd::SetWatch(on));
     }
@@ -435,6 +451,20 @@ fn writer(
                     crate::log_error!("play count: {e}");
                 }
                 stats_done.fetch_add(1, Ordering::AcqRel);
+            }
+            WriteCmd::Tagged(tracks) => {
+                // Only files the library knows; the stored `added` time and the
+                // statistics stay.
+                let known: Vec<TrackInfo> = tracks
+                    .into_iter()
+                    .filter(|t| matches!(db.track_by_path(&t.path, t.subsong), Ok(Some(_))))
+                    .collect();
+                if !known.is_empty() {
+                    match db.upsert_tracks(&known, false) {
+                        Ok(_) => out.send(LibEvent::Changed),
+                        Err(e) => crate::log_error!("library tag update: {e}"),
+                    }
+                }
             }
             WriteCmd::SetRating { keys, rating } => {
                 for k in keys {

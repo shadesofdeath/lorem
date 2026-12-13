@@ -1022,6 +1022,7 @@ impl Controller {
             Cmd::RemoveDead => self.check_dead(),
             Cmd::RemoveDuplicates => self.remove_duplicates(),
             Cmd::Rate(r) => self.rate_selection(r),
+            Cmd::AutoTrackNumber => self.auto_track_number(),
             Cmd::Undo => self.undo_redo(false),
             Cmd::Redo => self.undo_redo(true),
             Cmd::SortArtist => self.sort_preset(SortPreset::Artist),

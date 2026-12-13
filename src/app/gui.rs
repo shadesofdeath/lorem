@@ -5,13 +5,16 @@ use super::args::{Args, Command};
 use super::commands::Cmd;
 use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
 use super::dialogs::autoplaylist::AutoplaylistDialog;
+use super::dialogs::format::{self as format_dlg, FormatDialog};
 use super::dialogs::prefs::PrefsWindow;
+use super::dialogs::properties::{self as props_dlg, PropertiesWindow};
 use super::dialogs::search::SearchWindow;
 use super::dialogs::{self as dlg, Action};
 use super::library::{LibEvent, Library, APP_LIBRARY};
 use super::loader::{AddMode, Loader};
 use super::model::{Model, PlayStatus};
 use super::player::Player;
+use super::tagger::{TagEvent, Tagger, APP_TAGS};
 use crate::audio::engine::{Engine, Notifier};
 use crate::audio::output::OutputKind;
 use crate::config::{Paths, Settings, State};
@@ -194,6 +197,24 @@ pub struct Gui {
     search: Option<SearchWindow>,
     auto_dlg: Option<AutoplaylistDialog>,
     prefs: Option<PrefsWindow>,
+    props: Option<PropertiesWindow>,
+    format: Option<FormatDialog>,
+    /// Tag writer thread (§11; not in the demo fixture).
+    tagger: Option<Tagger>,
+    /// Last tag read request (Properties).
+    tag_seq: u64,
+}
+
+/// Which dialog window an event belongs to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum DialogKind {
+    Search,
+    Auto,
+    Prefs,
+    Props,
+    /// The Properties window's Tools menu popup.
+    PropsPopup,
+    Format,
 }
 
 impl Gui {
@@ -292,9 +313,34 @@ impl Gui {
         self.apply_titlebar();
         self.refresh_art();
         self.sync_search();
+        self.retheme_dialogs();
         self.main.invalidate();
         for p in &self.popups {
             p.win.invalidate();
+        }
+    }
+
+    /// Open dialogs follow the theme (title bar, EDIT colours, repaint).
+    fn retheme_dialogs(&mut self) {
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        if let Some(w) = self.search.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.auto_dlg.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.prefs.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.props.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.format.as_mut() {
+            w.retheme(&env);
         }
     }
 
@@ -482,6 +528,7 @@ impl Gui {
             Cmd::ThemeSystem | Cmd::ThemeLight | Cmd::ThemeDark => {
                 self.apply_titlebar();
                 self.sync_search();
+                self.retheme_dialogs();
                 for p in &self.popups {
                     p.win.invalidate();
                 }
@@ -622,6 +669,28 @@ impl Gui {
                     lib.rescan();
                 }
             }
+            Cmd::Properties => self.open_properties(),
+            Cmd::FormatFromFileName => {
+                let paths: Vec<String> = self
+                    .ctl
+                    .tag_selection()
+                    .iter()
+                    .filter(|t| crate::app::controller::taggable(t))
+                    .map(|t| t.path.clone())
+                    .collect();
+                if paths.is_empty() {
+                    return;
+                }
+                if let Some(w) = self.format.take() {
+                    w.win().destroy();
+                }
+                let env = dlg::Env {
+                    gfx: &self.gfx,
+                    t: &self.ctl.u.t,
+                    software: self.software,
+                };
+                self.format = FormatDialog::open(self.main, &env, paths, format_dlg::Target::Write);
+            }
             Cmd::Paste => match clipboard::get(self.main) {
                 Ok(c) => {
                     let data = crate::app::controller::PasteData {
@@ -636,6 +705,66 @@ impl Gui {
             // Later phases: preferences, tagging, lyrics, radio …
             _ => {}
         }
+    }
+
+    /// Properties (Alt+Enter) for the selection. An open window with unapplied
+    /// edits comes to the front instead of being replaced.
+    fn open_properties(&mut self) {
+        let tracks = self.ctl.tag_selection();
+        if tracks.is_empty() {
+            return;
+        }
+        if let Some(w) = &self.props {
+            if w.is_dirty() {
+                w.activate();
+                return;
+            }
+        }
+        if let Some(w) = self.props.take() {
+            w.win().destroy();
+        }
+        self.tag_seq += 1;
+        let seq = self.tag_seq;
+        let paths = props_dlg::paths_to_read(&tracks);
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        self.props = PropertiesWindow::open(self.main, &env, tracks, seq);
+        match &self.tagger {
+            Some(t) if !paths.is_empty() => t.read(seq, paths),
+            // Nothing to read (CUE regions, demo fixture): library information.
+            _ => {
+                if let Some(w) = self.props.as_mut() {
+                    w.set_fields(&env, seq, Vec::new());
+                }
+            }
+        }
+    }
+
+    /// Results from the tag writer thread.
+    fn tag_events(&mut self) {
+        let events = match &self.tagger {
+            Some(t) => t.take(),
+            None => return,
+        };
+        for e in events {
+            match e {
+                TagEvent::Fields { seq, files } => {
+                    let env = dlg::Env {
+                        gfx: &self.gfx,
+                        t: &self.ctl.u.t,
+                        software: self.software,
+                    };
+                    if let Some(w) = self.props.as_mut() {
+                        w.set_fields(&env, seq, files);
+                    }
+                }
+                TagEvent::Written { results } => self.ctl.tags_written(results),
+            }
+        }
+        self.apply();
     }
 
     /// Runs a modal dialog from a deferred task (outside the event dispatch, so the
@@ -752,7 +881,13 @@ impl Gui {
             self.save_state();
             self.save_settings();
         }
+        if let Some(t) = &self.tagger {
+            for batch in fx.tag_writes {
+                t.write(batch);
+            }
+        }
         if let Some(lib) = &self.library {
+            lib.tags_written(fx.tagged);
             for (key, when) in fx.played {
                 lib.record_play(key, when);
             }
@@ -894,15 +1029,27 @@ impl Gui {
         self.apply();
     }
 
+    fn dialog_kind(&self, id: WindowId) -> Option<DialogKind> {
+        if self.search.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Search)
+        } else if self.auto_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Auto)
+        } else if self.prefs.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Prefs)
+        } else if self.props.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Props)
+        } else if self.props.as_ref().is_some_and(|w| w.popup() == Some(id)) {
+            Some(DialogKind::PropsPopup)
+        } else if self.format.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Format)
+        } else {
+            None
+        }
+    }
+
     /// Events of dialog windows and popups.
     fn other_event(&mut self, id: WindowId, ev: Event) -> Option<isize> {
-        let which = if self.search.as_ref().is_some_and(|w| w.win() == id) {
-            1
-        } else if self.auto_dlg.as_ref().is_some_and(|w| w.win() == id) {
-            2
-        } else if self.prefs.as_ref().is_some_and(|w| w.win() == id) {
-            3
-        } else {
+        let Some(which) = self.dialog_kind(id) else {
             if let Event::Paint = ev {
                 if let Some(i) = self.popups.iter().position(|p| p.win == id) {
                     self.paint_popup(i);
@@ -913,33 +1060,52 @@ impl Gui {
             }
             return None;
         };
-        if let Event::Destroy = ev {
-            match which {
-                1 => self.search = None,
-                2 => self.auto_dlg = None,
-                _ => self.prefs = None,
-            }
-            return None;
-        }
-        let mut out = Vec::new();
         let env = dlg::Env {
             gfx: &self.gfx,
             t: &self.ctl.u.t,
             software: self.software,
         };
+        if which == DialogKind::PropsPopup {
+            if let (Event::Paint, Some(w)) = (&ev, self.props.as_mut()) {
+                w.paint_popup(&env);
+                return Some(0);
+            }
+            return None;
+        }
+        if let Event::Destroy = ev {
+            match which {
+                DialogKind::Search => self.search = None,
+                DialogKind::Auto => self.auto_dlg = None,
+                DialogKind::Prefs => self.prefs = None,
+                DialogKind::Props => self.props = None,
+                DialogKind::Format => self.format = None,
+                DialogKind::PropsPopup => {}
+            }
+            return None;
+        }
+        let mut out = Vec::new();
         let r = match which {
-            1 => self
+            DialogKind::Search => self
                 .search
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
-            2 => self
+            DialogKind::Auto => self
                 .auto_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
-            _ => self
+            DialogKind::Prefs => self
                 .prefs
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Props => self
+                .props
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Format => self
+                .format
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::PropsPopup => None,
         };
         if !out.is_empty() {
             for a in out {
@@ -996,6 +1162,28 @@ impl Gui {
             Action::SetWatch(on) => {
                 if let Some(lib) = &self.library {
                     lib.set_watch(on);
+                }
+            }
+            Action::WriteTags(batch) => self.ctl.write_tags(batch),
+            Action::OpenFormat(paths) => {
+                if let Some(w) = self.format.take() {
+                    w.win().destroy();
+                }
+                let env = dlg::Env {
+                    gfx: &self.gfx,
+                    t: &self.ctl.u.t,
+                    software: self.software,
+                };
+                self.format = FormatDialog::open(from, &env, paths, format_dlg::Target::Properties);
+            }
+            Action::FormatPattern(p) => {
+                let env = dlg::Env {
+                    gfx: &self.gfx,
+                    t: &self.ctl.u.t,
+                    software: self.software,
+                };
+                if let Some(w) = self.props.as_mut() {
+                    w.apply_pattern(&env, &p);
                 }
             }
         }
@@ -1215,6 +1403,10 @@ impl Gui {
                 self.library_events();
                 Some(0)
             }
+            Event::App { msg: APP_TAGS, .. } => {
+                self.tag_events();
+                Some(0)
+            }
             Event::EditKey { ctl, vk, .. }
                 if self.rename_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
             {
@@ -1343,10 +1535,22 @@ impl Gui {
                     self.search.as_ref().map(|w| w.win()),
                     self.auto_dlg.as_ref().map(|w| w.win()),
                     self.prefs.as_ref().map(|w| w.win()),
+                    self.format.as_ref().map(|w| w.win()),
+                    self.props.as_ref().map(|w| w.win()),
                 ];
                 for w in dialogs.into_iter().flatten() {
                     w.destroy();
                 }
+                // Tag writes still waiting for their file: playback stops first,
+                // then the writer finishes its queue before the thread ends.
+                let deferred = self.ctl.take_deferred_tags();
+                if !deferred.is_empty() {
+                    self.ctl.player = Player::new(None);
+                    if let Some(t) = &self.tagger {
+                        t.write(deferred);
+                    }
+                }
+                self.tagger = None;
                 // Stops the library threads (and the folder watcher).
                 self.library = None;
                 self.drop_target = None;
@@ -1478,6 +1682,10 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         search: None,
         auto_dlg: None,
         prefs: None,
+        props: None,
+        format: None,
+        tagger: (!args.fixture_demo).then(|| Tagger::start(Some(main.poster()))),
+        tag_seq: 0,
     };
     if saving {
         gui.library = Some(Library::start(&paths.library_db(), Some(main.poster())));

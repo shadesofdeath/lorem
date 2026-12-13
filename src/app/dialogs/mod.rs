@@ -1,18 +1,22 @@
-//! Self-drawn dialog windows (§7.7): Library search, New autoplaylist and
-//! Preferences. Each owns its window and render target; the application routes
-//! the window's events to it and carries out the [`Action`]s it returns.
+//! Self-drawn dialog windows (§7.7): Library search, New autoplaylist,
+//! Preferences, Properties and Format from file name. Each owns its window and
+//! render target; the application routes the window's events to it and carries
+//! out the [`Action`]s it returns.
 
 use super::controller::SendMode;
 use crate::geom::{Color, Rect};
 use crate::library::track::TrackInfo;
 use crate::sys::d2d::{Canvas, DrawOutcome, Gfx, HwndTarget};
 use crate::sys::window::{self, WindowId, WindowKind, WindowSpec};
-use crate::ui::draw::Ctx;
+use crate::ui::draw::{font, Ctx};
+use crate::ui::menu::{self, Anchor, Menu, Outcome, Stack};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, ButtonLook};
 
 pub mod autoplaylist;
+pub mod format;
 pub mod prefs;
+pub mod properties;
 pub mod search;
 
 /// What a dialog asks the application to do.
@@ -38,6 +42,13 @@ pub enum Action {
     RemoveFolder(String),
     Rescan,
     SetWatch(bool),
+    /// Write tag edits (Properties OK / Apply, Format from file name).
+    WriteTags(crate::app::tagger::Batch),
+    /// Properties › Tools › Format from file name…: open the pattern dialog for
+    /// the window's files.
+    OpenFormat(Vec<String>),
+    /// The pattern chosen in Format from file name for the Properties window.
+    FormatPattern(String),
 }
 
 /// What dialogs need from the application while handling an event.
@@ -191,4 +202,125 @@ pub fn style_edit(
     owner.set_child_edit_colors(t.text, bg);
     edit.set_font_px((crate::ui::draw::BASE_PX * scale).round() as i32);
     edit.set_dark(t.dark);
+}
+
+/// A popup menu of a dialog (Properties › Tools): the dialog captures the mouse
+/// and feeds the menu its input in client coordinates; the menu draws itself in
+/// a borderless popup window.
+pub struct DialogMenu {
+    pub stack: Stack,
+    win: WindowId,
+    owner: WindowId,
+    target: Option<HwndTarget>,
+}
+
+impl DialogMenu {
+    /// Opens `menu` below `anchor` (client rectangle of `owner`), or above it
+    /// when the work area ends first.
+    pub fn open(
+        owner: WindowId,
+        menu: Menu,
+        anchor: Rect,
+        keyboard: bool,
+        env: &Env,
+        scale: f32,
+    ) -> Option<DialogMenu> {
+        let (ox, oy) = owner.client_to_screen(0, 0);
+        let wr = owner.window_rect();
+        let work = window::work_area_at(wr.x + wr.w / 2, wr.y + wr.h / 2).offset(-ox, -oy);
+        let measure = |t: &str, wt: u16| env.gfx.measure(t, font(scale, wt));
+        let mut stack = Stack::open(menu, Anchor::Below(anchor), work, scale, &measure);
+        if keyboard {
+            stack = stack.with_keyboard();
+        }
+        let r = stack.levels.first()?.layout.rect.offset(ox, oy);
+        let win = window::create(&WindowSpec {
+            kind: WindowKind::Popup { transparent: false },
+            title: "",
+            owner: Some(owner),
+            client_size: (1, 1),
+            min_client: (0, 0),
+            popup_rect: Some(r),
+        })
+        .map_err(|e| crate::log_error!("menu popup: {e}"))
+        .ok()?;
+        win.set_popup_rect(r, true);
+        owner.set_capture();
+        Some(DialogMenu {
+            stack,
+            win,
+            owner,
+            target: None,
+        })
+    }
+
+    /// The popup window.
+    pub fn win(&self) -> WindowId {
+        self.win
+    }
+
+    pub fn paint(&mut self, env: &Env) {
+        let Some(level) = self.stack.levels.first() else {
+            return;
+        };
+        if self.target.is_none() {
+            self.target = env.gfx.hwnd_target(self.win, env.software).ok();
+        }
+        let Some(t) = &self.target else {
+            return;
+        };
+        let r = level.layout.rect;
+        let local = level.layout.translated(-r.x, -r.y);
+        let (tokens, scale, keyboard) = (env.t, self.stack.scale, self.stack.keyboard);
+        if t.draw(env.gfx, |c| {
+            let cx = Ctx::new(c, tokens, scale);
+            menu::draw(&cx, &level.menu, &local, level.hot, keyboard);
+        }) == DrawOutcome::Recreate
+        {
+            self.target = None;
+            self.win.invalidate();
+        }
+    }
+
+    /// Feeds an event of the owner window: `None` when the menu does not use
+    /// it, else what happened (redraws are done here).
+    pub fn on_event(&mut self, env: &Env, ev: &window::Event) -> Option<Outcome> {
+        use window::{Event, MouseButton};
+        let scale = self.stack.scale;
+        let measure = |t: &str, wt: u16| env.gfx.measure(t, font(scale, wt));
+        let out = match *ev {
+            Event::MouseMove { x, y, .. } => self.stack.mouse_move(x, y),
+            Event::MouseDown {
+                button: MouseButton::Left | MouseButton::Right,
+                x,
+                y,
+                ..
+            } => self.stack.mouse_down(x, y, &measure),
+            Event::MouseUp {
+                button: MouseButton::Left | MouseButton::Right,
+                x,
+                y,
+                ..
+            } => self.stack.mouse_up(x, y),
+            Event::KeyDown { vk, .. } => match self.stack.key(vk, &measure) {
+                Outcome::Prev | Outcome::Next => Outcome::None,
+                o => o,
+            },
+            Event::Char(c) => self.stack.char(c, &measure),
+            Event::CaptureLost | Event::KillFocus | Event::Activate(false) => Outcome::Close,
+            _ => return None,
+        };
+        if out == Outcome::Redraw {
+            self.win.invalidate();
+        }
+        Some(out)
+    }
+
+    /// Destroys the popup and gives the mouse back.
+    pub fn close(self) {
+        self.win.destroy();
+        if self.owner.has_capture() {
+            WindowId::release_capture();
+        }
+    }
 }
