@@ -246,6 +246,24 @@ pub fn cover_for(key: u64) -> Option<CoverSpec> {
         .and_then(|a| a.cover)
 }
 
+/// The B library tree of the demo (Ek A): 9 artists, 16 albums; Northern
+/// Static and Mara Velden open, Low Tide Radio selected.
+pub fn demo_tree(
+    store: &TrackStore,
+    view: crate::library::tree::View,
+) -> crate::library::tree::Tree {
+    use crate::library::tree::{entries_from, Tree};
+    let tracks: Vec<&TrackInfo> = store.iter().map(|t| t.as_ref()).collect();
+    let entries = entries_from(view, &tracks, &[MUSIC_ROOT.to_string()]);
+    let mut tree = Tree::new(view, &entries, &[]);
+    if view == crate::library::tree::View::ArtistAlbum {
+        tree.reveal(&["Northern Static"], false);
+        tree.reveal(&["Mara Velden"], false);
+        tree.reveal(&["Northern Static", "Low Tide Radio"], true);
+    }
+    tree
+}
+
 pub struct Demo {
     pub store: TrackStore,
     pub playlists: Vec<Playlist>,

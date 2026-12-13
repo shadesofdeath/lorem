@@ -35,6 +35,21 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
     }
     if let Some(h) = o.art_h {
         u.a.art_h = h;
+        u.b.art_h = h;
+    }
+    if let Some(w) = o.lib_w {
+        u.b.lib_w = w;
+    }
+    if let Some(w) = o.right_w {
+        u.b.right_w = w;
+    }
+    if o.fixture {
+        let view = o.tree_view.unwrap_or_default();
+        u.tree = crate::app::fixture::demo_tree(&m.store, view);
+    }
+    if let Some(text) = &o.tree_filter {
+        u.tree.set_filter(text);
+        u.tree_search = text.clone();
     }
     if let Some(t) = o.tab {
         if t < m.playlists.len() {
@@ -66,7 +81,43 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
     let (w, h) = o.size;
     let f = compute_frame(gfx, &m, &u, w, h);
     u.art = art_image(gfx, &m, &f);
+    fill_thumbs(gfx, &m, &mut u);
     (m, u)
+}
+
+/// Renders the 32×32 group covers of the active playlist (layout B) that are
+/// not cached yet; the cache keeps the 64 most recently used.
+pub fn fill_thumbs(gfx: &Gfx, m: &Model, u: &mut UiState) {
+    if u.layout != super::state::LayoutKind::Advanced {
+        return;
+    }
+    let Some(p) = m.active_playlist() else {
+        return;
+    };
+    let Some(cache) = u.lists.get(m.active) else {
+        return;
+    };
+    let keys: Vec<u64> = cache
+        .groups
+        .spans
+        .iter()
+        .filter_map(|s| p.items.get(s.first as usize))
+        .filter_map(|id| m.track(*id))
+        .map(|t| t.art_key)
+        .filter(|&k| k != 0)
+        .collect();
+    let size = crate::geom::px(32, u.scale).max(1) as u32;
+    for k in keys.into_iter().rev() {
+        if u.touch_thumb(k) {
+            continue;
+        }
+        if let Some(spec) = crate::app::fixture::cover_for(k) {
+            if let Some(img) = super::art::render_cover(gfx, &spec, size, k ^ ((size as u64) << 48))
+            {
+                u.put_thumb(k, img);
+            }
+        }
+    }
 }
 
 pub fn compute_frame(gfx: &Gfx, m: &Model, u: &UiState, w: i32, h: i32) -> Frame {
@@ -89,11 +140,15 @@ pub fn art_track(m: &Model) -> Option<u32> {
 }
 
 pub fn art_image(gfx: &Gfx, m: &Model, f: &Frame) -> Option<PixelImage> {
-    let a = f.a.as_ref()?;
+    let image = match (&f.a, &f.b) {
+        (Some(a), _) => a.art_image,
+        (None, Some(b)) => b.art_image,
+        (None, None) => return None,
+    };
     let id = art_track(m)?;
     let t = m.track(id)?;
     let spec = crate::app::fixture::cover_for(t.art_key)?;
-    let size = a.art_image.w.max(1) as u32;
+    let size = image.w.max(1) as u32;
     super::art::render_cover(gfx, &spec, size, t.art_key ^ ((size as u64) << 48))
 }
 
@@ -157,6 +212,7 @@ pub fn render_controller(
     let _ = ctl.take_effects();
     ctl.u.prepare(&ctl.m);
     ctl.u.art = art_image(gfx, &ctl.m, &ctl.f);
+    fill_thumbs(gfx, &ctl.m, &mut ctl.u);
     let (w, h) = (ctl.f.w, ctl.f.h);
     let target = gfx.bitmap_target(w.max(1) as u32, h.max(1) as u32)?;
     target.draw(gfx, |c| {
@@ -490,6 +546,177 @@ pub const MATRIX: &[(&str, &str)] = &[
         "--layout a --theme light --size 800x469 --menu context@700,400",
     ),
     // Dialogs (§7.7).
+    // Layout B (§20.4).
+    (
+        "b-light-playing",
+        "--layout b --theme light --state playing",
+    ),
+    ("b-light-paused", "--layout b --theme light --state paused"),
+    (
+        "b-light-stopped",
+        "--layout b --theme light --state stopped",
+    ),
+    ("b-dark-playing", "--layout b --theme dark --state playing"),
+    ("b-dark-paused", "--layout b --theme dark --state paused"),
+    ("b-dark-stopped", "--layout b --theme dark --state stopped"),
+    (
+        "b-light-empty",
+        "--layout b --theme light --state stopped --tab 3",
+    ),
+    (
+        "b-dark-empty",
+        "--layout b --theme dark --state stopped --tab 3",
+    ),
+    (
+        "b-light-row-hover",
+        "--layout b --theme light --hover 700,224",
+    ),
+    (
+        "b-dark-row-hover",
+        "--layout b --theme dark --hover 700,224",
+    ),
+    (
+        "b-light-multi-select",
+        "--layout b --theme light --select 2,4-6 --focus 6",
+    ),
+    (
+        "b-dark-multi-select",
+        "--layout b --theme dark --select 2,4-6 --focus 6",
+    ),
+    (
+        "b-light-focus-unselected",
+        "--layout b --theme light --select 2 --focus 4",
+    ),
+    (
+        "b-dark-focus-unselected",
+        "--layout b --theme dark --select 2 --focus 4",
+    ),
+    ("b-light-tree-focus", "--layout b --theme light --pane tree"),
+    ("b-dark-tree-focus", "--layout b --theme dark --pane tree"),
+    (
+        "b-light-tree-hover",
+        "--layout b --theme light --hover 100,132",
+    ),
+    (
+        "b-dark-tree-hover",
+        "--layout b --theme dark --hover 100,132",
+    ),
+    (
+        "b-light-tree-filter",
+        "--layout b --theme light --pane tree --tree-filter glass",
+    ),
+    (
+        "b-dark-tree-no-matches",
+        "--layout b --theme dark --pane tree --tree-filter zzz",
+    ),
+    (
+        "b-light-tree-genre",
+        "--layout b --theme light --tree-view genre_artist_album",
+    ),
+    (
+        "b-dark-tree-year",
+        "--layout b --theme dark --tree-view year_album",
+    ),
+    (
+        "b-light-tree-folder",
+        "--layout b --theme light --tree-view folder",
+    ),
+    (
+        "b-light-btn-hover",
+        "--layout b --theme light --hover 41,34",
+    ),
+    ("b-dark-btn-press", "--layout b --theme dark --press 41,34"),
+    (
+        "b-dark-btn-disabled",
+        "--layout b --theme dark --state stopped --tab 3 --hover 41,34",
+    ),
+    (
+        "b-light-tab-hover",
+        "--layout b --theme light --hover 345,62",
+    ),
+    ("b-dark-tab-hover", "--layout b --theme dark --hover 345,62"),
+    (
+        "b-light-header-hover",
+        "--layout b --theme light --hover 450,84",
+    ),
+    (
+        "b-light-lib-180",
+        "--layout b --theme light --lib-width 180",
+    ),
+    (
+        "b-light-lib-400",
+        "--layout b --theme light --lib-width 400",
+    ),
+    (
+        "b-dark-right-480",
+        "--layout b --theme dark --right-width 480",
+    ),
+    (
+        "b-dark-right-220",
+        "--layout b --theme dark --right-width 220",
+    ),
+    ("b-light-800x469", "--layout b --theme light --size 800x469"),
+    ("b-dark-800x469", "--layout b --theme dark --size 800x469"),
+    (
+        "b-dark-playing-125",
+        "--layout b --theme dark --scale 1.25 --size 1600x961",
+    ),
+    (
+        "b-dark-playing-150",
+        "--layout b --theme dark --scale 1.5 --size 1920x1154",
+    ),
+    (
+        "b-dark-playing-200",
+        "--layout b --theme dark --scale 2.0 --size 2560x1538",
+    ),
+    (
+        "b-light-menu-file",
+        "--layout b --theme light --menu menubar:File",
+    ),
+    (
+        "b-dark-menu-file",
+        "--layout b --theme dark --menu menubar:File",
+    ),
+    (
+        "b-dark-menu-view",
+        "--layout b --theme dark --menu menubar:View --hover 110,32",
+    ),
+    (
+        "b-light-menu-order",
+        "--layout b --theme light --menu combo:order",
+    ),
+    (
+        "b-dark-menu-order",
+        "--layout b --theme dark --menu combo:order",
+    ),
+    (
+        "b-light-context",
+        "--layout b --theme light --menu context@700,224",
+    ),
+    (
+        "b-dark-context",
+        "--layout b --theme dark --menu context@700,224",
+    ),
+    (
+        "b-light-context-tree",
+        "--layout b --theme light --menu context@100,192",
+    ),
+    (
+        "b-dark-context-tree",
+        "--layout b --theme dark --menu context@100,192",
+    ),
+    (
+        "b-light-context-search",
+        "--layout b --theme light --menu context@100,67",
+    ),
+    (
+        "b-dark-context-tab",
+        "--layout b --theme dark --menu context@340,62",
+    ),
+    (
+        "b-dark-menu-800x469",
+        "--layout b --theme dark --size 800x469 --menu context@500,300",
+    ),
     (
         "dialog-library-search-light",
         "--theme light --dialog library-search",
@@ -530,6 +757,13 @@ pub const GOLDEN: &[&str] = &[
     "a-dark-stopped",
     "a-light-empty",
     "a-dark-800x469",
+    // Faz 7: layout B.
+    "b-light-playing",
+    "b-dark-playing",
+    "b-dark-empty",
+    "b-light-tree-focus",
+    "b-light-context-tree",
+    "b-light-800x469",
 ];
 
 /// Snapshot options of a matrix entry (fixture demo).

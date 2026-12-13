@@ -2,10 +2,12 @@
 
 use super::hit::Hit;
 use super::layout_a;
+use super::layout_b;
 use super::theme::{self, SystemTheme, ThemeMode};
 use super::tokens::Tokens;
 use super::widgets::listview::{self, ColumnSpec};
 use crate::app::model::Model;
+use crate::library::tree::{Tree, View};
 use crate::playlist::groups::Groups;
 use crate::sys::d2d::PixelImage;
 
@@ -59,6 +61,7 @@ pub struct UiState {
     pub t: Tokens,
     pub scale: f32,
     pub a: layout_a::State,
+    pub b: layout_b::State,
     pub pane: Pane,
     /// Main window has keyboard focus (snapshots: true).
     pub window_focused: bool,
@@ -102,7 +105,25 @@ pub struct UiState {
     pub progress: Option<String>,
     /// Right status text override (update notice).
     pub update_notice: Option<String>,
+    /// Library tree of layout B.
+    pub tree: Tree,
+    /// Tree scroll offset in physical pixels.
+    pub tree_scroll: i32,
+    /// Search box text (drawn by snapshots; the window's EDIT shows it live).
+    pub tree_search: String,
+    /// The search box has keyboard focus.
+    pub search_focused: bool,
+    /// A native EDIT covers the search box (the window), so painting leaves
+    /// its text alone.
+    pub native_search: bool,
+    /// 32×32 group covers of layout B, most recently used first (§7.5: at most 64).
+    pub thumbs: Vec<(u64, PixelImage)>,
+    /// Lyrics header source label (right side).
+    pub lyrics_source: String,
 }
+
+/// Cover thumbnails kept for layout B group headers.
+pub const THUMBS_MAX: usize = 64;
 
 impl UiState {
     pub fn new(mode: ThemeMode, system: SystemTheme) -> UiState {
@@ -113,6 +134,7 @@ impl UiState {
             t: theme::resolve(mode, system),
             scale: 1.0,
             a: layout_a::State::default(),
+            b: layout_b::State::default(),
             pane: Pane::List,
             window_focused: true,
             status_visible: true,
@@ -141,7 +163,57 @@ impl UiState {
             rename_rect: None,
             progress: None,
             update_notice: None,
+            tree: Tree::new(View::default(), &[], &[]),
+            tree_scroll: 0,
+            tree_search: String::new(),
+            search_focused: false,
+            native_search: false,
+            thumbs: Vec::new(),
+            lyrics_source: String::new(),
         }
+    }
+
+    /// Layout B splitter state with the current scale and status bar.
+    pub fn b_state(&self) -> layout_b::State {
+        layout_b::State {
+            scale: self.scale,
+            status_visible: self.status_visible,
+            ..self.b
+        }
+    }
+
+    /// Layout A splitter state with the current scale and status bar.
+    pub fn a_state(&self) -> layout_a::State {
+        layout_a::State {
+            scale: self.scale,
+            status_visible: self.status_visible,
+            ..self.a
+        }
+    }
+
+    /// A cached group cover.
+    pub fn thumb(&self, key: u64) -> Option<&PixelImage> {
+        self.thumbs.iter().find(|(k, _)| *k == key).map(|(_, i)| i)
+    }
+
+    /// Marks a cover as used (front of the list); `false` when it is missing.
+    pub fn touch_thumb(&mut self, key: u64) -> bool {
+        match self.thumbs.iter().position(|(k, _)| *k == key) {
+            Some(0) => true,
+            Some(i) => {
+                let t = self.thumbs.remove(i);
+                self.thumbs.insert(0, t);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Adds a cover, dropping the least recently used beyond [`THUMBS_MAX`].
+    pub fn put_thumb(&mut self, key: u64, img: PixelImage) {
+        self.thumbs.retain(|(k, _)| *k != key);
+        self.thumbs.insert(0, (key, img));
+        self.thumbs.truncate(THUMBS_MAX);
     }
 
     pub fn set_theme(&mut self, mode: ThemeMode) {
@@ -153,6 +225,10 @@ impl UiState {
         self.scale = s;
         self.a.scale = s;
         self.a.status_visible = self.status_visible;
+        self.b.scale = s;
+        self.b.status_visible = self.status_visible;
+        // Covers are rendered for a pixel size.
+        self.thumbs.clear();
     }
 
     /// Columns of the current layout.

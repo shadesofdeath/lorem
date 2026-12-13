@@ -101,9 +101,17 @@ fn safe_file_name(name: &str) -> String {
 
 /// Control id of the tab rename EDIT.
 const ID_RENAME: u16 = 100;
+/// Control id of the layout B library search box.
+const ID_SEARCH: u16 = 101;
+const EN_SETFOCUS: u16 = 0x0100;
 const EN_KILLFOCUS: u16 = 0x0200;
+const EN_CHANGE: u16 = 0x0300;
+const VK_DOWN: u32 = 0x28;
 const VK_RETURN: u32 = 0x0D;
 const VK_ESCAPE: u32 = 0x1B;
+const VK_TAB: u32 = 0x09;
+const VK_MENU: u32 = 0x12;
+const VK_F10: u32 = 0x79;
 
 /// A borderless popup window (menu level or tooltip).
 struct Popup {
@@ -168,6 +176,10 @@ pub struct Gui {
     loader: Loader,
     /// Native EDIT for renaming tabs (created on first use, then shown / hidden).
     rename_edit: Option<Edit>,
+    /// Native EDIT of the layout B search box, and what it was last synced to
+    /// (rect, dark theme, font size) or `None` while hidden.
+    search_edit: Option<Edit>,
+    search_sync: Option<(Rect, bool, i32)>,
     /// OLE drop target of the main window (revoked on destroy).
     drop_target: Option<DropTarget>,
     dialog_tx: Sender<DialogResult>,
@@ -187,6 +199,61 @@ pub struct Gui {
 impl Gui {
     fn refresh_art(&mut self) {
         self.ctl.u.art = crate::ui::snapshot::art_image(&self.gfx, &self.ctl.m, &self.ctl.f);
+        crate::ui::snapshot::fill_thumbs(&self.gfx, &self.ctl.m, &mut self.ctl.u);
+    }
+
+    /// Shows the search box EDIT over layout B's search frame (creating it on
+    /// first use) or hides it in layout A.
+    fn sync_search(&mut self) {
+        let Some(b) = self.ctl.f.b.as_ref() else {
+            if self.search_sync.take().is_some() {
+                if let Some(e) = &self.search_edit {
+                    let had_focus = e.has_focus();
+                    e.show(false);
+                    if had_focus {
+                        self.main.focus();
+                    }
+                }
+            }
+            return;
+        };
+        let s = self.ctl.u.scale;
+        let rect = crate::ui::widgets::controls::edit_line_rect(b.search_edit, s);
+        let t = &self.ctl.u.t;
+        let font_px = (crate::ui::draw::BASE_PX * s).round() as i32;
+        let want = (rect, t.dark, font_px);
+        if self.search_edit.is_none() {
+            match Edit::create(self.main, ID_SEARCH, rect, false, font_px) {
+                Ok(e) => {
+                    e.set_limit(200);
+                    e.set_margins(0, 0);
+                    self.search_edit = Some(e);
+                }
+                Err(e) => {
+                    log_error!("search box: {e}");
+                    return;
+                }
+            }
+        }
+        if let Some(e) = &self.search_edit {
+            self.main
+                .set_child_edit_colors_for(e.id(), t.text, t.search_bg);
+        }
+        if self.search_sync == Some(want) {
+            return;
+        }
+        if let Some(e) = self.search_edit.as_mut() {
+            e.set_font_px(font_px);
+            e.set_dark(t.dark);
+            e.set_rect(rect);
+            e.show(true);
+        }
+        self.search_sync = Some(want);
+    }
+
+    /// The search box EDIT has the keyboard focus.
+    fn search_has_focus(&self) -> bool {
+        self.search_edit.as_ref().is_some_and(|e| e.has_focus())
     }
 
     /// Client origin in screen pixels.
@@ -206,6 +273,7 @@ impl Gui {
         self.ctl.layout(&self.gfx, w, h);
         self.refresh_art();
         self.update_grip();
+        self.sync_search();
         self.main.invalidate();
     }
 
@@ -223,6 +291,7 @@ impl Gui {
         self.ctl.u.set_theme(mode);
         self.apply_titlebar();
         self.refresh_art();
+        self.sync_search();
         self.main.invalidate();
         for p in &self.popups {
             p.win.invalidate();
@@ -412,6 +481,7 @@ impl Gui {
             Cmd::AlwaysOnTop => self.main.set_topmost(self.ctl.env.always_on_top),
             Cmd::ThemeSystem | Cmd::ThemeLight | Cmd::ThemeDark => {
                 self.apply_titlebar();
+                self.sync_search();
                 for p in &self.popups {
                     p.win.invalidate();
                 }
@@ -614,12 +684,27 @@ impl Gui {
         let fx: Effects = self.ctl.take_effects();
         if fx.relayout {
             self.update_grip();
+            self.sync_search();
         }
         if fx.art {
             self.refresh_art();
             if let Some(a) = &self.ctl.f.a {
                 self.main.invalidate_rect(a.art);
             }
+            if let Some(b) = &self.ctl.f.b {
+                self.main.invalidate_rect(b.art);
+                self.main.invalidate_rect(b.playlist_area);
+            }
+        }
+        match fx.search_focus {
+            Some(true) => {
+                self.sync_search();
+                if let Some(e) = &self.search_edit {
+                    e.focus();
+                }
+            }
+            Some(false) if self.search_has_focus() => self.main.focus(),
+            _ => {}
         }
         if fx.title {
             self.update_title();
@@ -679,6 +764,12 @@ impl Gui {
             }
             for (id, query, sort) in fx.auto_refresh {
                 lib.autoplaylist(id, &query, &sort);
+            }
+            if let Some(view) = fx.tree_wanted {
+                lib.tree(view);
+            }
+            if let Some((seq, pick)) = fx.tree_tracks {
+                lib.tree_tracks(seq, pick);
             }
         }
         if let Some(c) = fx.clipboard {
@@ -931,6 +1022,9 @@ impl Gui {
                 LibEvent::Scanned(_) => self.ctl.set_progress(None),
                 LibEvent::Changed => {
                     self.ctl.refresh_autoplaylists();
+                    if let Some(lib) = &self.library {
+                        lib.tree(self.ctl.u.tree.view());
+                    }
                     if let (Some(lib), true) = (&self.library, self.prefs.is_some()) {
                         lib.request_counts();
                         lib.request_folders();
@@ -959,6 +1053,14 @@ impl Gui {
                     Err(e) => self.ctl.message(format!("Autoplaylist: {e}")),
                 },
                 LibEvent::Stats(m) => self.ctl.apply_stats(&m),
+                LibEvent::Tree { view, entries } => {
+                    if view == self.ctl.u.tree.view() {
+                        self.ctl.set_tree_entries(view, &entries, &[]);
+                    }
+                }
+                LibEvent::TreeTracks { seq, tracks } => {
+                    self.ctl.tree_tracks_ready(&self.gfx, seq, tracks);
+                }
                 LibEvent::Error(e) => self.ctl.message(e),
             }
         }
@@ -1049,7 +1151,8 @@ impl Gui {
             // and arrive after it (e.g. a click that focuses the window and opens a
             // menu): act on the focus the window has now, not on the stale message.
             Event::SetFocus | Event::KillFocus => {
-                self.ctl.focus_changed(self.main.has_focus());
+                let focused = self.main.has_focus() || self.search_has_focus();
+                self.ctl.focus_changed(focused);
                 None
             }
             Event::Activate(false) | Event::ActivateApp(false) => {
@@ -1127,6 +1230,89 @@ impl Gui {
                     }
                     _ => None,
                 }
+            }
+            Event::Command {
+                id: ID_SEARCH,
+                code,
+                ..
+            } => {
+                match code {
+                    EN_CHANGE => {
+                        let text = self
+                            .search_edit
+                            .as_ref()
+                            .map(|e| e.text())
+                            .unwrap_or_default();
+                        self.ctl.tree_filter(&text);
+                    }
+                    EN_SETFOCUS | EN_KILLFOCUS => {
+                        let has = self.search_has_focus();
+                        self.ctl.search_focus_changed(has);
+                        self.ctl.focus_changed(has || self.main.has_focus());
+                    }
+                    _ => {}
+                }
+                self.apply();
+                None
+            }
+            Event::EditKey { ctl, vk, mods }
+                if self.search_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
+            {
+                match vk {
+                    VK_ESCAPE if !mods.any() => {
+                        let empty = self
+                            .search_edit
+                            .as_ref()
+                            .is_none_or(|e| e.text().is_empty());
+                        if empty {
+                            self.ctl.focus_tree();
+                        } else if let Some(e) = &self.search_edit {
+                            e.set_text("");
+                        }
+                        self.apply();
+                        Some(0)
+                    }
+                    VK_RETURN | VK_DOWN if !mods.any() => {
+                        self.ctl.focus_tree();
+                        self.apply();
+                        Some(0)
+                    }
+                    VK_TAB if !mods.ctrl && !mods.alt => {
+                        if mods.shift {
+                            self.ctl.focus_combo();
+                        } else {
+                            self.ctl.focus_tree();
+                        }
+                        self.apply();
+                        Some(0)
+                    }
+                    // Alt / F10: the menu bar takes the keyboard (as from the window).
+                    VK_MENU | VK_F10 => {
+                        self.main.focus();
+                        self.ctl.key_down(&self.gfx, vk, mods, false);
+                        self.apply();
+                        Some(0)
+                    }
+                    // Application shortcuts work while typing (Ctrl+P, F2, Alt+Enter…).
+                    _ if self.ctl.edit_shortcut(&self.gfx, vk, mods) => {
+                        self.apply();
+                        Some(0)
+                    }
+                    _ => None,
+                }
+            }
+            Event::EditContextMenu {
+                ctl,
+                keyboard,
+                x,
+                y,
+            } if self.search_edit.as_ref().is_some_and(|e| e.id() == ctl) => {
+                // Popup menus read the keyboard through the main window.
+                self.main.focus();
+                self.update_menu_bounds();
+                self.ctl.search_context_menu(&self.gfx, x, y, keyboard);
+                self.apply();
+                Some(0)
             }
             Event::Command {
                 id: ID_RENAME,
@@ -1280,6 +1466,8 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         audio_posted,
         loader: Loader::new(Some((poster, APP_LOADED))),
         rename_edit: None,
+        search_edit: None,
+        search_sync: None,
         drop_target: None,
         dialog_tx,
         dialog_rx,
@@ -1293,6 +1481,13 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     };
     if saving {
         gui.library = Some(Library::start(&paths.library_db(), Some(main.poster())));
+        gui.ctl.library_backed = true;
+        if let Some(lib) = &gui.library {
+            lib.tree(gui.ctl.u.tree.view());
+        }
+    } else if args.fixture_demo {
+        let view = gui.ctl.u.tree.view();
+        gui.ctl.u.tree = crate::app::fixture::demo_tree(&gui.ctl.m.store, view);
     }
     match dragdrop::register(main) {
         Ok(t) => gui.drop_target = Some(t),

@@ -289,6 +289,17 @@ impl Controller {
     /// playlist, Add to playlist appends, New playlist opens a tab. Read-only
     /// targets fall back to the first editable playlist.
     pub fn send_tracks(&mut self, gfx: &Gfx, tracks: Vec<TrackInfo>, mode: SendMode) {
+        self.send_tracks_as(gfx, tracks, mode, "Library Search");
+    }
+
+    /// [`Controller::send_tracks`] with the name a new playlist gets.
+    pub fn send_tracks_as(
+        &mut self,
+        gfx: &Gfx,
+        tracks: Vec<TrackInfo>,
+        mode: SendMode,
+        name: &str,
+    ) {
         if tracks.is_empty() {
             return;
         }
@@ -297,7 +308,7 @@ impl Controller {
         let ids: Vec<u32> = tracks.into_iter().map(|t| self.m.store.upsert(t)).collect();
         match mode {
             SendMode::New => {
-                self.new_playlist(gfx, "Library Search", ids);
+                self.new_playlist(gfx, name, ids);
             }
             SendMode::Add | SendMode::Send => {
                 let pl = if self.can_edit(self.m.active) {

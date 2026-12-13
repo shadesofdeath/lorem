@@ -35,6 +35,9 @@ pub struct SnapshotOpts {
     pub art_h: Option<i32>,
     pub lib_w: Option<i32>,
     pub right_w: Option<i32>,
+    /// Layout B tree: search filter text and view (`display.tree_view` keys).
+    pub tree_filter: Option<String>,
+    pub tree_view: Option<crate::library::tree::View>,
     pub alt: bool,
 }
 
@@ -61,6 +64,8 @@ impl Default for SnapshotOpts {
             art_h: None,
             lib_w: None,
             right_w: None,
+            tree_filter: None,
+            tree_view: None,
             alt: false,
         }
     }
@@ -172,7 +177,8 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Args {
             "--render" => a.render = value(&mut i),
             "--layout" | "--theme" | "--scale" | "--size" | "--state" | "--tab" | "--select"
             | "--focus" | "--pane" | "--hover" | "--press" | "--menu" | "--dialog" | "--lang"
-            | "--side-width" | "--art-height" | "--lib-width" | "--right-width" => {
+            | "--side-width" | "--art-height" | "--lib-width" | "--right-width"
+            | "--tree-filter" | "--tree-view" => {
                 let v = value(&mut i).unwrap_or_default();
                 let s = snap.get_or_insert_with(SnapshotOpts::default);
                 let ok = match lower.as_str() {
@@ -236,6 +242,13 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Args {
                     "--art-height" => v.parse().ok().map(|x| s.art_h = Some(x)).is_some(),
                     "--lib-width" => v.parse().ok().map(|x| s.lib_w = Some(x)).is_some(),
                     "--right-width" => v.parse().ok().map(|x| s.right_w = Some(x)).is_some(),
+                    "--tree-filter" => {
+                        s.tree_filter = Some(v.clone());
+                        true
+                    }
+                    "--tree-view" => crate::library::tree::View::parse(&v)
+                        .map(|t| s.tree_view = Some(t))
+                        .is_some(),
                     _ => false,
                 };
                 if !ok {

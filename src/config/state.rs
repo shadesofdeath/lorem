@@ -92,6 +92,9 @@ pub struct LayoutState {
     /// Layout B: right panel width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right_w: Option<i32>,
+    /// Layout B: album art height in the right panel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub art_b_h: Option<i32>,
 }
 
 /// `[view]`: View menu toggles.
@@ -189,6 +192,7 @@ mod tests {
             art_h: Some(200),
             lib_w: None,
             right_w: Some(300),
+            art_b_h: Some(320),
         };
         s.view = ViewState {
             status_bar: false,

@@ -1,15 +1,18 @@
 //! Paints the main window from the model, the UI state and the frame geometry.
 
 use super::art;
-use super::draw::Ctx;
+use super::draw::{Ctx, W_SEMIBOLD};
 use super::frame::{right_status_text, tab_labels, Frame};
 use super::hit::Hit;
-use super::state::UiState;
+use super::icons;
+use super::layout_b;
+use super::state::{LayoutKind, Pane, UiState};
 use super::widgets::listview::{self, ListStyle, ListView, ScrollState};
 use super::widgets::toolbar::{self, BtnState, ThumbState, ToolbarView};
-use super::widgets::{menubar, props, statusbar, tabs};
+use super::widgets::{controls, menubar, props, statusbar, tabs, tree};
 use crate::app::model::{Model, PlayStatus};
-use crate::sys::d2d::{Canvas, PixelImage};
+use crate::geom::Rect;
+use crate::sys::d2d::{Align, Canvas, PixelImage};
 
 /// Volume slider position for a dB value (dB curve: 40·log10(pos), floor −60 dB).
 pub fn volume_frac(db: f32) -> f32 {
@@ -131,8 +134,18 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         let rows = props::rows(&sel_tracks);
         props::draw(&cx, a.props, &rows, u.props_scroll);
     }
+    if let Some(b) = &f.b {
+        paint_library_pane(&cx, u, b);
+        paint_right_pane(&cx, m, u, b);
+        c.fill(b.playlist_area, t.surface);
+    }
 
     // Tabs.
+    let tab_style = match u.layout {
+        LayoutKind::Classic => tabs::TabStyle::A,
+        LayoutKind::Advanced => tabs::TabStyle::B,
+    };
+    let thin = u.layout == LayoutKind::Advanced;
     let tl = tab_labels(m);
     let tab_hover = match u.hover {
         Hit::Tab(i) => Some(i),
@@ -140,7 +153,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
     };
     tabs::draw(
         &cx,
-        tabs::TabStyle::A,
+        tab_style,
         f.tab_strip,
         &f.tabs,
         &tl,
@@ -151,15 +164,39 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         c.fill(r, t.control_bg);
     }
 
-    // Playlist frame: left, right and bottom borders (the tab strip line is the top).
-    let lf = f.list_frame;
-    c.vline(lf.x, lf.y, lf.h, t.line);
-    c.vline(lf.right() - 1, lf.y, lf.h, t.line);
-    c.hline(lf.x, lf.bottom() - 1, lf.w, t.line);
+    // A: playlist frame, left, right and bottom borders (the tab strip line is the top).
+    if f.a.is_some() {
+        let lf = f.list_frame;
+        c.vline(lf.x, lf.y, lf.h, t.line);
+        c.vline(lf.right() - 1, lf.y, lf.h, t.line);
+        c.hline(lf.x, lf.bottom() - 1, lf.w, t.line);
+    }
+    // B: the header background continues above the scrollbar.
+    if let Some(b) = &f.b {
+        let hp = b.header_pad;
+        c.fill(hp, t.header_bg);
+        c.hline(hp.x, hp.bottom() - 1, hp.w, t.line_header);
+    }
 
     if let Some(cache) = u.lists.get(m.active) {
         let cols = u.columns();
-        let no_art = |_k: u64| -> Option<&PixelImage> { None };
+        // Group covers (only the B group header draws them).
+        let art = |k: u64| -> Option<&PixelImage> { u.thumb(k) };
+        let style = if thin {
+            ListStyle {
+                group: listview::GroupStyle::B,
+                scrollbar_w: layout_b::SCROLLBAR,
+                thin_scrollbar: true,
+                secondary_numbers: true,
+            }
+        } else {
+            ListStyle {
+                group: listview::GroupStyle::A,
+                scrollbar_w: 17,
+                thin_scrollbar: false,
+                secondary_numbers: t.dark,
+            }
+        };
         let p = m.active_playlist();
         let sort = p
             .and_then(|p| p.sort.as_ref())
@@ -181,12 +218,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
             playlist: m.active,
             cache,
             cols,
-            style: ListStyle {
-                group: listview::GroupStyle::A,
-                scrollbar_w: 17,
-                thin_scrollbar: false,
-                secondary_numbers: t.dark,
-            },
+            style,
             active: u.list_active(),
             hover_row,
             header_hover,
@@ -201,7 +233,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
             },
             insert_mark: u.insert_mark,
             header_insert: u.header_insert,
-            art: &no_art,
+            art: &art,
         };
         listview::draw_header(&cx, f.header, &v);
         listview::draw_rows(&cx, f.rows, &v);
@@ -211,7 +243,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
             cache.groups.total_height(),
             f.rows.h,
             scroll,
-            false,
+            thin,
             u.scale,
         );
         listview::draw_scrollbar(&cx, f.scrollbar, thumb, v.scroll);
@@ -234,6 +266,66 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
                 progress: u.progress.as_deref(),
                 grip: !u.maximized,
             },
+        );
+    }
+}
+
+/// Layout B library pane: search box and tree on `surface`.
+fn paint_library_pane(cx: &Ctx, u: &UiState, b: &layout_b::Rects) {
+    let t = cx.t;
+    cx.c.fill(b.library, t.surface);
+    controls::draw_search_frame(cx, b.search, u.search_focused && u.window_focused);
+    cx.icon(icons::SEARCH, b.search_icon, t.text_secondary);
+    if !u.native_search && !u.tree_search.is_empty() {
+        let r = controls::edit_line_rect(b.search_edit, cx.s);
+        cx.c.text(&u.tree_search, r, &cx.style(t.text));
+    }
+    let hover = match u.hover {
+        Hit::Tree(i) | Hit::TreeArrow(i) => Some(i),
+        _ => None,
+    };
+    tree::draw(
+        cx,
+        b.tree,
+        &tree::TreeView {
+            tree: &u.tree,
+            scroll_y: u.tree_scroll,
+            hover,
+            focused: u.window_focused && u.pane == Pane::Tree && !u.search_focused,
+        },
+    );
+}
+
+/// Layout B right pane: album art over the lyrics header and body.
+fn paint_right_pane(cx: &Ctx, m: &Model, u: &UiState, b: &layout_b::Rects) {
+    let t = cx.t;
+    cx.c.fill(b.right, t.surface);
+    cx.c.fill(b.hsplit, t.chrome_bg);
+    match u.art.as_ref() {
+        Some(img) => cx.c.image(img, art::fit_square(img, b.art_image)),
+        None => cx.c.text(
+            "No album art",
+            b.art,
+            &cx.style(t.text_secondary).align(Align::Center),
+        ),
+    }
+    let lh = b.lyrics_header;
+    let pad = cx.px(10);
+    let text_r = Rect::new(lh.x + pad, lh.y, (lh.w - 2 * pad).max(0), lh.h - 1);
+    cx.c.text("Lyrics", text_r, &cx.style_w(t.text_secondary, W_SEMIBOLD));
+    if !u.lyrics_source.is_empty() {
+        cx.c.text(
+            &u.lyrics_source,
+            text_r,
+            &cx.style(t.text_secondary).align(Align::Right),
+        );
+    }
+    cx.c.hline(lh.x, lh.bottom() - 1, lh.w, t.line);
+    if crate::ui::snapshot::art_track(m).is_some() {
+        cx.c.text(
+            "No lyrics for this track",
+            b.lyrics_text,
+            &cx.style(t.text_secondary).align(Align::Center),
         );
     }
 }

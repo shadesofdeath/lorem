@@ -260,6 +260,7 @@ pub fn draw_header(cx: &Ctx, header: Rect, v: &ListView) {
     let t = cx.t;
     cx.c.fill(header, t.header_bg);
     cx.c.hline(header.x, header.bottom() - 1, header.w, t.line_header);
+    cx.c.push_clip(header);
     let pad = cx.px(6);
     for (i, (col, r)) in layout_columns(header, v.cols, cx.s).into_iter().enumerate() {
         if r.x >= header.right() {
@@ -278,7 +279,15 @@ pub fn draw_header(cx: &Ctx, header: Rect, v: &ListView) {
         } else {
             t.text_header
         };
-        let mut text_r = Rect::new(r.x + pad, r.y, (r.w - 2 * pad).max(0), r.h - 1);
+        // Right-aligned labels may use the left padding (B: "Duration" in 56 px).
+        let lead = if col.align() == Align::Right {
+            cx.px(2)
+        } else {
+            pad
+        };
+        // A column running past the header is cut at its edge (with an ellipsis).
+        let right = (r.right() - pad).min(header.right() - pad);
+        let mut text_r = Rect::new(r.x + lead, r.y, (right - r.x - lead).max(0), r.h - 1);
         if let Some((sc, desc)) = v.sort {
             if sc == col && col != Col::Mark {
                 let aw = cx.px(7);
@@ -306,6 +315,7 @@ pub fn draw_header(cx: &Ctx, header: Rect, v: &ListView) {
         };
         cx.c.fill(Rect::new(x - 1, header.y, 2, header.h), t.accent);
     }
+    cx.c.pop_clip();
 }
 
 struct RowColors {
@@ -634,7 +644,12 @@ fn draw_item(cx: &Ctx, r: Rect, v: &ListView, i: usize, cols: &[(Col, Rect)], pa
             Col::Number | Col::Duration => c.secondary,
             _ => c.text,
         };
-        let text_r = Rect::new(cell.x + pad, cell.y, (cell.w - 2 * pad).max(0), cell.h);
+        // A column running past the list is cut at its edge (with an ellipsis).
+        let right = (cell.right() - pad).min(r.right() - pad);
+        let text_r = Rect::new(cell.x + pad, cell.y, (right - cell.x - pad).max(0), cell.h);
+        if text_r.w < pad {
+            continue;
+        }
         let style = cx
             .style_w(color, c.weight)
             .align(col.align())

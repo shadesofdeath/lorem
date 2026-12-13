@@ -67,8 +67,12 @@ pub struct Rects {
     pub vsplit_left: Rect,
     pub playlist_area: Rect,
     pub tabs: Rect,
+    /// Column area of the header (12 px short of the right edge).
     pub header: Rect,
+    /// Header background above the scrollbar.
+    pub header_pad: Rect,
     pub rows: Rect,
+    /// Thin scrollbar beside the rows.
     pub scrollbar: Rect,
     pub vsplit_right: Rect,
     pub right: Rect,
@@ -157,11 +161,17 @@ pub fn compute(w: i32, h: i32, st: &State) -> Rects {
         (playlist_area.w - sb).max(0),
         px(m::HEADER_H, s),
     );
+    let header_pad = Rect::new(
+        header.right(),
+        header.y,
+        (playlist_area.right() - header.right()).max(0),
+        header.h,
+    );
     let scrollbar = Rect::new(
-        playlist_area.right() - sb,
-        tabs.bottom(),
-        sb.min(playlist_area.w),
-        (body.bottom() - tabs.bottom()).max(0),
+        header.right(),
+        header.bottom(),
+        (playlist_area.right() - header.right()).max(0),
+        (body.bottom() - header.bottom()).max(0),
     );
     let rows = Rect::new(
         pa_x,
@@ -195,6 +205,7 @@ pub fn compute(w: i32, h: i32, st: &State) -> Rects {
         playlist_area,
         tabs,
         header,
+        header_pad,
         rows,
         scrollbar,
         vsplit_right,
@@ -259,7 +270,8 @@ mod tests {
         assert_eq!(r.playlist_area, Rect::new(244, 50, 732, 697));
         assert_eq!(r.tabs, Rect::new(244, 50, 732, 24));
         assert_eq!(r.header, Rect::new(244, 74, 720, 20));
-        assert_eq!(r.scrollbar, Rect::new(964, 74, 12, 673));
+        assert_eq!(r.header_pad, Rect::new(964, 74, 12, 20));
+        assert_eq!(r.scrollbar, Rect::new(964, 94, 12, 653));
         assert_eq!(r.rows, Rect::new(244, 94, 720, 653));
         assert_eq!(r.vsplit_right, Rect::new(976, 50, 4, 697));
         assert_eq!(r.right, Rect::new(980, 50, 300, 697));

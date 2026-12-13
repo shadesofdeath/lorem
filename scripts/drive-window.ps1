@@ -14,6 +14,8 @@
                    with this title (a dialog); target:main goes back
     type:TEXT      characters to the focused control (e.g. a dialog's EDIT)
     fkey:VK        a key to the focused control
+    frclick        right click in the middle of the focused control (its own
+                   context menu path, e.g. a subclassed EDIT)
     close          WM_CLOSE to the main window, then wait for the process to exit
 
 .EXAMPLE
@@ -219,6 +221,16 @@ try {
                 if ($f -eq [IntPtr]::Zero) { $f = $hwnd }
                 [void][LoremDrive]::PostMessage($f, 0x100, [IntPtr]$vk, [IntPtr]1)
                 [void][LoremDrive]::PostMessage($f, 0x101, [IntPtr]$vk, [IntPtr]0xC0000001)
+            }
+            "frclick" {
+                $f = [LoremDrive]::Focused($hwnd)
+                if ($f -eq [IntPtr]::Zero) { throw "no focused control" }
+                $r = New-Object LoremDrive+RECT
+                [void][LoremDrive]::GetClientRect($f, [ref]$r)
+                $cx = [int]($r.Right / 2); $cy = [int]($r.Bottom / 2)
+                $flp = [IntPtr]((($cy -band 0xFFFF) -shl 16) -bor ($cx -band 0xFFFF))
+                [void][LoremDrive]::PostMessage($f, 0x204, [IntPtr]2, $flp)
+                [void][LoremDrive]::PostMessage($f, 0x205, [IntPtr]0, $flp)
             }
             "close" {
                 # WM_CLOSE to the main window; waits for a clean exit.

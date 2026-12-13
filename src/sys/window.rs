@@ -208,6 +208,15 @@ pub enum Event {
         vk: u32,
         mods: Mods,
     },
+    /// Context menu request inside a subclassed EDIT child, at a point in the
+    /// parent's client coordinates. Return `Some(_)` to replace the EDIT's own menu.
+    EditContextMenu {
+        ctl: WindowId,
+        /// Shift+F10 / Apps key (the point is below the box's left edge).
+        keyboard: bool,
+        x: i32,
+        y: i32,
+    },
     DpiChanged {
         dpi: u32,
     },
@@ -293,6 +302,8 @@ struct WinData {
     ctl_text: u32,
     ctl_bg: u32,
     ctl_brush: isize,
+    /// Per-child EDIT colours: (child HWND, text, background, brush).
+    ctl_overrides: Vec<(isize, u32, u32, isize)>,
     popup: bool,
     /// Size grip in client pixels: reported as `HTBOTTOMRIGHT` (empty = none).
     grip: Rect,
@@ -1072,6 +1083,33 @@ impl WindowId {
         });
     }
 
+    /// Colours of one child EDIT, overriding [`WindowId::set_child_edit_colors`].
+    pub fn set_child_edit_colors_for(self, child: WindowId, text: Color, bg: Color) {
+        WINDATA.with(|m| {
+            if let Some(d) = m.borrow_mut().get_mut(&self.0) {
+                let t = (text.r as u32) | ((text.g as u32) << 8) | ((text.b as u32) << 16);
+                let b = (bg.r as u32) | ((bg.g as u32) << 8) | ((bg.b as u32) << 16);
+                let key = child.0;
+                if let Some(o) = d.ctl_overrides.iter_mut().find(|o| o.0 == key) {
+                    if o.1 == t && o.2 == b {
+                        return;
+                    }
+                    // SAFETY: we own the brush handle stored in WinData.
+                    unsafe {
+                        let _ = DeleteObject(HGDIOBJ(o.3 as *mut core::ffi::c_void));
+                        o.3 = CreateSolidBrush(COLORREF(b)).0 as isize;
+                    }
+                    o.1 = t;
+                    o.2 = b;
+                    return;
+                }
+                // SAFETY: plain GDI brush creation; the handle is owned by WinData.
+                let brush = unsafe { CreateSolidBrush(COLORREF(b)).0 as isize };
+                d.ctl_overrides.push((key, t, b, brush));
+            }
+        });
+    }
+
     pub fn bring_to_front(self) {
         // SAFETY: no preconditions.
         unsafe {
@@ -1458,10 +1496,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+            let child = lp.0;
             let data = WINDATA.with(|m| {
                 m.borrow()
                     .get(&id.0)
-                    .map(|d| (d.ctl_text, d.ctl_bg, d.ctl_brush))
+                    .map(|d| match d.ctl_overrides.iter().find(|o| o.0 == child) {
+                        Some(o) => (o.1, o.2, o.3),
+                        None => (d.ctl_text, d.ctl_bg, d.ctl_brush),
+                    })
             });
             if let Some((t, b, br)) = data {
                 if br != 0 {
@@ -1550,6 +1592,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if d.ctl_brush != 0 {
                     let _ = DeleteObject(HGDIOBJ(d.ctl_brush as *mut core::ffi::c_void));
                 }
+                for o in d.ctl_overrides {
+                    let _ = DeleteObject(HGDIOBJ(o.3 as *mut core::ffi::c_void));
+                }
             }
             return r;
         }
@@ -1635,6 +1680,37 @@ unsafe extern "system" fn edit_subclass(
             let multiline = style & 0x0004 != 0; // ES_MULTILINE
             if c == 0x1B || c == 0x7F || c == 0x01 || (!multiline && (c == 0x0D || c == 0x09)) {
                 return LRESULT(0);
+            }
+        }
+        WM_CONTEXTMENU => {
+            let parent = GetParent(hwnd).unwrap_or_default();
+            if !parent.is_invalid() {
+                let mut pt = POINT {
+                    x: (lp.0 & 0xFFFF) as u16 as i16 as i32,
+                    y: ((lp.0 >> 16) & 0xFFFF) as u16 as i16 as i32,
+                };
+                if lp.0 == -1 {
+                    // Keyboard (Shift+F10 / Apps key): below the box's left edge.
+                    let mut r = RECT::default();
+                    let _ = GetWindowRect(hwnd, &mut r);
+                    pt = POINT {
+                        x: r.left,
+                        y: r.bottom,
+                    };
+                }
+                let _ = ScreenToClient(parent, &mut pt);
+                let r = dispatch(
+                    WindowId::from_hwnd(parent),
+                    Event::EditContextMenu {
+                        ctl: WindowId::from_hwnd(hwnd),
+                        keyboard: lp.0 == -1,
+                        x: pt.x,
+                        y: pt.y,
+                    },
+                );
+                if r.is_some() {
+                    return LRESULT(0);
+                }
             }
         }
         WM_NCDESTROY => {

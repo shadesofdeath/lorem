@@ -2,8 +2,8 @@
 
 use super::frame::Frame;
 use super::hit::Hit;
-use super::state::UiState;
-use super::widgets::listview;
+use super::state::{LayoutKind, UiState};
+use super::widgets::{listview, tree};
 use crate::app::model::Model;
 use crate::geom::{px, Rect};
 use crate::playlist::groups::RowAt;
@@ -75,6 +75,49 @@ pub fn hit_test(m: &Model, u: &UiState, f: &Frame, x: i32, y: i32) -> Hit {
             return Hit::Props;
         }
     }
+    if let Some(b) = &f.b {
+        let tol = px(2, s);
+        let near_v = |r: Rect| Rect::new(r.x - tol, r.y, r.w + 2 * tol, r.h).contains(x, y);
+        if near_v(b.vsplit_left) {
+            return Hit::VSplit;
+        }
+        if near_v(b.vsplit_right) {
+            return Hit::RightSplit;
+        }
+        let hs = b.hsplit;
+        if Rect::new(hs.x, hs.y - tol, hs.w, hs.h + 2 * tol).contains(x, y) {
+            return Hit::HSplit;
+        }
+        if b.search.contains(x, y) {
+            return Hit::Search;
+        }
+        if b.tree.contains(x, y) {
+            return match tree::row_at(b.tree, &u.tree, u.tree_scroll, y, s) {
+                Some(i) => {
+                    let level = u.tree.row(i).map(|r| r.level).unwrap_or(0);
+                    let has_arrow = u
+                        .tree
+                        .row(i)
+                        .is_some_and(|r| r.arrow != crate::library::tree::Arrow::None);
+                    if has_arrow && tree::on_arrow(b.tree, level, x, s) {
+                        Hit::TreeArrow(i)
+                    } else {
+                        Hit::Tree(i)
+                    }
+                }
+                None => Hit::TreeEmpty,
+            };
+        }
+        if b.library.contains(x, y) {
+            return Hit::TreeEmpty;
+        }
+        if b.art.contains(x, y) {
+            return Hit::Art;
+        }
+        if b.lyrics_header.contains(x, y) || b.lyrics.contains(x, y) {
+            return Hit::Lyrics;
+        }
+    }
     if f.tab_strip.contains(x, y) {
         // The active tab is drawn on top, so test it first.
         if let Some(r) = f.tabs.get(m.active) {
@@ -138,7 +181,7 @@ pub fn scroll_thumb(m: &Model, u: &UiState, f: &Frame) -> Option<Rect> {
         cache.groups.total_height(),
         f.rows.h,
         p.scroll_y,
-        false,
+        u.layout == LayoutKind::Advanced,
         u.scale,
     )
 }

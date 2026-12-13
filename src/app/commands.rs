@@ -109,6 +109,17 @@ pub enum Cmd {
     SaveCover,
     CopyCover,
     EmbedCover,
+    // Library tree (B)
+    /// Replace the active playlist with the selected node's tracks.
+    TreeSendCurrent,
+    /// Append the selected node's tracks to the active playlist.
+    TreeAddCurrent,
+    /// A new playlist named after the selected node.
+    TreeSendNew,
+    /// Fill "Library Selection" and play it.
+    TreePlay,
+    /// Tree view by index in `library::tree::View::ALL`.
+    TreeView(u8),
     // Tray
     ShowWindow,
 }

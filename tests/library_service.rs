@@ -4,6 +4,7 @@
 
 use lorem::app::library::{LibEvent, Library};
 use lorem::audio::fixtures::{write_wav_tagged, InfoTags, Pcm};
+use lorem::library::tree::{Pick, View};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -170,6 +171,87 @@ fn scan_search_autoplaylist_and_statistics() {
     assert_eq!(search(&mut lib, 3, "istanbul"), ["Kıyı"]);
     assert_eq!(search(&mut lib, 4, "KIYI"), ["Kıyı"]);
     assert_eq!(search(&mut lib, 5, "orchard"), ["Cold Fruit"]);
+
+    // Layout B tree (§7.5): the groups of a view, then the tracks of a node.
+    let tree = |lib: &mut Events, view: View| -> Vec<(Vec<String>, String, u32)> {
+        lib.lib.tree(view);
+        let ev = lib.wait(
+            "tree",
+            |e| matches!(e, LibEvent::Tree { view: v, .. } if *v == view),
+        );
+        match ev.into_iter().last() {
+            Some(LibEvent::Tree { entries, .. }) => {
+                let mut rows: Vec<_> = entries
+                    .into_iter()
+                    .map(|e| (e.path, e.detail, e.tracks))
+                    .collect();
+                rows.sort();
+                rows
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let tree_tracks = |lib: &mut Events, seq: u64, pick: Pick| -> Vec<String> {
+        lib.lib.tree_tracks(seq, pick);
+        let ev = lib.wait(
+            "tree tracks",
+            |e| matches!(e, LibEvent::TreeTracks { seq: s, .. } if *s == seq),
+        );
+        match ev.into_iter().last() {
+            Some(LibEvent::TreeTracks { tracks, .. }) => {
+                tracks.into_iter().map(|t| t.title).collect()
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let s = |v: &str| v.to_string();
+    assert_eq!(
+        tree(&mut lib, View::ArtistAlbum),
+        [
+            (vec![s("Mara Velden"), s("Glass Orchard")], s("2021"), 1),
+            (
+                vec![s("Northern Static"), s("Low Tide Radio")],
+                s("2019"),
+                2
+            ),
+            (vec![s("Ömer Işık"), s("İstanbul Gece")], s("2012"), 1),
+        ]
+    );
+    // Picks match the way nodes group (case and Turkish letters folded).
+    assert_eq!(
+        tree_tracks(
+            &mut lib,
+            11,
+            Pick::Group(View::ArtistAlbum, vec![s("NORTHERN STATIC")])
+        ),
+        ["Harbour Lights", "Static Bloom"],
+        "library order"
+    );
+    assert_eq!(
+        tree_tracks(
+            &mut lib,
+            12,
+            Pick::Group(View::GenreArtistAlbum, vec![s("jazz")])
+        )
+        .len(),
+        2
+    );
+    assert_eq!(tree_tracks(&mut lib, 13, Pick::All).len(), 4);
+    assert!(tree_tracks(&mut lib, 14, Pick::Radio).is_empty());
+    // Folder view: library folder as stored, then the sub-folders.
+    let folders = tree(&mut lib, View::Folder);
+    assert_eq!(folders.len(), 3);
+    let root = folders[0].0[0].clone();
+    assert!(folders.iter().all(|(p, _, _)| p.len() == 3 && p[0] == root));
+    assert_eq!(folders.iter().map(|(_, _, n)| n).sum::<u32>(), 4);
+    assert_eq!(
+        tree_tracks(
+            &mut lib,
+            15,
+            Pick::Group(View::Folder, vec![root, s("Mara Velden")])
+        ),
+        ["Cold Fruit"]
+    );
 
     // Autoplaylist query with a sort field.
     lib.lib.autoplaylist(7, "genre IS jazz", "year desc");

@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::library::query::fold;
+use crate::library::track::TrackInfo;
 use crate::util::text::natural_cmp;
 
 /// How the library is grouped (search box context menu and Preferences).
@@ -36,12 +37,12 @@ impl View {
         }
     }
 
-    /// Config value.
+    /// Config value (`display.tree_view`).
     pub fn key(self) -> &'static str {
         match self {
-            View::ArtistAlbum => "artist-album",
-            View::GenreArtistAlbum => "genre-artist-album",
-            View::YearAlbum => "year-album",
+            View::ArtistAlbum => "artist_album",
+            View::GenreArtistAlbum => "genre_artist_album",
+            View::YearAlbum => "year_album",
             View::Folder => "folder",
         }
     }
@@ -100,6 +101,136 @@ pub enum Pick {
     Browse,
 }
 
+impl Pick {
+    /// Whether track `t` is below this node: the album views compare the
+    /// grouping values case-insensitively (empty = unknown), Folder compares
+    /// whole path components. The radio branch holds no library tracks.
+    pub fn matches(&self, t: &TrackInfo) -> bool {
+        match self {
+            Pick::All => true,
+            Pick::Radio | Pick::Station(_) | Pick::Browse => false,
+            Pick::Group(View::Folder, values) => {
+                let Some((root, subs)) = values.split_first() else {
+                    return false;
+                };
+                let mut dir = root.trim_end_matches(['\\', '/']).to_string();
+                for s in subs {
+                    dir.push('\\');
+                    dir.push_str(s);
+                }
+                let path = t.path.replace('/', "\\");
+                path.len() > dir.len()
+                    && path.as_bytes().get(dir.len()) == Some(&b'\\')
+                    && fold(&path[..dir.len()]) == fold(&dir)
+            }
+            Pick::Group(view, values) => {
+                let fields = group_values(*view, t);
+                values.len() <= fields.len()
+                    && values
+                        .iter()
+                        .zip(fields.iter())
+                        .all(|(v, f)| fold(v.trim()) == fold(f.trim()))
+            }
+        }
+    }
+}
+
+/// Leaf entries of `view` computed from tracks in memory (the demo fixture;
+/// the window gets them from the database). Folder entries are relative to
+/// the deepest of `roots` that holds the track.
+pub fn entries_from(view: View, tracks: &[&TrackInfo], roots: &[String]) -> Vec<Entry> {
+    // Folded path → (entry, detail candidates).
+    let mut groups: HashMap<Vec<String>, Entry> = HashMap::new();
+    let mut order: Vec<Vec<String>> = Vec::new();
+    for t in tracks {
+        let (path, detail) = match view {
+            View::Folder => {
+                let p = t.path.replace('/', "\\");
+                let Some(root) = roots
+                    .iter()
+                    .filter(|r| {
+                        let r = r.trim_end_matches(['\\', '/']);
+                        p.len() > r.len()
+                            && p.as_bytes().get(r.len()) == Some(&b'\\')
+                            && fold(&p[..r.len()]) == fold(r)
+                    })
+                    .max_by_key(|r| r.len())
+                else {
+                    continue;
+                };
+                let r = root.trim_end_matches(['\\', '/']);
+                let rest = &p[r.len() + 1..];
+                let mut path = vec![root.clone()];
+                let dirs: Vec<&str> = rest.split('\\').collect();
+                if let Some((_, parents)) = dirs.split_last() {
+                    path.extend(parents.iter().map(|d| d.to_string()));
+                }
+                (path, String::new())
+            }
+            View::YearAlbum => {
+                let mut v = group_values(view, t);
+                v.truncate(2);
+                let artist = if t.album_artist.trim().is_empty() {
+                    t.artist.clone()
+                } else {
+                    t.album_artist.clone()
+                };
+                (v, artist)
+            }
+            _ => {
+                let year = crate::library::db::year_of(&t.date)
+                    .map(|y| y.to_string())
+                    .unwrap_or_default();
+                (group_values(view, t), year)
+            }
+        };
+        let key: Vec<String> = path.iter().map(|v| fold(v.trim())).collect();
+        match groups.get_mut(&key) {
+            Some(e) => {
+                e.tracks += 1;
+                if e.detail.is_empty() {
+                    e.detail = detail;
+                }
+            }
+            None => {
+                order.push(key.clone());
+                groups.insert(
+                    key,
+                    Entry {
+                        path: path.iter().map(|v| v.trim().to_string()).collect(),
+                        detail,
+                        tracks: 1,
+                    },
+                );
+            }
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|k| groups.remove(&k))
+        .collect()
+}
+
+/// Grouping values of a track in an album view, outermost first.
+fn group_values(view: View, t: &TrackInfo) -> Vec<String> {
+    let artist = if t.album_artist.trim().is_empty() {
+        t.artist.clone()
+    } else {
+        t.album_artist.clone()
+    };
+    let year = || {
+        crate::library::db::year_of(&t.date)
+            .map(|y| y.to_string())
+            .unwrap_or_default()
+    };
+    match view {
+        View::ArtistAlbum => vec![artist, t.album.clone()],
+        View::GenreArtistAlbum => vec![t.genre.clone(), artist, t.album.clone()],
+        View::YearAlbum => vec![year(), t.album.clone()],
+        View::Folder => Vec::new(),
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Arrow {
     None,
@@ -139,6 +270,9 @@ struct Filter {
     query: String,
     shown: Vec<bool>,
     expanded: HashSet<Key>,
+    /// The selection from before the filter; it comes back when the filter ends
+    /// and nothing else was picked meanwhile.
+    before: Option<Key>,
 }
 
 /// The tree with its state.
@@ -209,8 +343,8 @@ impl Tree {
         }
         self.build(entries, radio);
         self.selected = selected.and_then(|k| self.find(&k));
-        if let Some(q) = self.filter.take().map(|f| f.query) {
-            self.apply_filter(&q);
+        if let Some(f) = self.filter.take() {
+            self.apply_filter(&f.query, f.before);
         }
         self.refresh_rows();
     }
@@ -388,19 +522,34 @@ impl Tree {
             return;
         }
         if q.is_empty() {
-            self.filter = None;
+            let before = self.filter.take().and_then(|f| f.before);
+            match self.selected {
+                // A node picked while filtering stays selected: its way opens.
+                Some(s) => {
+                    let mut up = self.nodes[s].parent;
+                    while let Some(p) = up {
+                        self.expanded.insert(self.nodes[p].key.clone());
+                        up = self.nodes[p].parent;
+                    }
+                }
+                None => self.selected = before.and_then(|k| self.find(&k)),
+            }
         } else {
-            self.apply_filter(&q);
-        }
-        if let Some(s) = self.selected {
-            if !self.is_shown(s) || !self.ancestors_expanded(s) {
-                self.selected = None;
+            let before = match &self.filter {
+                Some(f) => f.before.clone(),
+                None => self.selected.map(|n| self.nodes[n].key.clone()),
+            };
+            self.apply_filter(&q, before);
+            if let Some(s) = self.selected {
+                if !self.is_shown(s) || !self.ancestors_expanded(s) {
+                    self.selected = None;
+                }
             }
         }
         self.refresh_rows();
     }
 
-    fn apply_filter(&mut self, q: &str) {
+    fn apply_filter(&mut self, q: &str, before: Option<Key>) {
         let mut shown = vec![false; self.nodes.len()];
         let mut expanded = HashSet::new();
         // (node, an ancestor matched) in preorder; post-order fix-ups below.
@@ -432,6 +581,7 @@ impl Tree {
             query: q.to_string(),
             shown,
             expanded,
+            before,
         });
     }
 
@@ -643,6 +793,11 @@ impl Tree {
         })
     }
 
+    /// Label of the selected node ("All Music", an artist, an album…).
+    pub fn selected_label(&self) -> Option<&str> {
+        self.selected.map(|n| self.nodes[n].label.as_str())
+    }
+
     /// Tracks below the selected node (0 for the Radio branch).
     pub fn selected_tracks(&self) -> u32 {
         self.selected
@@ -828,6 +983,34 @@ mod tests {
     }
 
     #[test]
+    fn filter_keeps_or_restores_the_selection() {
+        let mut t = Tree::new(View::ArtistAlbum, &demo(), &[]);
+        assert!(t.reveal(&["Northern Static"], false));
+        assert!(t.reveal(&["Northern Static", "Low Tide Radio"], true));
+        assert_eq!(t.selected_label(), Some("Low Tide Radio"));
+        // Hidden by the filter: no selection while filtering...
+        t.set_filter("zzz");
+        assert_eq!(t.selected_label(), None);
+        t.set_filter("zz");
+        // ...and it comes back when the filter ends.
+        t.set_filter("");
+        assert_eq!(t.selected_label(), Some("Low Tide Radio"));
+        assert_eq!(t.selected_row(), Some(8));
+        // A node picked while filtering stays selected; its way opens.
+        t.set_filter("glass");
+        assert!(t.select_row(2));
+        assert_eq!(t.selected_label(), Some("Glass Orchard"));
+        t.set_filter("");
+        assert_eq!(t.selected_label(), Some("Glass Orchard"));
+        assert_eq!(t.row(t.selected_row().unwrap()).unwrap().level, 2);
+        // The stash survives a rebuild of the entries.
+        t.set_filter("zzz");
+        t.set_entries(View::ArtistAlbum, &demo(), &[]);
+        t.set_filter("");
+        assert_eq!(t.selected_label(), Some("Glass Orchard"));
+    }
+
+    #[test]
     fn filter_folds_turkish_letters() {
         let entries = vec![
             album("İlkay Şahin", "Kıyı", "2018", 9),
@@ -998,7 +1181,11 @@ mod tests {
         // Hidden while filtering, even when a station matches.
         t.set_filter("harbour");
         assert!(t.no_matches());
-        assert_eq!(View::parse("year-album"), Some(View::YearAlbum));
+        assert_eq!(View::parse("year_album"), Some(View::YearAlbum));
+        assert_eq!(
+            View::parse("genre_artist_album"),
+            Some(View::GenreArtistAlbum)
+        );
         assert_eq!(View::parse("x"), None);
         assert_eq!(View::Folder.label(), "Folder");
     }

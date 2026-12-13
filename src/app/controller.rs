@@ -20,9 +20,10 @@ use crate::ui::hit::{Button, Hit, BUTTONS};
 use crate::ui::hittest::{hit_test, scroll_thumb};
 use crate::ui::layout;
 use crate::ui::layout_a;
+use crate::ui::layout_b;
 use crate::ui::menu::{self, Anchor, Menu, Outcome, Stack};
 use crate::ui::paint::button_enabled;
-use crate::ui::state::{Pane, UiState};
+use crate::ui::state::{LayoutKind, Pane, UiState};
 use crate::ui::theme::ThemeMode;
 use crate::ui::widgets::{listview, menubar, props};
 
@@ -30,10 +31,12 @@ mod edit;
 mod library;
 mod persist;
 mod transfer;
+mod tree;
 pub use edit::{min_col_width, MIN_COL_W};
 pub use library::SendMode;
 pub use persist::{Persist, TIMER_AUTOSAVE, TIMER_STATE};
 pub use transfer::{ClipData, PasteData};
+pub use tree::{library_order, TreeAction, LIBRARY_SELECTION};
 
 pub const TIMER_MENU: usize = 1;
 pub const TIMER_TOOLTIP: usize = 2;
@@ -90,6 +93,10 @@ pub enum MenuSource {
     Tab(Option<usize>),
     Header,
     Art,
+    /// Library tree rows (layout B).
+    Tree,
+    /// The search box above the tree (layout B): the tree view menu.
+    Search,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -149,6 +156,12 @@ pub struct Effects {
     pub stats_wanted: Vec<String>,
     /// Autoplaylists to (re)query: (file id, query, sort).
     pub auto_refresh: Vec<(u32, String, String)>,
+    /// Give (`true`) or take back (`false`) the keyboard focus of the search box.
+    pub search_focus: Option<bool>,
+    /// Tree groups to read from the library.
+    pub tree_wanted: Option<crate::library::tree::View>,
+    /// Tracks of a tree node to read from the library: (sequence, node).
+    pub tree_tracks: Option<(u64, crate::library::tree::Pick)>,
 }
 
 /// The tab rename box (§15: native EDIT over the tab).
@@ -174,6 +187,10 @@ pub struct Env {
 enum Drag {
     None,
     VSplit {
+        grab: i32,
+    },
+    /// B: splitter between the playlist and the right pane.
+    RightSplit {
         grab: i32,
     },
     HSplit {
@@ -258,6 +275,12 @@ pub struct Controller {
     persist: Option<Persist>,
     /// Listening progress of the playing track (play counts).
     listen: library::Listen,
+    /// A library service answers tree requests (otherwise the track store does).
+    pub library_backed: bool,
+    tree_seq: u64,
+    tree_pending: Option<tree::TreePending>,
+    /// The search box had the keyboard when its menu opened.
+    search_menu_refocus: bool,
 }
 
 fn default_clock() -> u64 {
@@ -295,6 +318,10 @@ impl Controller {
             histories: std::collections::HashMap::new(),
             persist: None,
             listen: library::Listen::default(),
+            library_backed: false,
+            tree_seq: 0,
+            tree_pending: None,
+            search_menu_refocus: false,
         };
         c.ensure_playlist_ids();
         c
@@ -312,6 +339,7 @@ impl Controller {
         let measure = |t: &str, wt: u16| gfx.measure(t, font(s, wt));
         self.f = frame::compute(&self.m, &self.u, w, h, &measure);
         self.clamp_scroll();
+        self.clamp_tree_scroll();
     }
 
     fn relayout(&mut self, gfx: &Gfx) {
@@ -345,6 +373,10 @@ impl Controller {
         if let Some(a) = &self.f.a {
             let side = a.side;
             self.dirty(side);
+        }
+        if let Some(b) = &self.f.b {
+            let right = b.right;
+            self.dirty(right);
         }
     }
 
@@ -386,6 +418,7 @@ impl Controller {
             Hit::HeaderCell(_) | Hit::HeaderDivider(_) => Some(self.f.header),
             Hit::Row(i) => self.row_rect(i),
             Hit::ScrollThumb | Hit::ScrollTrack => Some(self.f.scrollbar),
+            Hit::Tree(_) | Hit::TreeArrow(_) => self.f.b.as_ref().map(|b| b.tree),
             _ => None,
         }
     }
@@ -600,10 +633,24 @@ impl Controller {
         match self.drag {
             Drag::VSplit { grab } => {
                 let w = self.f.w;
-                let st = self.u.a;
-                let v = layout_a::side_from_drag(w, x - grab, &st);
-                if v != self.u.a.side_w {
-                    self.u.a.side_w = v;
+                let changed = if self.u.layout == LayoutKind::Advanced {
+                    let v = layout_b::lib_from_drag(w, x - grab, &self.u.b_state());
+                    std::mem::replace(&mut self.u.b.lib_w, v) != v
+                } else {
+                    let v = layout_a::side_from_drag(w, x - grab, &self.u.a_state());
+                    std::mem::replace(&mut self.u.a.side_w, v) != v
+                };
+                if changed {
+                    self.relayout(gfx);
+                    self.fx.art = true;
+                    self.redraw_all();
+                }
+                return;
+            }
+            Drag::RightSplit { grab } => {
+                let w = self.f.w;
+                let v = layout_b::right_from_drag(w, x - grab, &self.u.b_state());
+                if std::mem::replace(&mut self.u.b.right_w, v) != v {
                     self.relayout(gfx);
                     self.fx.art = true;
                     self.redraw_all();
@@ -612,10 +659,14 @@ impl Controller {
             }
             Drag::HSplit { grab } => {
                 let h = self.f.h;
-                let st = self.u.a;
-                let v = layout_a::art_from_drag(h, y - grab, &st);
-                if v != self.u.a.art_h {
-                    self.u.a.art_h = v;
+                let changed = if self.u.layout == LayoutKind::Advanced {
+                    let v = layout_b::art_from_drag(h, y - grab, &self.u.b_state());
+                    std::mem::replace(&mut self.u.b.art_h, v) != v
+                } else {
+                    let v = layout_a::art_from_drag(h, y - grab, &self.u.a_state());
+                    std::mem::replace(&mut self.u.a.art_h, v) != v
+                };
+                if changed {
                     self.relayout(gfx);
                     self.fx.art = true;
                     self.dirty_side();
@@ -712,7 +763,7 @@ impl Controller {
             | Hit::ScrollTrack
             | Hit::Tab(_)
             | Hit::TabStrip => Some(Pane::List),
-            Hit::Art | Hit::Props => Some(Pane::Side),
+            Hit::Art | Hit::Props | Hit::Lyrics => Some(Pane::Side),
             Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty | Hit::Search => Some(Pane::Tree),
             _ => None,
         }
@@ -760,22 +811,40 @@ impl Controller {
                 self.show_tooltip(Hit::Volume);
             }
             Hit::VSplit => {
-                if let Some(a) = &self.f.a {
-                    self.drag = Drag::VSplit {
-                        grab: x - a.vsplit.x,
+                let split = match (&self.f.a, &self.f.b) {
+                    (Some(a), _) => Some(a.vsplit.x),
+                    (None, Some(b)) => Some(b.vsplit_left.x),
+                    _ => None,
+                };
+                if let Some(sx) = split {
+                    self.drag = Drag::VSplit { grab: x - sx };
+                    self.fx.capture = Some(true);
+                    self.fx.cursor = Some(CursorKind::SizeWE);
+                }
+            }
+            Hit::RightSplit => {
+                if let Some(b) = &self.f.b {
+                    self.drag = Drag::RightSplit {
+                        grab: x - b.vsplit_right.x,
                     };
                     self.fx.capture = Some(true);
                     self.fx.cursor = Some(CursorKind::SizeWE);
                 }
             }
             Hit::HSplit => {
-                if let Some(a) = &self.f.a {
-                    self.drag = Drag::HSplit {
-                        grab: y - a.hsplit.y,
-                    };
+                let split = match (&self.f.a, &self.f.b) {
+                    (Some(a), _) => Some(a.hsplit.y),
+                    (None, Some(b)) => Some(b.hsplit.y),
+                    _ => None,
+                };
+                if let Some(sy) = split {
+                    self.drag = Drag::HSplit { grab: y - sy };
                     self.fx.capture = Some(true);
                     self.fx.cursor = Some(CursorKind::SizeNS);
                 }
+            }
+            Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty | Hit::Search => {
+                self.tree_down(gfx, h, double);
             }
             Hit::ScrollThumb => {
                 if let Some(t) = scroll_thumb(&self.m, &self.u, &self.f) {
@@ -891,6 +960,7 @@ impl Controller {
             self.set_pane(p);
         }
         match h {
+            Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty => self.tree_right_down(h),
             Hit::Row(i) => {
                 if let Some(p) = self.m.active_playlist_mut() {
                     if p.is_selected(i) {
@@ -979,7 +1049,10 @@ impl Controller {
                     self.selection_changed();
                 }
             }
-            Drag::VSplit { .. } | Drag::HSplit { .. } | Drag::MenuPress => {}
+            Drag::VSplit { .. }
+            | Drag::RightSplit { .. }
+            | Drag::HSplit { .. }
+            | Drag::MenuPress => {}
         }
         self.fx.capture = Some(false);
         self.u.hover = Hit::None;
@@ -1017,6 +1090,7 @@ impl Controller {
                     self.scroll_by(-(step as i64));
                 }
             }
+            Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty => self.tree_wheel(delta),
             Hit::Props => {
                 let max = self.props_max_scroll();
                 let row = px(props::ROW_H, self.u.scale);
@@ -1271,6 +1345,14 @@ impl Controller {
                 let visible: Vec<listview::Col> = self.u.columns().iter().map(|c| c.col).collect();
                 (MenuSource::Header, menus::header_context(&visible))
             }
+            Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty => {
+                self.tree_context_menu(gfx, x, y, keyboard);
+                return;
+            }
+            Hit::Search => {
+                self.search_context_menu(gfx, x, y, keyboard);
+                return;
+            }
             Hit::Art => {
                 let sel = self
                     .m
@@ -1288,6 +1370,10 @@ impl Controller {
 
     /// `Shift+F10` / Apps key: the context menu of the focused row.
     fn keyboard_context_menu(&mut self, gfx: &Gfx) {
+        if self.u.pane == Pane::Tree && self.f.b.is_some() {
+            self.tree_keyboard_menu(gfx);
+            return;
+        }
         if self.u.pane != Pane::List {
             return;
         }
@@ -1360,12 +1446,16 @@ impl Controller {
                 self.close_menu();
                 self.exit_menu_keyboard();
                 self.exec_from(gfx, source, cmd);
+                self.refocus_search(source);
             }
             Outcome::Close => {
                 self.close_menu();
                 match source {
                     MenuSource::MenuBar(i) if from_esc => self.enter_menu_keyboard(i),
                     _ => self.exit_menu_keyboard(),
+                }
+                if from_esc {
+                    self.refocus_search(source);
                 }
             }
             Outcome::Prev | Outcome::Next => {
@@ -1513,6 +1603,14 @@ impl Controller {
             && self.u.focused_button.is_none()
             && !self.u.combo_focused
             && self.list_key(vk, mods)
+        {
+            return;
+        }
+        if self.u.pane == Pane::Tree
+            && self.f.b.is_some()
+            && self.u.focused_button.is_none()
+            && !self.u.combo_focused
+            && self.tree_key(gfx, vk, mods)
         {
             return;
         }
@@ -1687,18 +1785,30 @@ impl Controller {
 
     /// Tab order: list → enabled toolbar buttons → order combo → list.
     fn cycle_focus(&mut self, back: bool) {
+        const COMBO: usize = 6;
+        const SEARCH: usize = 7;
+        const TREE: usize = 8;
         let en = button_enabled(&self.m);
         let buttons: Vec<usize> = (0..6)
             .filter(|&i| en.get(i).copied().unwrap_or(false))
             .collect();
-        // Stops: None = list, Some(i) = button i, Some(6) = combo.
+        // Stops: None = list, Some(i) = button i, then the combo; in layout B the
+        // search box and the tree follow (screen order, wrapping to the list).
         let mut stops: Vec<Option<usize>> = vec![None];
         stops.extend(buttons.into_iter().map(Some));
-        stops.push(Some(6));
+        stops.push(Some(COMBO));
+        let b = self.f.b.is_some();
+        if b {
+            stops.extend([Some(SEARCH), Some(TREE)]);
+        }
         let cur = if self.u.combo_focused {
-            Some(6)
-        } else {
+            Some(COMBO)
+        } else if self.u.focused_button.is_some() {
             self.u.focused_button
+        } else if b && self.u.pane == Pane::Tree {
+            Some(TREE)
+        } else {
+            None
         };
         let pos = stops.iter().position(|s| *s == cur).unwrap_or(0);
         let n = stops.len();
@@ -1708,13 +1818,54 @@ impl Controller {
             (pos + 1) % n
         };
         let target = stops.get(next).copied().flatten();
-        self.u.focused_button = target.filter(|&i| i < 6);
-        self.u.combo_focused = target == Some(6);
-        if target.is_none() {
-            self.set_pane(Pane::List);
+        self.u.focused_button = target.filter(|&i| i < COMBO);
+        self.u.combo_focused = target == Some(COMBO);
+        match target {
+            None => self.set_pane(Pane::List),
+            Some(SEARCH) => {
+                self.set_pane(Pane::Tree);
+                self.fx.search_focus = Some(true);
+            }
+            Some(TREE) => self.focus_tree(),
+            _ => {}
         }
         self.dirty_toolbar();
         self.dirty(self.f.rows);
+    }
+
+    /// Shift+Tab in the search box: the order combo takes the focus.
+    pub fn focus_combo(&mut self) {
+        self.u.focused_button = None;
+        self.u.combo_focused = true;
+        if self.u.search_focused {
+            self.u.search_focused = false;
+            self.fx.search_focus = Some(false);
+        }
+        self.dirty_toolbar();
+        self.dirty_tree();
+    }
+
+    /// A shortcut pressed in an EDIT (the search box): Ctrl / Alt combinations
+    /// and F-keys run their bound command. Returns whether one ran.
+    pub fn edit_shortcut(&mut self, gfx: &Gfx, vk: u32, mods: Mods) -> bool {
+        let fkey = (0x70..=0x87).contains(&vk);
+        if !(mods.ctrl || mods.alt || fkey) {
+            return false;
+        }
+        let chord = Chord {
+            vk: vk as u16,
+            ctrl: mods.ctrl,
+            shift: mods.shift,
+            alt: mods.alt,
+        };
+        match self.keys.lookup(chord) {
+            Some(cmd) => {
+                self.u.prepare(&self.m);
+                self.exec(gfx, cmd);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Up/Down/PgUp/PgDn/Home/End (+Shift extends, +Ctrl moves only the focus),
@@ -1878,6 +2029,36 @@ impl Controller {
     }
 
     // ----- commands ---------------------------------------------------------------
+
+    /// View › Layout: Classic (A) or Advanced (B).
+    pub fn set_layout(&mut self, gfx: &Gfx, l: LayoutKind) {
+        if self.u.layout == l {
+            return;
+        }
+        self.u.layout = l;
+        if l == LayoutKind::Classic && self.u.pane == Pane::Tree {
+            self.u.pane = Pane::List;
+        }
+        if self.u.search_focused {
+            self.u.search_focused = false;
+            self.fx.search_focus = Some(false);
+        }
+        self.u.hover = Hit::None;
+        self.u.props_scroll = 0;
+        self.u.prepare(&self.m);
+        self.relayout(gfx);
+        self.ensure_focus_visible();
+        self.fx.art = true;
+        self.redraw_all();
+    }
+
+    /// Keeps the focused row of the active playlist on screen (row heights
+    /// differ between the layouts).
+    fn ensure_focus_visible(&mut self) {
+        if let Some(i) = self.m.active_playlist().and_then(|p| p.focus) {
+            self.ensure_visible(i);
+        }
+    }
 
     fn set_active_tab(&mut self, gfx: &Gfx, i: usize) {
         if i >= self.m.playlists.len() || i == self.m.active {
@@ -2159,9 +2340,27 @@ impl Controller {
             Cmd::StatusBar => {
                 self.u.status_visible = !self.u.status_visible;
                 self.u.a.status_visible = self.u.status_visible;
+                self.u.b.status_visible = self.u.status_visible;
                 self.relayout(gfx);
                 self.fx.art = true;
                 self.redraw_all();
+            }
+            Cmd::LayoutClassic | Cmd::LayoutAdvanced => {
+                let l = if cmd == Cmd::LayoutAdvanced {
+                    LayoutKind::Advanced
+                } else {
+                    LayoutKind::Classic
+                };
+                self.set_layout(gfx, l);
+            }
+            Cmd::TreeSendCurrent => self.tree_action(gfx, TreeAction::Send),
+            Cmd::TreeAddCurrent => self.tree_action(gfx, TreeAction::Add),
+            Cmd::TreeSendNew => self.tree_action(gfx, TreeAction::New),
+            Cmd::TreePlay => self.tree_action(gfx, TreeAction::Play),
+            Cmd::TreeView(i) => {
+                if let Some(v) = crate::library::tree::View::ALL.get(i as usize) {
+                    self.set_tree_view(*v);
+                }
             }
             Cmd::AlwaysOnTop => {
                 self.env.always_on_top = !self.env.always_on_top;

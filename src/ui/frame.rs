@@ -3,6 +3,7 @@
 
 use super::layout::{self, Chrome, StatusLayout, ToolbarLayout};
 use super::layout_a;
+use super::layout_b;
 use super::state::{LayoutKind, UiState};
 use super::widgets::{menubar, tabs};
 use crate::app::model::Model;
@@ -26,6 +27,7 @@ pub struct Frame {
     pub rows: Rect,
     pub scrollbar: Rect,
     pub a: Option<layout_a::Rects>,
+    pub b: Option<layout_b::Rects>,
 }
 
 pub fn tab_labels(m: &Model) -> Vec<String> {
@@ -34,9 +36,6 @@ pub fn tab_labels(m: &Model) -> Vec<String> {
 
 pub fn compute(m: &Model, u: &UiState, w: i32, h: i32, measure: Measure) -> Frame {
     let s = u.scale;
-    let mut st = u.a;
-    st.scale = s;
-    st.status_visible = u.status_visible;
     let labels: Vec<&str> = menubar::MENUS.iter().map(|(l, _)| *l).collect();
     let mut f = Frame {
         w,
@@ -44,9 +43,8 @@ pub fn compute(m: &Model, u: &UiState, w: i32, h: i32, measure: Measure) -> Fram
         ..Default::default()
     };
     match u.layout {
-        LayoutKind::Classic | LayoutKind::Advanced => {
-            // Layout B arrives in phase 7; until then both use the classic geometry.
-            let r = layout_a::compute(w, h, &st);
+        LayoutKind::Classic => {
+            let r = layout_a::compute(w, h, &u.a_state());
             f.chrome = r.chrome;
             f.tab_strip = r.tabs;
             f.list_frame = r.list_frame;
@@ -62,6 +60,24 @@ pub fn compute(m: &Model, u: &UiState, w: i32, h: i32, measure: Measure) -> Fram
                 &|t| measure(t, 400),
             );
             f.a = Some(r);
+        }
+        LayoutKind::Advanced => {
+            let r = layout_b::compute(w, h, &u.b_state());
+            f.chrome = r.chrome;
+            f.tab_strip = r.tabs;
+            f.list_frame = r.playlist_area;
+            f.header = r.header;
+            f.rows = r.rows;
+            f.scrollbar = r.scrollbar;
+            f.tabs = tabs::tab_rects(
+                tabs::TabStyle::B,
+                r.tabs,
+                s,
+                &tab_labels(m),
+                m.active,
+                &|t| measure(t, 400),
+            );
+            f.b = Some(r);
         }
     }
     f.menu_items = menubar::item_rects(f.chrome.menubar, s, &labels, &|t| measure(t, 400));

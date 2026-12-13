@@ -15,8 +15,8 @@ use crate::library::watch::{Changes, LibraryWatcher};
 use crate::sys::window::Poster;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -48,6 +48,16 @@ pub enum LibEvent {
     },
     /// Play statistics for tracks shown in playlists (`path#subsong` keys).
     Stats(HashMap<String, Stats>),
+    /// Groups of the library tree (layout B) in `view`.
+    Tree {
+        view: crate::library::tree::View,
+        entries: Vec<crate::library::tree::Entry>,
+    },
+    /// Tracks of a tree node, request number `seq` (library order).
+    TreeTracks {
+        seq: u64,
+        tracks: Vec<TrackInfo>,
+    },
     /// Something failed (status bar message).
     Error(String),
 }
@@ -76,7 +86,17 @@ enum ReadCmd {
     },
     Folders,
     Counts,
-    Stats(Vec<String>),
+    /// Answered once the writer applied the first `after` play counts / ratings
+    /// (a read never undoes a rating the UI already shows).
+    Stats {
+        keys: Vec<String>,
+        after: u64,
+    },
+    Tree(crate::library::tree::View),
+    TreeTracks {
+        seq: u64,
+        pick: crate::library::tree::Pick,
+    },
     Quit,
 }
 
@@ -90,6 +110,8 @@ pub struct Library {
     cancel: Arc<AtomicBool>,
     /// Set while an `APP_LIBRARY` wake-up is queued.
     posted: Arc<AtomicBool>,
+    /// Play counts / ratings sent to the writer (it counts the applied ones).
+    stats_sent: AtomicU64,
 }
 
 fn now_unix() -> i64 {
@@ -131,25 +153,27 @@ impl Library {
             posted: Arc::clone(&posted),
         };
         let cancel = Arc::new(AtomicBool::new(false));
+        let stats_done = Arc::new(AtomicU64::new(0));
         // The reader opens the database once the writer has created / migrated it.
         let (ready_tx, ready_rx) = mpsc::channel::<()>();
-        let (path_w, out_w, cancel_w, wtx_w) = (
+        let (path_w, out_w, cancel_w, wtx_w, done_w) = (
             db_path.to_path_buf(),
             out.clone(),
             Arc::clone(&cancel),
             wtx.clone(),
+            Arc::clone(&stats_done),
         );
         let writer_thread = std::thread::Builder::new()
             .name("lorem-library".into())
-            .spawn(move || writer(&path_w, wrx, wtx_w, out_w, cancel_w, ready_tx))
+            .spawn(move || writer(&path_w, wrx, wtx_w, out_w, cancel_w, done_w, ready_tx))
             .ok();
-        let (path_r, out_r) = (db_path.to_path_buf(), out);
+        let (path_r, out_r, done_r) = (db_path.to_path_buf(), out, stats_done);
         let reader_thread = std::thread::Builder::new()
             .name("lorem-library-read".into())
             .spawn(move || {
                 // Err: the writer could not open the database (or never ran).
                 if ready_rx.recv().is_ok() {
-                    reader(&path_r, rrx, out_r);
+                    reader(&path_r, rrx, out_r, &done_r);
                 }
             })
             .ok();
@@ -161,6 +185,7 @@ impl Library {
             reader_thread,
             cancel,
             posted,
+            stats_sent: AtomicU64::new(0),
         }
     }
 
@@ -190,10 +215,12 @@ impl Library {
     }
 
     pub fn record_play(&self, key: String, when: i64) {
+        self.stats_sent.fetch_add(1, Ordering::AcqRel);
         let _ = self.write.send(WriteCmd::RecordPlay { key, when });
     }
 
     pub fn set_rating(&self, keys: Vec<String>, rating: u8) {
+        self.stats_sent.fetch_add(1, Ordering::AcqRel);
         let _ = self.write.send(WriteCmd::SetRating { keys, rating });
     }
 
@@ -203,6 +230,16 @@ impl Library {
             query: query.to_string(),
             order,
         });
+    }
+
+    /// Reads the tree groups of `view` ([`LibEvent::Tree`]).
+    pub fn tree(&self, view: crate::library::tree::View) {
+        let _ = self.read.send(ReadCmd::Tree(view));
+    }
+
+    /// Reads the tracks below a tree node ([`LibEvent::TreeTracks`]).
+    pub fn tree_tracks(&self, seq: u64, pick: crate::library::tree::Pick) {
+        let _ = self.read.send(ReadCmd::TreeTracks { seq, pick });
     }
 
     pub fn autoplaylist(&self, playlist: u32, query: &str, sort: &str) {
@@ -223,7 +260,8 @@ impl Library {
 
     pub fn request_stats(&self, keys: Vec<String>) {
         if !keys.is_empty() {
-            let _ = self.read.send(ReadCmd::Stats(keys));
+            let after = self.stats_sent.load(Ordering::Acquire);
+            let _ = self.read.send(ReadCmd::Stats { keys, after });
         }
     }
 }
@@ -308,6 +346,7 @@ fn writer(
     tx: Sender<WriteCmd>,
     out: Out,
     cancel: Arc<AtomicBool>,
+    stats_done: Arc<AtomicU64>,
     ready: Sender<()>,
 ) {
     let mut db = match Db::open(path) {
@@ -395,6 +434,7 @@ fn writer(
                 if let Err(e) = db.record_play(&key, when) {
                     crate::log_error!("play count: {e}");
                 }
+                stats_done.fetch_add(1, Ordering::AcqRel);
             }
             WriteCmd::SetRating { keys, rating } => {
                 for k in keys {
@@ -402,6 +442,7 @@ fn writer(
                         crate::log_error!("rating: {e}");
                     }
                 }
+                stats_done.fetch_add(1, Ordering::AcqRel);
             }
         }
     }
@@ -455,7 +496,7 @@ fn log_scan_errors(r: &ScanResult) {
     }
 }
 
-fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out) {
+fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out, stats_done: &AtomicU64) {
     let db = match Db::open(path) {
         Ok(db) => db,
         Err(e) => {
@@ -463,27 +504,53 @@ fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out) {
             return;
         }
     };
-    while let Ok(cmd) = rx.recv() {
-        // Only the newest search matters while the user types.
-        let cmd = match cmd {
-            ReadCmd::Search { .. } => {
+    // Statistics reads waiting for the writer (see `ReadCmd::Stats`); the other
+    // reads go on meanwhile.
+    let mut waiting: Vec<ReadCmd> = Vec::new();
+    let run = |cmd: ReadCmd, waiting: &mut Vec<ReadCmd>| match cmd {
+        ReadCmd::Stats { after, .. } if after > stats_done.load(Ordering::Acquire) => {
+            waiting.push(cmd)
+        }
+        cmd => handle_read(&db, cmd, &out),
+    };
+    loop {
+        let next = if waiting.is_empty() {
+            rx.recv().ok()
+        } else {
+            match rx.recv_timeout(std::time::Duration::from_millis(10)) {
+                Ok(cmd) => Some(cmd),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        };
+        match next {
+            // Only the newest search matters while the user types.
+            Some(cmd @ ReadCmd::Search { .. }) => {
                 let mut last = cmd;
+                let mut quit = false;
                 while let Ok(next) = rx.try_recv() {
                     match next {
                         ReadCmd::Search { .. } => last = next,
-                        other => {
-                            handle_read(&db, other, &out);
+                        ReadCmd::Quit => {
+                            quit = true;
+                            break;
                         }
+                        other => run(other, &mut waiting),
                     }
                 }
-                last
+                if quit {
+                    break;
+                }
+                run(last, &mut waiting);
             }
-            other => other,
-        };
-        if matches!(cmd, ReadCmd::Quit) {
-            break;
+            Some(ReadCmd::Quit) => break,
+            Some(cmd) => run(cmd, &mut waiting),
+            None if waiting.is_empty() => break,
+            None => {}
         }
-        handle_read(&db, cmd, &out);
+        for cmd in std::mem::take(&mut waiting) {
+            run(cmd, &mut waiting);
+        }
     }
 }
 
@@ -521,9 +588,20 @@ fn handle_read(db: &Db, cmd: ReadCmd, out: &Out) {
             Ok((t, a)) => out.send(LibEvent::Counts(t, a)),
             Err(e) => crate::log_error!("library counts: {e}"),
         },
-        ReadCmd::Stats(keys) => match db.stats_for(&keys) {
+        ReadCmd::Stats { keys, .. } => match db.stats_for(&keys) {
             Ok(m) => out.send(LibEvent::Stats(m)),
             Err(e) => crate::log_error!("library stats: {e}"),
+        },
+        ReadCmd::Tree(view) => match db.tree_entries(view) {
+            Ok(entries) => out.send(LibEvent::Tree { view, entries }),
+            Err(e) => crate::log_error!("library tree: {e}"),
+        },
+        ReadCmd::TreeTracks { seq, pick } => match db.tracks_for(&pick) {
+            Ok(rows) => out.send(LibEvent::TreeTracks {
+                seq,
+                tracks: rows.into_iter().map(|(_, t)| t).collect(),
+            }),
+            Err(e) => crate::log_error!("library tree tracks: {e}"),
         },
     }
 }

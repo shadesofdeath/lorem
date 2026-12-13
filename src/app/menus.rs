@@ -338,6 +338,30 @@ pub fn header_context(visible: &[Col]) -> Menu {
     Menu::new(items)
 }
 
+/// Library tree context menu (§7.5); `library`: the node holds library tracks.
+pub fn tree_context(library: bool) -> Menu {
+    Menu::new(vec![
+        Item::cmd("&Send to current playlist", Cmd::TreeSendCurrent).enabled(library),
+        Item::cmd("&Add to current playlist", Cmd::TreeAddCurrent).enabled(library),
+        Item::cmd("Send to &new playlist", Cmd::TreeSendNew).enabled(library),
+        Item::cmd("&Play", Cmd::TreePlay).enabled(library),
+    ])
+}
+
+/// Search box context menu: the tree view (§7.5).
+pub fn tree_view_menu(current: crate::library::tree::View) -> Menu {
+    Menu::new(
+        crate::library::tree::View::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                Item::cmd(&v.label().replace('&', "&&"), Cmd::TreeView(i as u8))
+                    .checked(*v == current)
+            })
+            .collect(),
+    )
+}
+
 /// Album art context menu (§7.4).
 pub fn art_context(has_art: bool, has_selection: bool) -> Menu {
     Menu::new(vec![

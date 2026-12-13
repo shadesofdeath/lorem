@@ -134,6 +134,70 @@ fn pixels_a_dark_and_stopped() {
 }
 
 #[test]
+fn layout_b_windows() {
+    use lorem::ui::layout_b;
+    // §7.5 at 1280×800 (client 1280×769) and 800×500 (client 800×469).
+    let r = layout_b::compute(1280, 769, &layout_b::State::default());
+    assert_eq!(r.library, Rect::new(0, 50, 240, 697));
+    assert_eq!(r.search, Rect::new(6, 56, 228, 22));
+    assert_eq!(r.tree, Rect::new(0, 82, 240, 665));
+    assert_eq!(r.playlist_area, Rect::new(244, 50, 732, 697));
+    assert_eq!(r.tabs, Rect::new(244, 50, 732, 24));
+    assert_eq!(r.header, Rect::new(244, 74, 720, 20));
+    assert_eq!(r.rows, Rect::new(244, 94, 720, 653));
+    assert_eq!(r.right, Rect::new(980, 50, 300, 697));
+    assert_eq!(r.art_image, Rect::new(986, 56, 288, 288));
+    assert_eq!(r.lyrics_header, Rect::new(980, 354, 300, 22));
+    let r = layout_b::compute(800, 469, &layout_b::State::default());
+    assert_eq!(r.library.w, layout_b::LIB_MIN);
+    assert_eq!(r.right.w, layout_b::RIGHT_MIN);
+    assert_eq!(r.playlist_area, Rect::new(184, 50, 392, 397));
+}
+
+#[test]
+fn pixels_b_dark_playing() {
+    let o = SnapshotOpts {
+        layout: LayoutKind::Advanced,
+        theme: ThemeMode::Dark,
+        state: PlayStatus::Playing,
+        ..Default::default()
+    };
+    let p = render(&o);
+    // §20.3: the active tab's top 2 px are the accent.
+    assert_eq!(at(&p, 260, 50), 0x4DB6AC);
+    assert_eq!(at(&p, 260, 51), 0x4DB6AC);
+    assert_eq!(at(&p, 260, 52), 0x26272B);
+    // Inactive tab strip: chrome.bg; panes: surface; splitters: chrome.bg.
+    assert_eq!(at(&p, 600, 60), 0x222327);
+    assert_eq!(at(&p, 200, 600), 0x1A1B1E);
+    assert_eq!(at(&p, 242, 400), 0x222327);
+    assert_eq!(at(&p, 978, 400), 0x222327);
+    // Tree selection (Low Tide Radio, row 10) while the list has the focus.
+    assert_eq!(at(&p, 150, 82 + 20 * 10 + 10), 0x2C2E33);
+    // Paper Boats (selected, focused list): group header 40 + two rows of 20.
+    assert_eq!(at(&p, 700, 94 + 40 + 40 + 10), 0x264040);
+    // Search box background (dark #222327) inside its frame.
+    assert_eq!(at(&p, 120, 67), 0x222327);
+}
+
+#[test]
+fn pixels_b_light_tree_focus() {
+    let o = SnapshotOpts {
+        layout: LayoutKind::Advanced,
+        theme: ThemeMode::Light,
+        state: PlayStatus::Paused,
+        pane: Some(lorem::ui::state::Pane::Tree),
+        ..Default::default()
+    };
+    let p = render(&o);
+    // The tree has the focus: Low Tide Radio uses `selection`, the list row is inactive.
+    assert_eq!(at(&p, 150, 82 + 20 * 10 + 10), 0x0078D7);
+    assert_eq!(at(&p, 700, 94 + 40 + 40 + 10), 0xD9D9D9);
+    // Active tab top edge, header bottom line over the scrollbar corner.
+    assert_eq!(at(&p, 260, 50), 0x0078D7);
+}
+
+#[test]
 fn pixels_dialogs() {
     // Preferences › Library (light), focused, first folder selected.
     let o = SnapshotOpts {

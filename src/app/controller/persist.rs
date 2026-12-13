@@ -234,6 +234,14 @@ impl Controller {
         if let Some(t) = ThemeMode::parse(s.general.theme.as_str()) {
             self.u.set_theme(t);
         }
+        if let Some(l) = crate::ui::state::LayoutKind::parse(s.general.layout.as_str()) {
+            self.u.layout = l;
+        }
+        if let Some(v) = crate::library::tree::View::parse(s.display.tree_view.as_str()) {
+            if v != self.u.tree.view() {
+                self.u.tree.set_entries(v, &[], &[]);
+            }
+        }
         if self.u.group_format != s.display.group_format {
             self.u.group_format = s.display.group_format.clone();
             self.u.invalidate_lists();
@@ -253,20 +261,37 @@ impl Controller {
         if let Some(t) = Theme::parse(self.u.theme_mode.as_str()) {
             s.general.theme = t;
         }
+        if let Some(l) = crate::config::settings::Layout::parse(self.u.layout.key()) {
+            s.general.layout = l;
+        }
+        if let Some(v) = crate::config::settings::TreeView::parse(self.u.tree.view().key()) {
+            s.display.tree_view = v;
+        }
         s
     }
 
     /// View state from `state.toml`: splitters, status bar, always on top.
     pub fn apply_state(&mut self, st: &State) {
         use crate::ui::layout_a::{ART_MAX, ART_MIN, SIDE_MAX, SIDE_MIN};
+        use crate::ui::layout_b as b;
         if let Some(w) = st.layout.side_w {
             self.u.a.side_w = w.clamp(SIDE_MIN, SIDE_MAX);
         }
         if let Some(h) = st.layout.art_h {
             self.u.a.art_h = h.clamp(ART_MIN, ART_MAX);
         }
+        if let Some(w) = st.layout.lib_w {
+            self.u.b.lib_w = w.clamp(b::LIB_MIN, b::LIB_MAX);
+        }
+        if let Some(w) = st.layout.right_w {
+            self.u.b.right_w = w.clamp(b::RIGHT_MIN, b::RIGHT_MAX);
+        }
+        if let Some(h) = st.layout.art_b_h {
+            self.u.b.art_h = h.clamp(b::ART_MIN, b::ART_MAX);
+        }
         self.u.status_visible = st.view.status_bar;
         self.u.a.status_visible = st.view.status_bar;
+        self.u.b.status_visible = st.view.status_bar;
         self.env.always_on_top = st.view.always_on_top;
         self.env.lyrics_visible = st.view.lyrics_visible;
     }
@@ -277,6 +302,9 @@ impl Controller {
         let mut st = base.clone();
         st.layout.side_w = Some(self.u.a.side_w);
         st.layout.art_h = Some(self.u.a.art_h);
+        st.layout.lib_w = Some(self.u.b.lib_w);
+        st.layout.right_w = Some(self.u.b.right_w);
+        st.layout.art_b_h = Some(self.u.b.art_h);
         st.view.status_bar = self.u.status_visible;
         st.view.always_on_top = self.env.always_on_top;
         st.view.lyrics_visible = self.env.lyrics_visible;

@@ -177,6 +177,14 @@ pub fn edit_child_rect(frame: Rect, scale: f32) -> Rect {
     )
 }
 
+/// A one-line native EDIT centred vertically in `area`, full width (the
+/// layout B search box, where the magnifier sets the left edge).
+pub fn edit_line_rect(area: Rect, scale: f32) -> Rect {
+    let font_px = (crate::ui::draw::BASE_PX * scale).round() as i32;
+    let h = ((font_px as f32 * 1.4).round() as i32 + 2).min(area.h);
+    Rect::new(area.x, area.y + (area.h - h) / 2, area.w, h)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

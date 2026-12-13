@@ -5,8 +5,9 @@
 //!
 //! * `tracks_fts` (FTS5, external content) indexes [`query::fold`]-ed title, artist,
 //!   album artist, album and genre. Triggers keep it in sync through `lfold()`, which
-//!   every connection registers together with `lfilename()` (see [`query`]), so the
-//!   database must only be written through a [`Db`].
+//!   every connection registers together with `lfilename()` (see [`query`]) and
+//!   `lkey()` (the library tree's grouping key), so the database must only be written
+//!   through a [`Db`].
 //! * `track_values` holds one row per value of artist, album artist and genre (tags
 //!   join several values with `; `).
 //! * `stats` is keyed by `path#subsong` ([`TrackInfo::key`]) and is independent of
@@ -22,6 +23,7 @@
 
 use super::query::{self, Compiled, SqlValue};
 use super::track::TrackInfo;
+use super::tree::{Entry, Pick, View};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{
@@ -152,6 +154,20 @@ const FROM_TRACKS: &str = "FROM tracks t LEFT JOIN stats s ON s.key = t.path || 
 /// `tracks_library` index repeats these expressions; keep them identical.
 const LIBRARY_ORDER: &str = "COALESCE(NULLIF(t.album_artist, ''), t.artist) COLLATE NOCASE, \
      t.album COLLATE NOCASE, t.disc_no, t.track_no, t.path, t.subsong";
+
+/// The library tree's artist: the album artist, else the artist. The same expression
+/// leads the `tracks_library` index, so conditions on it can use that index.
+const TREE_ARTIST: &str = "COALESCE(NULLIF(t.album_artist, ''), t.artist)";
+
+/// One stored spelling of [`TREE_ARTIST`] per NOCASE class among the library tracks,
+/// from a walk of `tracks_library` alone (no sort, no table reads; `GROUP BY` would
+/// read the table).
+const ARTIST_SPELLINGS: &str = "SELECT DISTINCT COALESCE(NULLIF(t.album_artist, ''), t.artist) \
+     COLLATE NOCASE FROM tracks t INDEXED BY tracks_library \
+     WHERE t.in_library = 1 AND t.missing = 0";
+
+/// Every stored genre spelling (of any row), from a walk of `tracks_genre` alone.
+const GENRE_SPELLINGS: &str = "SELECT DISTINCT genre FROM tracks INDEXED BY tracks_genre";
 
 const STATE_COLUMNS: &str = "id, path, subsong, size, mtime, in_library, missing";
 
@@ -528,6 +544,73 @@ impl Db {
         self.apply_moves(&moves)
     }
 
+    // -- Library tree -------------------------------------------------------------
+
+    /// The leaf groups of the layout B library tree (README §7.5) in `view`, from the
+    /// library tracks, in no particular order:
+    /// * Artist › Album: `[artist, album]` (the artist is the album artist, else the
+    ///   artist); detail the album's smallest year, `""` when it has none;
+    /// * Genre › Artist › Album: `[genre, artist, album]`, detail as above;
+    /// * Year › Album: `[year, album]`, detail an artist of the album (its most
+    ///   frequent known one);
+    /// * Folder: one entry per directory that directly holds tracks — the library
+    ///   folder as stored (the deepest one when folders nest), then the names of the
+    ///   sub-folders down to the directory — counting the tracks directly inside.
+    ///   Tracks outside every library folder are left out.
+    ///
+    /// Album views group values as the tree does (`lkey()`: [`query::fold`] of the
+    /// trimmed text — case-insensitive, Turkish İ/ı folded — with NULL and empty
+    /// alike). Each level shows its most frequent stored spelling, `""` when unknown;
+    /// a multi-value tag counts as one value. Folder paths compare
+    /// ASCII-case-insensitively.
+    pub fn tree_entries(&self, view: View) -> Result<Vec<Entry>, String> {
+        // One snapshot for the folders and the tracks.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred).db()?;
+        let entries = match view {
+            View::Folder => {
+                let roots = self.folders()?.into_iter().map(|f| f.path).collect();
+                folder_entries(&tx, roots)?
+            }
+            _ => album_entries(&tx, view)?,
+        };
+        tx.commit().db()?;
+        Ok(entries)
+    }
+
+    /// The library tracks below a tree node, in library order:
+    /// * [`Pick::All`]: every library track;
+    /// * a group of an album view: the tracks whose leading grouping values match
+    ///   `values` the way [`Db::tree_entries`] groups them (`""` = unknown, years
+    ///   compare as numbers); fewer values than levels select a whole branch;
+    /// * a Folder group: the tracks at or below the folder that `values` name (library
+    ///   folder, then sub-folder names), on whole path components and ASCII
+    ///   case-insensitively, so a nested library folder's tracks are included;
+    /// * the Radio branch: nothing.
+    ///
+    /// Empty `values` select every library track, more values than the view has
+    /// levels nothing.
+    pub fn tracks_for(&self, pick: &Pick) -> Result<Vec<(i64, TrackInfo)>, String> {
+        let (view, values) = match pick {
+            Pick::All => (View::ArtistAlbum, &[][..]),
+            Pick::Group(view, values) => (*view, values.as_slice()),
+            Pick::Radio | Pick::Station(_) | Pick::Browse => return Ok(Vec::new()),
+        };
+        // One snapshot for the spelling lookups and the tracks.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred).db()?;
+        let Some(filter) = pick_filter(&tx, view, values)? else {
+            return Ok(Vec::new());
+        };
+        let tracks = {
+            let mut stmt = tx.prepare(&filter.sql()).db()?;
+            let rows = stmt
+                .query_map(params_from_iter(filter.args.iter()), track_from_row)
+                .db()?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().db()?
+        };
+        tx.commit().db()?;
+        Ok(tracks)
+    }
+
     // -- Statistics ---------------------------------------------------------------
 
     /// Statistics of the given `path#subsong` keys; keys without any are absent.
@@ -839,6 +922,11 @@ fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
     })?;
     conn.create_scalar_function("lfilename", 1, flags, |ctx| {
         Ok(sql_text(ctx.get_raw(0)).map(|s| query::file_name(&s).to_owned()))
+    })?;
+    // Never NULL: unknown values give ''.
+    conn.create_scalar_function("lkey", 1, flags, |ctx| {
+        let text = sql_text(ctx.get_raw(0));
+        Ok(group_key(text.as_deref().unwrap_or_default()))
     })
 }
 
@@ -1085,6 +1173,396 @@ fn search_sql(columns: &str, q: &Compiled, order: Option<(&str, bool)>) -> Resul
          ON s.key = t.path || '#' || t.subsong WHERE {filter} AND ({}) ORDER BY {order}",
         q.where_sql
     ))
+}
+
+// -- Library tree -------------------------------------------------------------------
+
+/// The library tree's grouping key of a value, as `library::tree` groups its nodes:
+/// [`query::fold`] of the trimmed text (`""` = unknown). Also the `lkey()` SQL function.
+fn group_key(value: &str) -> String {
+    query::fold(value.trim())
+}
+
+/// A grouping level of an album view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Level {
+    Genre,
+    Artist,
+    Album,
+    Year,
+}
+
+/// The levels of an album view, outermost first (none for Folder).
+fn view_levels(view: View) -> &'static [Level] {
+    match view {
+        View::ArtistAlbum => &[Level::Artist, Level::Album],
+        View::GenreArtistAlbum => &[Level::Genre, Level::Artist, Level::Album],
+        View::YearAlbum => &[Level::Year, Level::Album],
+        View::Folder => &[],
+    }
+}
+
+/// The stored spellings of one grouped value with their track counts.
+#[derive(Default)]
+struct Spellings(Vec<(String, u32)>);
+
+impl Spellings {
+    fn add(&mut self, spelling: &str, tracks: u32) {
+        match self.0.iter().position(|(s, _)| s == spelling) {
+            Some(i) => self.0[i].1 = self.0[i].1.saturating_add(tracks),
+            None => self.0.push((spelling.to_owned(), tracks)),
+        }
+    }
+
+    /// The most frequent spelling, ties going to the first in byte order; `known`
+    /// skips blank ones. `""` when there is none.
+    fn best(&self, known: bool) -> &str {
+        let mut best: Option<&(String, u32)> = None;
+        for e in &self.0 {
+            if known && e.0.trim().is_empty() {
+                continue;
+            }
+            if best.is_none_or(|b| e.1 > b.1 || (e.1 == b.1 && e.0 < b.0)) {
+                best = Some(e);
+            }
+        }
+        best.map_or("", |(s, _)| s.as_str())
+    }
+
+    fn tracks(&self) -> u32 {
+        self.0.iter().fold(0, |sum, (_, n)| sum.saturating_add(*n))
+    }
+}
+
+/// A node of an album view while its rows are merged.
+#[derive(Default)]
+struct AlbumGroup {
+    spellings: Spellings,
+    /// Leaves only, as are the fields below.
+    tracks: u32,
+    year: Option<i64>,
+    artists: Spellings,
+}
+
+/// The statement of `album_entries` with its number of levels. Columns: the levels,
+/// the track count, the smallest year, then (Year › Album) the artist. No index has the
+/// stored values in order and the year is only in the table, so it is scanned once and
+/// the groups sorted.
+fn album_sql(view: View) -> (usize, String) {
+    let library = "FROM tracks t NOT INDEXED WHERE t.in_library = 1 AND t.missing = 0";
+    match view {
+        View::GenreArtistAlbum => (
+            3,
+            format!(
+                "SELECT t.genre, {TREE_ARTIST}, t.album, COUNT(*), MIN(t.year) {library} \
+                 GROUP BY 1, 2, 3"
+            ),
+        ),
+        View::YearAlbum => (
+            2,
+            format!(
+                "SELECT t.year, t.album, COUNT(*), MIN(t.year), {TREE_ARTIST} {library} \
+                 GROUP BY 1, 2, 5"
+            ),
+        ),
+        View::ArtistAlbum | View::Folder => (
+            2,
+            format!("SELECT {TREE_ARTIST}, t.album, COUNT(*), MIN(t.year) {library} GROUP BY 1, 2"),
+        ),
+    }
+}
+
+/// [`Db::tree_entries`] for the album views. SQL groups the library rows by their stored
+/// values; those groups merge here by key, so each level can show its most frequent
+/// spelling.
+fn album_entries(conn: &Connection, view: View) -> Result<Vec<Entry>, String> {
+    let (depth, sql) = album_sql(view);
+    let artist_column = (view == View::YearAlbum).then_some(depth + 2);
+    // Keyed by the keys of the levels down to the node.
+    let mut groups: HashMap<Vec<String>, AlbumGroup> = HashMap::new();
+    let mut stmt = conn.prepare_cached(&sql).db()?;
+    let mut rows = stmt.query([]).db()?;
+    while let Some(row) = rows.next().db()? {
+        let tracks = to_u32(row.get::<_, Option<i64>>(depth).db()?.unwrap_or(0));
+        let year: Option<i64> = row.get(depth + 1).db()?;
+        let mut key = Vec::with_capacity(depth);
+        for level in 0..depth {
+            let value = sql_text(row.get_ref(level).db()?).unwrap_or_default();
+            key.push(group_key(&value));
+            let group = groups.entry(key.clone()).or_default();
+            group.spellings.add(&value, tracks);
+            if level + 1 == depth {
+                group.tracks = group.tracks.saturating_add(tracks);
+                group.year = match (group.year, year) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                if let Some(column) = artist_column {
+                    let artist = sql_text(row.get_ref(column).db()?).unwrap_or_default();
+                    group.artists.add(&artist, tracks);
+                }
+            }
+        }
+    }
+    let spelling = |key: &[String]| -> String {
+        match key.last() {
+            Some(last) if !last.is_empty() => groups
+                .get(key)
+                .map_or("", |g| g.spellings.best(false))
+                .to_owned(),
+            _ => String::new(),
+        }
+    };
+    let mut entries = Vec::new();
+    for (key, group) in &groups {
+        if key.len() < depth {
+            continue;
+        }
+        let path = (1..=depth).map(|n| spelling(&key[..n])).collect();
+        let detail = match artist_column {
+            Some(_) => group.artists.best(true).to_owned(),
+            None => group.year.map(|y| y.to_string()).unwrap_or_default(),
+        };
+        entries.push(Entry {
+            path,
+            detail,
+            tracks: group.tracks,
+        });
+    }
+    Ok(entries)
+}
+
+/// [`Db::tree_entries`] for the Folder view: the library paths are grouped by directory
+/// here (consecutive rows mostly share one).
+fn folder_entries(conn: &Connection, mut roots: Vec<String>) -> Result<Vec<Entry>, String> {
+    // Deepest first, so that nested library folders win.
+    roots.sort_by_key(|r| std::cmp::Reverse(folder_base(r).len()));
+    // ASCII-lowercased directory → its spellings.
+    let mut dirs: HashMap<String, Spellings> = HashMap::new();
+    let mut add = |dir: &str, tracks: u32| {
+        dirs.entry(dir.to_ascii_lowercase())
+            .or_default()
+            .add(dir, tracks);
+    };
+    let mut run: Option<(String, u32)> = None;
+    {
+        let mut stmt = conn
+            .prepare_cached("SELECT path FROM tracks WHERE in_library = 1 AND missing = 0")
+            .db()?;
+        let mut rows = stmt.query([]).db()?;
+        while let Some(row) = rows.next().db()? {
+            let Some(path) = sql_text(row.get_ref(0).db()?) else {
+                continue;
+            };
+            let Some(cut) = path.rfind('\\') else {
+                continue;
+            };
+            let dir = &path[..cut];
+            match &mut run {
+                Some((d, n)) if d.as_str() == dir => *n += 1,
+                _ => {
+                    if let Some((d, n)) = run.replace((dir.to_owned(), 1)) {
+                        add(&d, n);
+                    }
+                }
+            }
+        }
+    }
+    if let Some((d, n)) = run {
+        add(&d, n);
+    }
+    let mut entries = Vec::with_capacity(dirs.len());
+    for spellings in dirs.values() {
+        let dir = spellings.best(false);
+        let found = roots
+            .iter()
+            .find_map(|root| path_below(dir, root).map(|below| (root, below)));
+        let Some((root, below)) = found else {
+            continue;
+        };
+        let mut path = vec![root.clone()];
+        if !below.is_empty() {
+            path.extend(below.split('\\').map(str::to_owned));
+        }
+        entries.push(Entry {
+            path,
+            detail: String::new(),
+            tracks: spellings.tracks(),
+        });
+    }
+    Ok(entries)
+}
+
+/// The part of directory `dir` below the library folder `root` — `""` for the folder
+/// itself — or `None` when `dir` lies outside it.
+fn path_below<'a>(dir: &'a str, root: &str) -> Option<&'a str> {
+    let base = folder_base(root);
+    if dir.eq_ignore_ascii_case(base) {
+        Some("")
+    } else if is_under(dir, root) {
+        dir.get(base.len() + 1..)
+    } else {
+        None
+    }
+}
+
+/// The folder a Folder-view node stands for: the library folder, then the sub-folder
+/// names joined with `\`. `None` without a library folder.
+fn folder_of(values: &[String]) -> Option<String> {
+    let (root, names) = values.split_first()?;
+    let mut folder = normalize_path(root);
+    if folder.is_empty() {
+        return None;
+    }
+    for name in names {
+        if !folder.ends_with('\\') {
+            folder.push('\\');
+        }
+        folder.push_str(name);
+    }
+    Some(normalize_path(&folder))
+}
+
+/// The statement of [`Db::tracks_for`]: conditions on the library tracks, with how the
+/// rows are found.
+struct TrackFilter {
+    /// Walk `tracks_library`: library order without a sort, and the artist, album and
+    /// path are read from the index. Otherwise another index finds the rows (the
+    /// genre's or the year's), which are then sorted.
+    walk: bool,
+    conds: Vec<String>,
+    args: Vec<Value>,
+}
+
+impl TrackFilter {
+    fn sql(&self) -> String {
+        let (index, filter) = if self.walk {
+            (
+                " INDEXED BY tracks_library",
+                "t.in_library = 1 AND t.missing = 0",
+            )
+        } else {
+            // As in `search_sql`, a unary `+` hides `tracks_library`.
+            ("", "+t.in_library = 1 AND +t.missing = 0")
+        };
+        let mut sql = format!(
+            "SELECT {TRACK_COLUMNS} FROM tracks t{index} LEFT JOIN stats s \
+             ON s.key = t.path || '#' || t.subsong WHERE {filter}"
+        );
+        for cond in &self.conds {
+            sql.push_str(" AND ");
+            sql.push_str(cond);
+        }
+        sql.push_str(" ORDER BY ");
+        sql.push_str(LIBRARY_ORDER);
+        sql
+    }
+}
+
+/// The statement selecting the tracks of the tree node `values` in `view`; `None` when
+/// no track can match.
+fn pick_filter(
+    conn: &Connection,
+    view: View,
+    values: &[String],
+) -> Result<Option<TrackFilter>, String> {
+    let mut filter = TrackFilter {
+        walk: true,
+        conds: Vec::new(),
+        args: Vec::new(),
+    };
+    if values.is_empty() {
+        return Ok(Some(filter));
+    }
+    if view == View::Folder {
+        let Some(folder) = folder_of(values) else {
+            return Ok(None);
+        };
+        let (lo, hi) = bounds(&folder);
+        filter
+            .conds
+            .push("(t.path = ? OR (t.path >= ? AND t.path < ?))".to_owned());
+        filter.args.extend([folder, lo, hi].map(Value::Text));
+        return Ok(Some(filter));
+    }
+    let levels = view_levels(view);
+    let Some(picked) = levels.get(..values.len()) else {
+        return Ok(None);
+    };
+    // The most selective level finds the rows: the artist through `tracks_library`,
+    // else the genre or the year through its own index.
+    let by_artist = picked.contains(&Level::Artist);
+    filter.walk = by_artist;
+    for (&level, value) in picked.iter().zip(values) {
+        let key = group_key(value);
+        let args = &mut filter.args;
+        let cond = match level {
+            Level::Artist => spellings_in(conn, ARTIST_SPELLINGS, TREE_ARTIST, true, &key, args)?,
+            Level::Genre if !by_artist => {
+                spellings_in(conn, GENRE_SPELLINGS, "t.genre", false, &key, args)?
+            }
+            Level::Genre => Some(key_eq("t.genre", key, args)),
+            Level::Album => Some(key_eq("t.album", key, args)),
+            Level::Year if key.is_empty() => Some("t.year IS NULL".to_owned()),
+            Level::Year => key.parse::<i64>().ok().map(|year| {
+                args.push(Value::Integer(year));
+                "t.year = ?".to_owned()
+            }),
+        };
+        match cond {
+            Some(cond) => filter.conds.push(cond),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(filter))
+}
+
+/// `lkey(column) = key`.
+fn key_eq(column: &str, key: String, args: &mut Vec<Value>) -> String {
+    args.push(Value::Text(key));
+    format!("lkey({column}) = ?")
+}
+
+/// `expr` limited to the stored values whose key is `key`. `list` gives one row per
+/// stored spelling, or per NOCASE class when `nocase`, so that the condition is an
+/// index lookup instead of a key computed for every row; a NULL row means `IS NULL`.
+/// `None` when no value has the key.
+fn spellings_in(
+    conn: &Connection,
+    list: &str,
+    expr: &str,
+    nocase: bool,
+    key: &str,
+    args: &mut Vec<Value>,
+) -> Result<Option<String>, String> {
+    let mut null = false;
+    let mut found = Vec::new();
+    {
+        let mut stmt = conn.prepare_cached(list).db()?;
+        let mut rows = stmt.query([]).db()?;
+        while let Some(row) = rows.next().db()? {
+            match sql_text(row.get_ref(0).db()?) {
+                None => null |= key.is_empty(),
+                Some(v) if group_key(&v) == key => found.push(v.into_owned()),
+                Some(_) => {}
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    if null {
+        parts.push(format!("{expr} IS NULL"));
+    }
+    if !found.is_empty() {
+        let collate = if nocase { " COLLATE NOCASE" } else { "" };
+        let marks = vec!["?"; found.len()].join(", ");
+        parts.push(format!("{expr}{collate} IN ({marks})"));
+        args.extend(found.into_iter().map(Value::Text));
+    }
+    Ok(match parts.len() {
+        0 => None,
+        1 => parts.pop(),
+        _ => Some(format!("({})", parts.join(" OR "))),
+    })
 }
 
 fn track_from_row(r: &Row<'_>) -> rusqlite::Result<(i64, TrackInfo)> {
@@ -1950,6 +2428,641 @@ mod tests {
         let junk = dir.join("junk.db");
         std::fs::write(&junk, vec![b'x'; 4096]).expect("junk file");
         assert!(Db::open(&junk).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -- Library tree -----------------------------------------------------------------
+
+    type Row3 = (Vec<String>, String, u32);
+
+    /// A track from `path|artist|album artist|album|date|genre`.
+    fn tagged(row: &str) -> TrackInfo {
+        let fields: Vec<&str> = row.split('|').collect();
+        let [path, artist, album_artist, album, date, genre] = fields[..] else {
+            panic!("bad row {row}");
+        };
+        TrackInfo {
+            album_artist: album_artist.into(),
+            date: date.into(),
+            ..track(path, "", artist, album, genre)
+        }
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| (*v).to_owned()).collect()
+    }
+
+    /// The entries of `view` as sorted `(path, detail, tracks)`.
+    fn entries(db: &Db, view: View) -> Vec<Row3> {
+        let mut got: Vec<Row3> = db
+            .tree_entries(view)
+            .expect("entries")
+            .into_iter()
+            .map(|e| (e.path, e.detail, e.tracks))
+            .collect();
+        got.sort();
+        got
+    }
+
+    fn sorted(expected: &[(&[&str], &str, u32)]) -> Vec<Row3> {
+        let mut rows: Vec<Row3> = expected
+            .iter()
+            .map(|(path, detail, tracks)| (strings(path), (*detail).to_owned(), *tracks))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    fn group(view: View, values: &[&str]) -> Pick {
+        Pick::Group(view, strings(values))
+    }
+
+    /// Paths of the tracks below a node, in the order returned.
+    fn picked(db: &Db, pick: &Pick) -> Vec<String> {
+        db.tracks_for(pick)
+            .expect("tracks")
+            .into_iter()
+            .map(|(_, t)| t.path)
+            .collect()
+    }
+
+    /// Fifteen library tracks with case variants, Turkish letters, unknown values, an
+    /// album artist and a multi-value tag, plus one row outside the library and one
+    /// missing row.
+    fn tree_fixture() -> Db {
+        const ROWS: [&str; 15] = [
+            r"C:\M\Aster\01.flac|Aster Lane||Porch Light|2017|Folk",
+            r"C:\M\Aster\02.flac|aster lane||porch light|2018-05-01|folk",
+            r"C:\M\Aster\03.flac|Aster Lane||Porch Light ||Folk",
+            r"C:\M\Small\01.flac|Guest Star|ASTER LANE|Small Hours|2020|Pop",
+            r"C:\M\Kiyi\01.flac|İlkay Şahin||Kıyı|2018|Türk Sanat Müziği",
+            r"C:\M\Kiyi\02.flac|ilkay şahin||KIYI|2018|türk sanat müziği",
+            r"C:\M\Kiyi\03.flac|İlkay Şahin||Kıyı|2018|Türk Sanat Müziği",
+            r"C:\M\Loose\a.flac|||||",
+            r"C:\M\Loose\b.flac|||Loose|1999|",
+            // A blank stored value is unknown too.
+            r"C:\M\Loose\c.flac| ||Loose|1999|",
+            r"C:\M\Mara\01.flac|Mara Velden|||2021|Dream Pop",
+            r"C:\M\Queen\01.flac|Queen; David Bowie||Hot Space|1982|Rock; Pop",
+            r"C:\M\Hits\01.flac|Sela Moor||Greatest Hits|2005|Pop",
+            r"C:\M\Hits\02.flac|Odd Meridian||Greatest Hits|2005|Pop",
+            r"C:\M\Hits\03.flac|Odd Meridian||greatest hits|2005|pop",
+        ];
+        let mut db = mem();
+        insert(&mut db, &ROWS.map(tagged));
+        let outside = tagged(r"C:\Other\x.flac|Aster Lane||Porch Light|2000|Folk");
+        db.upsert_tracks(&[outside], false).expect("upsert");
+        let gone = tagged(r"C:\M\Aster\00.flac|Aster Lane||Porch Light|1990|Folk");
+        let gone = insert(&mut db, &[gone]);
+        assert_eq!(db.mark_missing(&gone, NOW), Ok(1));
+        db
+    }
+
+    #[test]
+    fn tree_artist_album_entries() {
+        let db = tree_fixture();
+        assert_eq!(
+            entries(&db, View::ArtistAlbum),
+            sorted(&[
+                // Spellings: "Aster Lane" ×2, "aster lane", "ASTER LANE" (album artist);
+                // three album spellings once each, the first in byte order shows.
+                (&["Aster Lane", "Porch Light"], "2017", 3),
+                (&["Aster Lane", "Small Hours"], "2020", 1),
+                (&["İlkay Şahin", "Kıyı"], "2018", 3),
+                (&["", ""], "", 1),
+                (&["", "Loose"], "1999", 2),
+                (&["Mara Velden", ""], "2021", 1),
+                (&["Queen; David Bowie", "Hot Space"], "1982", 1),
+                (&["Sela Moor", "Greatest Hits"], "2005", 1),
+                (&["Odd Meridian", "Greatest Hits"], "2005", 2),
+            ])
+        );
+        assert_eq!(db.tree_entries(View::ArtistAlbum).map(|e| e.len()), Ok(9));
+        assert_eq!(mem().tree_entries(View::ArtistAlbum), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn tree_genre_artist_album_entries() {
+        let db = tree_fixture();
+        assert_eq!(
+            entries(&db, View::GenreArtistAlbum),
+            sorted(&[
+                (&["Folk", "Aster Lane", "Porch Light"], "2017", 3),
+                // Within Pop the artist has only the album artist's spelling.
+                (&["Pop", "ASTER LANE", "Small Hours"], "2020", 1),
+                (&["Türk Sanat Müziği", "İlkay Şahin", "Kıyı"], "2018", 3),
+                (&["", "", ""], "", 1),
+                (&["", "", "Loose"], "1999", 2),
+                (&["Dream Pop", "Mara Velden", ""], "2021", 1),
+                (&["Rock; Pop", "Queen; David Bowie", "Hot Space"], "1982", 1),
+                (&["Pop", "Sela Moor", "Greatest Hits"], "2005", 1),
+                (&["Pop", "Odd Meridian", "Greatest Hits"], "2005", 2),
+            ])
+        );
+    }
+
+    #[test]
+    fn tree_year_album_entries() {
+        let db = tree_fixture();
+        assert_eq!(
+            entries(&db, View::YearAlbum),
+            sorted(&[
+                (&["2017", "Porch Light"], "Aster Lane", 1),
+                (&["2018", "porch light"], "aster lane", 1),
+                (&["", "Porch Light "], "Aster Lane", 1),
+                (&["2020", "Small Hours"], "ASTER LANE", 1),
+                (&["2018", "Kıyı"], "İlkay Şahin", 3),
+                (&["", ""], "", 1),
+                // An unknown artist leaves the detail empty.
+                (&["1999", "Loose"], "", 2),
+                (&["2021", ""], "Mara Velden", 1),
+                (&["1982", "Hot Space"], "Queen; David Bowie", 1),
+                // Two artists' albums of one name and year: the more frequent artist.
+                (&["2005", "Greatest Hits"], "Odd Meridian", 3),
+            ])
+        );
+    }
+
+    #[test]
+    fn tree_folder_entries() {
+        let mut db = mem();
+        db.add_folder(r"C:\Music\", true).expect("add");
+        db.add_folder(r"C:\Music\Jazz", true).expect("add");
+        db.add_folder(r"d:\", true).expect("add");
+        let paths = [
+            r"C:\Music\a.flac",
+            r"C:\Music\Artist\Album\01.flac",
+            r"C:\Music\Artist\Album\02.flac",
+            r"c:\music\ARTIST\album\03.flac",
+            r"C:\Music\Artist\b.flac",
+            r"C:\Music\Jazz\x.flac",
+            r"C:\Music\Jazz\Trio\y.flac",
+            r"C:\Music2\c.flac",
+            r"D:\d.flac",
+            r"D:\Sub\Deeper\e.flac",
+            r"E:\Elsewhere\f.flac",
+        ];
+        let tracks: Vec<TrackInfo> = paths.iter().map(|p| track(p, "", "", "", "")).collect();
+        insert(&mut db, &tracks);
+        let gone = insert(&mut db, &[track(r"C:\Music\Gone\g.flac", "", "", "", "")]);
+        db.mark_missing(&gone, NOW).expect("missing");
+        let outside = track(r"C:\Music\Other\h.flac", "", "", "", "");
+        db.upsert_tracks(&[outside], false).expect("upsert");
+        assert_eq!(
+            entries(&db, View::Folder),
+            sorted(&[
+                (&[r"C:\Music"], "", 1),
+                // Case variants of one directory merge; the most frequent spelling shows.
+                (&[r"C:\Music", "Artist", "Album"], "", 3),
+                (&[r"C:\Music", "Artist"], "", 1),
+                // A nested library folder is a root of its own.
+                (&[r"C:\Music\Jazz"], "", 1),
+                (&[r"C:\Music\Jazz", "Trio"], "", 1),
+                // Roots as stored; C:\Music2 and E: are outside every folder.
+                (&[r"d:\"], "", 1),
+                (&[r"d:\", "Sub", "Deeper"], "", 1),
+            ])
+        );
+        assert_eq!(
+            picked(&db, &group(View::Folder, &[r"C:\Music"])),
+            strings(&[
+                r"C:\Music\a.flac",
+                r"C:\Music\Artist\Album\01.flac",
+                r"C:\Music\Artist\Album\02.flac",
+                r"c:\music\ARTIST\album\03.flac",
+                r"C:\Music\Artist\b.flac",
+                r"C:\Music\Jazz\Trio\y.flac",
+                r"C:\Music\Jazz\x.flac",
+            ]),
+            "whole components (not C:\\Music2), nested folders included, library order"
+        );
+        assert_eq!(
+            picked(&db, &group(View::Folder, &[r"C:\Music", "artist"])),
+            strings(&[
+                r"C:\Music\Artist\Album\01.flac",
+                r"C:\Music\Artist\Album\02.flac",
+                r"c:\music\ARTIST\album\03.flac",
+                r"C:\Music\Artist\b.flac",
+            ])
+        );
+        assert_eq!(
+            picked(&db, &group(View::Folder, &[r"C:\Music", "Artist", "ALBUM"])).len(),
+            3
+        );
+        assert_eq!(
+            picked(&db, &group(View::Folder, &[r"d:\"])),
+            strings(&[r"D:\d.flac", r"D:\Sub\Deeper\e.flac"])
+        );
+        assert_eq!(
+            picked(&db, &group(View::Folder, &[r"d:\", "sub"])),
+            strings(&[r"D:\Sub\Deeper\e.flac"])
+        );
+        assert!(picked(&db, &group(View::Folder, &[r"C:\Mus"])).is_empty());
+        assert!(picked(&db, &group(View::Folder, &[""])).is_empty());
+        assert_eq!(db.tracks_for(&Pick::All).map(|t| t.len()), Ok(paths.len()));
+        let no_roots = mem();
+        assert_eq!(no_roots.tree_entries(View::Folder), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn tracks_for_album_view_picks() {
+        let db = tree_fixture();
+        let aster = strings(&[
+            r"C:\M\Aster\01.flac",
+            r"C:\M\Aster\02.flac",
+            r"C:\M\Aster\03.flac",
+            r"C:\M\Small\01.flac",
+        ]);
+        // Artist only: every spelling, the album artist's included, in library order.
+        assert_eq!(
+            picked(&db, &group(View::ArtistAlbum, &["aster lane"])),
+            aster
+        );
+        assert_eq!(
+            picked(
+                &db,
+                &group(View::ArtistAlbum, &["Aster Lane", "PORCH LIGHT"])
+            ),
+            aster[..3]
+        );
+        // Spellings in different NOCASE classes (İ is not ASCII) are found too.
+        assert_eq!(
+            picked(&db, &group(View::ArtistAlbum, &["İLKAY ŞAHİN"])),
+            strings(&[
+                r"C:\M\Kiyi\02.flac",
+                r"C:\M\Kiyi\01.flac",
+                r"C:\M\Kiyi\03.flac"
+            ])
+        );
+        // Unknown values: NULL, empty and blank alike.
+        let loose = strings(&[
+            r"C:\M\Loose\a.flac",
+            r"C:\M\Loose\b.flac",
+            r"C:\M\Loose\c.flac",
+        ]);
+        assert_eq!(picked(&db, &group(View::ArtistAlbum, &[""])), loose);
+        assert_eq!(
+            picked(&db, &group(View::ArtistAlbum, &["", " "])),
+            strings(&[r"C:\M\Loose\a.flac"])
+        );
+        assert_eq!(
+            picked(&db, &group(View::ArtistAlbum, &["Mara Velden", ""])),
+            strings(&[r"C:\M\Mara\01.flac"])
+        );
+        // Multi-value tags count as one value.
+        assert_eq!(
+            picked(&db, &group(View::ArtistAlbum, &["queen; david bowie"])),
+            strings(&[r"C:\M\Queen\01.flac"])
+        );
+        assert!(picked(&db, &group(View::ArtistAlbum, &["Queen"])).is_empty());
+        assert!(picked(&db, &group(View::ArtistAlbum, &["Nobody"])).is_empty());
+        assert!(picked(
+            &db,
+            &group(View::ArtistAlbum, &["Aster Lane", "Porch Light", "x"])
+        )
+        .is_empty());
+        // Genres.
+        assert_eq!(
+            picked(&db, &group(View::GenreArtistAlbum, &["FOLK"])),
+            aster[..3]
+        );
+        assert_eq!(
+            picked(&db, &group(View::GenreArtistAlbum, &["pop"])),
+            strings(&[
+                r"C:\M\Small\01.flac",
+                r"C:\M\Hits\02.flac",
+                r"C:\M\Hits\03.flac",
+                r"C:\M\Hits\01.flac",
+            ])
+        );
+        assert_eq!(
+            picked(
+                &db,
+                &group(
+                    View::GenreArtistAlbum,
+                    &["Pop", "odd meridian", "GREATEST HITS"]
+                )
+            ),
+            strings(&[r"C:\M\Hits\02.flac", r"C:\M\Hits\03.flac"])
+        );
+        assert_eq!(picked(&db, &group(View::GenreArtistAlbum, &[""])), loose);
+        assert_eq!(
+            picked(&db, &group(View::GenreArtistAlbum, &["", "", "loose"])),
+            loose[1..]
+        );
+        // Years compare as numbers; an unknown year is NULL.
+        assert_eq!(
+            picked(&db, &group(View::YearAlbum, &["2018"])),
+            strings(&[
+                r"C:\M\Aster\02.flac",
+                r"C:\M\Kiyi\02.flac",
+                r"C:\M\Kiyi\01.flac",
+                r"C:\M\Kiyi\03.flac",
+            ])
+        );
+        assert_eq!(
+            picked(&db, &group(View::YearAlbum, &["2018", "kiyi"])).len(),
+            3
+        );
+        assert_eq!(
+            picked(&db, &group(View::YearAlbum, &[""])),
+            strings(&[r"C:\M\Loose\a.flac", r"C:\M\Aster\03.flac"])
+        );
+        assert_eq!(
+            picked(&db, &group(View::YearAlbum, &["", "porch light"])),
+            strings(&[r"C:\M\Aster\03.flac"])
+        );
+        assert!(picked(&db, &group(View::YearAlbum, &["abc"])).is_empty());
+        // Everything, and the Radio branch.
+        let all = db
+            .search(&compile("", NOW).expect("compile"), None)
+            .expect("search");
+        assert_eq!(all.len(), 15);
+        assert_eq!(db.tracks_for(&Pick::All).as_ref(), Ok(&all));
+        assert_eq!(
+            db.tracks_for(&group(View::YearAlbum, &[])).as_ref(),
+            Ok(&all)
+        );
+        assert_eq!(db.tracks_for(&Pick::Radio), Ok(Vec::new()));
+        assert_eq!(db.tracks_for(&Pick::Station("uuid".into())), Ok(Vec::new()));
+        assert_eq!(db.tracks_for(&Pick::Browse), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn tracks_for_matches_the_entry_counts() {
+        let db = tree_fixture();
+        for view in [View::ArtistAlbum, View::GenreArtistAlbum, View::YearAlbum] {
+            let leaves = db.tree_entries(view).expect("entries");
+            let mut branches: HashMap<Vec<String>, (Vec<String>, u32)> = HashMap::new();
+            for leaf in &leaves {
+                let got = db.tracks_for(&Pick::Group(view, leaf.path.clone()));
+                assert_eq!(
+                    got.map(|t| t.len() as u32),
+                    Ok(leaf.tracks),
+                    "{view:?} {leaf:?}"
+                );
+                for depth in 1..leaf.path.len() {
+                    let key = leaf.path[..depth].iter().map(|v| group_key(v)).collect();
+                    let branch = branches
+                        .entry(key)
+                        .or_insert_with(|| (leaf.path[..depth].to_vec(), 0));
+                    branch.1 += leaf.tracks;
+                }
+            }
+            for (values, tracks) in branches.into_values() {
+                let got = db.tracks_for(&Pick::Group(view, values.clone()));
+                assert_eq!(
+                    got.map(|t| t.len() as u32),
+                    Ok(tracks),
+                    "{view:?} {values:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tree_queries_use_indexes() {
+        let db = tree_fixture();
+        let plan = |sql: &str, args: &[Value]| -> String {
+            let mut stmt = db
+                .conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .expect("plan");
+            let rows: Vec<String> = stmt
+                .query_map(params_from_iter(args.iter()), |r| r.get(3))
+                .expect("query")
+                .collect::<rusqlite::Result<_>>()
+                .expect("rows");
+            rows.join(" | ")
+        };
+        // Spelling lists walk an index without sorting.
+        for (sql, index) in [
+            (ARTIST_SPELLINGS, "COVERING INDEX tracks_library"),
+            (GENRE_SPELLINGS, "COVERING INDEX tracks_genre"),
+        ] {
+            let p = plan(sql, &[]);
+            assert!(p.contains(index) && !p.contains("TEMP B-TREE"), "{p}");
+        }
+        let pick_plan = |view: View, values: &[&str]| -> String {
+            let filter = pick_filter(&db.conn, view, &strings(values))
+                .expect("filter")
+                .expect("some");
+            plan(&filter.sql(), &filter.args)
+        };
+        let p = pick_plan(View::ArtistAlbum, &["aster lane", "porch light"]);
+        assert!(p.contains("SEARCH t USING INDEX tracks_library"), "{p}");
+        let p = pick_plan(View::GenreArtistAlbum, &["pop", "odd meridian"]);
+        assert!(p.contains("SEARCH t USING INDEX tracks_library"), "{p}");
+        // Unknown artist with a blank spelling besides NULL: `IS NULL OR IN (…)`, an
+        // ordered walk; with NULL alone (tags are trimmed when read) a search.
+        let p = pick_plan(View::ArtistAlbum, &[""]);
+        assert!(p.contains("SCAN t USING INDEX tracks_library"), "{p}");
+        assert!(!p.contains("TEMP B-TREE"), "{p}");
+        let mut bare = mem();
+        insert(&mut bare, &[tagged(r"C:\M\x.flac|||X||")]);
+        let filter = pick_filter(&bare.conn, View::ArtistAlbum, &strings(&["", "x"]))
+            .expect("filter")
+            .expect("some");
+        assert_eq!(filter.conds[0], format!("{TREE_ARTIST} IS NULL"));
+        // Planned on `db`, whose schema is the same.
+        let p = plan(&filter.sql(), &filter.args);
+        assert!(p.contains("SEARCH t USING INDEX tracks_library"), "{p}");
+        let p = pick_plan(View::GenreArtistAlbum, &["pop"]);
+        assert!(p.contains("SEARCH t USING INDEX tracks_genre"), "{p}");
+        let p = pick_plan(View::YearAlbum, &["2018", "kiyi"]);
+        assert!(p.contains("SEARCH t USING INDEX tracks_year"), "{p}");
+        let p = pick_plan(View::YearAlbum, &[""]);
+        assert!(p.contains("SEARCH t USING INDEX tracks_year"), "{p}");
+        // Folders and everything walk the library index: no sort, however many rows.
+        for (view, values) in [
+            (View::Folder, &[r"C:\M", "Aster"][..]),
+            (View::ArtistAlbum, &[][..]),
+        ] {
+            let p = pick_plan(view, values);
+            assert!(p.contains("SCAN t USING INDEX tracks_library"), "{p}");
+            assert!(!p.contains("TEMP B-TREE"), "{p}");
+        }
+        for view in [View::ArtistAlbum, View::GenreArtistAlbum, View::YearAlbum] {
+            let p = plan(&album_sql(view).1, &[]);
+            assert!(
+                p.starts_with("SCAN t") && p.contains("TEMP B-TREE FOR GROUP BY"),
+                "{p}"
+            );
+        }
+    }
+
+    #[test]
+    fn group_keys_fold_trim_and_never_null() {
+        let db = mem();
+        let keys: (String, String, String) = db
+            .conn
+            .query_row(
+                "SELECT lkey(' İstanbul '), lkey(NULL), lkey('ŞEHİR')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("lkey");
+        assert_eq!(keys, ("istanbul".into(), String::new(), "şehir".into()));
+        assert_eq!(group_key("\u{a0}IŞIK\t"), "işik");
+        let mut s = Spellings::default();
+        assert_eq!(s.best(false), "");
+        s.add("b", 2);
+        s.add("B", 1);
+        s.add("a", 2);
+        s.add(" ", 5);
+        assert_eq!((s.best(false), s.best(true), s.tracks()), (" ", "a", 10));
+        assert_eq!(
+            folder_of(&strings(&[r"C:\", "Music", "Jazz"])).as_deref(),
+            Some(r"C:\Music\Jazz")
+        );
+        assert_eq!(
+            folder_of(&strings(&[r"C:\Music\"])).as_deref(),
+            Some(r"C:\Music")
+        );
+        assert_eq!(folder_of(&[]), None);
+        assert_eq!(path_below(r"C:\Music\A\B", r"c:\music"), Some(r"A\B"));
+        assert_eq!(path_below(r"C:", r"C:\"), Some(""));
+        assert_eq!(path_below(r"C:\Music2", r"C:\Music"), None);
+    }
+
+    /// README §7.5 tree at 150,000 tracks: release build, ≤ ~300 ms for the album views
+    /// and ≤ 50 ms for one artist or album.
+    #[test]
+    #[ignore = "benchmark: cargo test --release --lib tree_benchmark -- --ignored --nocapture"]
+    fn tree_benchmark_150k() {
+        const ROWS: usize = 150_000;
+        const GENRES: [&str; 20] = [
+            "Rock",
+            "Pop",
+            "Jazz",
+            "Folk",
+            "Blues",
+            "Soul",
+            "Metal",
+            "Punk",
+            "Ambient",
+            "Dance",
+            "Hip-Hop",
+            "Classical",
+            "Country",
+            "Reggae",
+            "Electronic",
+            "Hard Rock",
+            "Arabesk",
+            "Anadolu Rock",
+            "Halk Müziği",
+            "Türk Sanat Müziği",
+        ];
+        const WORDS: [&str; 16] = [
+            "love", "night", "rain", "fire", "blue", "dream", "road", "home", "gece", "ışık",
+            "aşk", "yol", "deniz", "güneş", "yıldız", "İzmir",
+        ];
+        // 5,000 artists × 3 albums × 10 tracks, one folder per album.
+        let names = |i: usize| {
+            let (album_no, artist_no) = (i / 10, i / 30);
+            let main = format!("{} Artist {artist_no}", WORDS[artist_no % 16]);
+            let album = format!("{} Album {album_no}", WORDS[album_no % 16]);
+            let path = format!(r"C:\Music\{main}\{album}\{:02} t{i}.flac", i % 10 + 1);
+            (main, album, path)
+        };
+        let dir = temp_dir("tree-bench");
+        let mut db = Db::open(&dir.join("library.db")).expect("open");
+        db.add_folder(r"C:\Music", true).expect("folder");
+        let started = Instant::now();
+        let mut batch = Vec::with_capacity(500);
+        for i in 0..ROWS {
+            let (album_no, artist_no) = (i / 10, i / 30);
+            let (main, album, path) = names(i);
+            let mut t = track(
+                &path,
+                &format!("Title {i}"),
+                &main,
+                &album,
+                GENRES[artist_no % GENRES.len()],
+            );
+            t.track_no = (i % 10 + 1) as u32;
+            if album_no % 50 != 7 {
+                t.date = (1950 + album_no % 76).to_string();
+            }
+            if album_no % 4 == 1 {
+                // A compilation-style album: guests in the artist tag.
+                t.album_artist = main.clone();
+                t.artist = format!("{main} feat. Guest {}", i % 100);
+            }
+            if i % 37 == 0 {
+                t.artist = t.artist.to_uppercase();
+            }
+            if album_no % 100 == 99 {
+                t.artist.clear();
+                t.album_artist.clear();
+                t.album.clear();
+            }
+            batch.push(t);
+            if batch.len() == 500 {
+                db.upsert_tracks(&batch, true).expect("upsert");
+                batch.clear();
+            }
+        }
+        println!(
+            "wrote {ROWS} rows in {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        for view in View::ALL {
+            let mut best = Duration::MAX;
+            let mut leaves = Vec::new();
+            for _ in 0..3 {
+                let started = Instant::now();
+                leaves = db.tree_entries(view).expect("entries");
+                best = best.min(started.elapsed());
+            }
+            let tracks: u64 = leaves.iter().map(|e| u64::from(e.tracks)).sum();
+            assert_eq!(tracks, ROWS as u64, "{view:?}");
+            println!(
+                "{:>8.1} ms  tree_entries({view:?}): {} leaves",
+                ms(best),
+                leaves.len()
+            );
+        }
+        // A compilation-style album (album artist set, guests in the artist tag).
+        let (main, _, path) = names(77_777);
+        let (_, t) = db.track_by_path(&path, 0).expect("lookup").expect("row");
+        let artist = t.album_artist_or_artist().to_owned();
+        assert_eq!(artist, main);
+        let year = year_of(&t.date).map(|y| y.to_string()).unwrap_or_default();
+        let picks = [
+            ("artist", group(View::ArtistAlbum, &[&artist])),
+            (
+                "artist + album",
+                group(View::ArtistAlbum, &[&artist, &t.album]),
+            ),
+            ("unknown artist", group(View::ArtistAlbum, &[""])),
+            ("genre", group(View::GenreArtistAlbum, &[&t.genre])),
+            (
+                "genre + artist + album",
+                group(View::GenreArtistAlbum, &[&t.genre, &artist, &t.album]),
+            ),
+            ("year", group(View::YearAlbum, &[&year])),
+            ("year + album", group(View::YearAlbum, &[&year, &t.album])),
+            (
+                "folder of an artist",
+                group(View::Folder, &[r"C:\Music", &main]),
+            ),
+            ("library folder", group(View::Folder, &[r"C:\Music"])),
+            ("all", Pick::All),
+        ];
+        for (label, pick) in picks {
+            let mut best = Duration::MAX;
+            let mut n = 0;
+            for _ in 0..3 {
+                let started = Instant::now();
+                n = db.tracks_for(&pick).expect("tracks").len();
+                best = best.min(started.elapsed());
+            }
+            assert!(n > 0, "{label}");
+            println!("{:>8.1} ms  tracks_for({label}): {n} tracks", ms(best));
+        }
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
