@@ -1,11 +1,13 @@
 //! Monkey's Audio (`third_party/mac`, Monkey's Audio License Agreement, 3-clause BSD)
 //! through the C shim in `ape_shim.cpp`: decoding with file access over `std::fs::File`
-//! callbacks, and compression (used to write test fixtures).
+//! callbacks, and compression: streaming to files ([`ApeWriter`], the converter) or into
+//! memory ([`compress`], test fixtures).
 
 use std::ffi::{c_int, c_void};
 use std::fmt;
 use std::fs::File;
-use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
 /// Compression levels.
@@ -53,16 +55,20 @@ extern "C" {
         got: *mut i64,
     ) -> c_int;
     fn lorem_ape_decoder_seek(handle: *mut c_void, block: i64) -> c_int;
-    fn lorem_ape_compress(
+    #[allow(clippy::too_many_arguments)]
+    fn lorem_ape_compressor_start(
         io: *const ApeIo,
-        pcm: *const u8,
-        bytes: i64,
         rate: c_int,
         channels: c_int,
         bits: c_int,
         is_float: c_int,
         level: c_int,
-    ) -> c_int;
+        max_audio_bytes: i64,
+        error: *mut c_int,
+    ) -> *mut c_void;
+    fn lorem_ape_compressor_add(handle: *mut c_void, pcm: *const u8, bytes: i64) -> c_int;
+    fn lorem_ape_compressor_finish(handle: *mut c_void) -> c_int;
+    fn lorem_ape_compressor_close(handle: *mut c_void);
 }
 
 /// A Monkey's Audio error code (`APE_ERROR_*`).
@@ -99,8 +105,26 @@ impl std::error::Error for ApeError {}
 
 /// What the callbacks read from or write to.
 enum Backing {
+    /// A file being decoded (read-only).
     File(File),
     Memory(Cursor<Vec<u8>>),
+    /// A file being compressed to: written front to back, then read back and partly
+    /// rewritten at the start when the compressor finishes. Keeps the first I/O error
+    /// for the report (the shim only passes on a code).
+    Output(BufWriter<File>, Option<std::io::Error>),
+}
+
+/// Runs `op` on an output file, keeping the first error.
+fn output_op<T>(
+    w: &mut BufWriter<File>,
+    error: &mut Option<std::io::Error>,
+    op: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    op(w).map_err(|e| {
+        let kind = e.kind();
+        error.get_or_insert(e);
+        kind.into()
+    })
 }
 
 impl Backing {
@@ -108,6 +132,10 @@ impl Backing {
         match self {
             Backing::File(f) => f.read(buf),
             Backing::Memory(c) => c.read(buf),
+            Backing::Output(w, error) => output_op(w, error, |w| {
+                w.flush()?;
+                w.get_mut().read(buf)
+            }),
         }
     }
 
@@ -115,6 +143,7 @@ impl Backing {
         match self {
             Backing::File(_) => Err(std::io::ErrorKind::PermissionDenied.into()),
             Backing::Memory(c) => c.write_all(buf),
+            Backing::Output(w, error) => output_op(w, error, |w| w.write_all(buf)),
         }
     }
 
@@ -122,6 +151,8 @@ impl Backing {
         match self {
             Backing::File(f) => f.seek(to),
             Backing::Memory(c) => c.seek(to),
+            // Writes out the buffer first.
+            Backing::Output(w, error) => output_op(w, error, |w| w.seek(to)),
         }
     }
 
@@ -129,6 +160,10 @@ impl Backing {
         match self {
             Backing::File(f) => f.metadata().map(|m| m.len()),
             Backing::Memory(c) => Ok(c.get_ref().len() as u64),
+            Backing::Output(w, error) => output_op(w, error, |w| {
+                w.flush()?;
+                w.get_ref().metadata().map(|m| m.len())
+            }),
         }
     }
 
@@ -140,14 +175,21 @@ impl Backing {
                 c.get_mut().truncate(pos);
                 Ok(())
             }
+            Backing::Output(w, error) => output_op(w, error, |w| {
+                w.flush()?;
+                let file = w.get_mut();
+                let pos = file.stream_position()?;
+                file.set_len(pos)
+            }),
         }
     }
 }
 
 fn backing<'a>(ctx: *mut c_void) -> Option<&'a mut Backing> {
-    // SAFETY: every ctx handed to the shim is a `Box<Backing>` owned by a `Decoder` (or a
-    // local in `compress`) that outlives the native object using it; the shim calls back
-    // only from inside calls made through `&mut self`, so no other reference exists.
+    // SAFETY: every ctx handed to the shim is a `Box<Backing>` owned by a `Decoder` or an
+    // `ApeWriter` that outlives the native object using it; the shim calls back only from
+    // inside calls made through `&mut self` (the compressor's worker thread does no I/O),
+    // so no other reference exists.
     unsafe { ctx.cast::<Backing>().as_mut() }
 }
 
@@ -386,8 +428,311 @@ impl Drop for Decoder {
     }
 }
 
+/// Channels the format stores (`APE_MAXIMUM_CHANNELS`).
+pub const MAX_CHANNELS: u16 = 32;
+
+/// The compression levels, fastest first.
+pub const LEVELS: [i32; 5] = [
+    LEVEL_FAST,
+    LEVEL_NORMAL,
+    LEVEL_HIGH,
+    LEVEL_EXTRA_HIGH,
+    LEVEL_INSANE,
+];
+
+/// Why an [`ApeWriter`] failed.
+#[derive(Debug)]
+pub enum WriteError {
+    /// The output file could not be created, written or completed.
+    Io(std::io::Error),
+    /// The compressor refused the input or failed.
+    Ape(ApeError),
+    /// `finish` without any audio: an empty stream is no APE file.
+    Empty,
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriteError::Io(e) => e.fmt(f),
+            WriteError::Ape(e) => e.fmt(f),
+            WriteError::Empty => f.write_str("no audio to encode"),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            WriteError::Io(e) => Some(e),
+            WriteError::Ape(e) => Some(e),
+            WriteError::Empty => None,
+        }
+    }
+}
+
+impl From<ApeError> for WriteError {
+    fn from(e: ApeError) -> WriteError {
+        WriteError::Ape(e)
+    }
+}
+
+/// Input of a compressor.
+#[derive(Clone, Copy)]
+struct Format {
+    rate: u32,
+    channels: u16,
+    bits: u16,
+    float: bool,
+    level: i32,
+}
+
+impl Format {
+    /// The input checks of the compressor (`CAPECompressCreate::Start`), made before a
+    /// file is touched: the SDK does not report their result.
+    fn check(&self) -> Result<(), ApeError> {
+        if self.rate == 0 || c_int::try_from(self.rate).is_err() {
+            return Err(ApeError(5000));
+        }
+        if !(1..=MAX_CHANNELS).contains(&self.channels) {
+            return Err(ApeError(1007));
+        }
+        if !matches!(self.bits, 8 | 16 | 24 | 32) || (self.float && self.bits != 32) {
+            return Err(ApeError(1005));
+        }
+        if !LEVELS.contains(&self.level) {
+            return Err(ApeError(5000));
+        }
+        Ok(())
+    }
+
+    /// Bytes per interleaved frame.
+    fn block_align(&self) -> usize {
+        usize::from(self.channels) * usize::from(self.bits / 8)
+    }
+}
+
+/// A streaming Monkey's Audio compressor writing an `.ape` file through the SDK's own
+/// encoder (with one worker thread of its own). Memory stays constant: a few frames of
+/// 73728 samples per channel (4× as long at extra high, 16× at insane); measured for
+/// 16-bit stereo: 1–2 MB up to high, 6 MB at extra high, 23 MB at insane.
+/// [`ApeWriter::finish`] reads the start of the file back to complete the header and
+/// seek table.
+///
+/// The output is complete only after `finish`: a writer that fails, or is dropped
+/// unfinished, removes its file. Not tied to a thread (`Send`).
+pub struct ApeWriter {
+    handle: NonNull<c_void>,
+    /// Owned; freed in Drop after the compressor is closed.
+    io: *mut Backing,
+    block_align: usize,
+    /// File to remove when the writer does not finish (none for memory output).
+    path: Option<PathBuf>,
+    frames: u64,
+    finished: bool,
+}
+
+// SAFETY: the compressor and its backing are owned by this value and used only through
+// `&mut self`; the compressor's worker thread only encodes into its own buffers (frames
+// are written from the calling thread) and is joined when the handle is closed.
+unsafe impl Send for ApeWriter {}
+
+impl ApeWriter {
+    /// Starts compressing interleaved little-endian PCM (unsigned 8-bit, signed
+    /// 16/24/32-bit, or 32-bit float when `float`) at `level` ([`LEVELS`]) into `path`
+    /// (created or replaced). The length need not be known; the header then reserves a
+    /// seek table for the longest possible stream (233 KB; 58 KB at extra high, 15 KB at
+    /// insane), see [`ApeWriter::create_sized`].
+    pub fn create(
+        path: &Path,
+        rate: u32,
+        channels: u16,
+        bits: u16,
+        float: bool,
+        level: i32,
+    ) -> Result<ApeWriter, WriteError> {
+        let format = Format {
+            rate,
+            channels,
+            bits,
+            float,
+            level,
+        };
+        ApeWriter::create_file(path, format, -1)
+    }
+
+    /// Like [`ApeWriter::create`], for at most `max_frames` frames (samples per
+    /// channel): the seek table gets one entry per 73728 of them. Writing more fails
+    /// with "too much data" (`ApeError(6000)`), so pass an upper bound.
+    pub fn create_sized(
+        path: &Path,
+        rate: u32,
+        channels: u16,
+        bits: u16,
+        float: bool,
+        level: i32,
+        max_frames: u64,
+    ) -> Result<ApeWriter, WriteError> {
+        let format = Format {
+            rate,
+            channels,
+            bits,
+            float,
+            level,
+        };
+        format.check()?;
+        let max_bytes = max_frames
+            .checked_mul(format.block_align() as u64)
+            .and_then(|b| i64::try_from(b).ok())
+            .filter(|&b| b > 0)
+            .ok_or(ApeError(5000))?;
+        ApeWriter::create_file(path, format, max_bytes)
+    }
+
+    fn create_file(path: &Path, format: Format, max_bytes: i64) -> Result<ApeWriter, WriteError> {
+        format.check()?;
+        // Read access too: finishing reads the header back.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+            .map_err(WriteError::Io)?;
+        let output = Backing::Output(BufWriter::with_capacity(256 * 1024, file), None);
+        ApeWriter::start(output, Some(path.to_path_buf()), format, max_bytes)
+    }
+
+    /// Starts the compressor over `output`; on failure the output is dropped and its
+    /// file removed.
+    fn start(
+        output: Backing,
+        path: Option<PathBuf>,
+        format: Format,
+        max_bytes: i64,
+    ) -> Result<ApeWriter, WriteError> {
+        let io = Box::into_raw(Box::new(output));
+        let table = callbacks(io);
+        let mut code: c_int = 0;
+        // SAFETY: the shim copies the callback table; the backing stays alive until the
+        // compressor is closed (Drop), and the shim reaches it only through the callbacks.
+        let handle = unsafe {
+            lorem_ape_compressor_start(
+                &table,
+                c_int::try_from(format.rate).unwrap_or(0),
+                c_int::from(format.channels),
+                c_int::from(format.bits),
+                c_int::from(format.float),
+                format.level,
+                max_bytes,
+                &mut code,
+            )
+        };
+        let Some(handle) = NonNull::new(handle) else {
+            // SAFETY: no compressor refers to the backing, which came from Box::into_raw.
+            let mut output = unsafe { Box::from_raw(io) };
+            let error = match output.as_mut() {
+                Backing::Output(_, error) => error.take(),
+                _ => None,
+            };
+            drop(output);
+            if let Some(path) = &path {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(error.map_or(WriteError::Ape(ApeError(code)), WriteError::Io));
+        };
+        Ok(ApeWriter {
+            handle,
+            io,
+            block_align: format.block_align(),
+            path,
+            frames: 0,
+            finished: false,
+        })
+    }
+
+    /// The backing, while the compressor is idle.
+    fn output(&mut self) -> &mut Backing {
+        // SAFETY: `io` is live until Drop; the shim reaches it only during calls made
+        // through `&mut self`, so this is the only reference.
+        unsafe { &mut *self.io }
+    }
+
+    /// The error of a failed shim call: the I/O error behind it, if any.
+    fn failure(&mut self, code: c_int) -> WriteError {
+        match self.output() {
+            Backing::Output(_, error) => error.take(),
+            _ => None,
+        }
+        .map_or(WriteError::Ape(ApeError(code)), WriteError::Io)
+    }
+
+    /// Frames (samples per channel) written so far.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// Compresses interleaved PCM in the format given to `create`, whole frames only.
+    /// After a failure only dropping the writer is left.
+    pub fn write(&mut self, pcm: &[u8]) -> Result<(), WriteError> {
+        if !pcm.len().is_multiple_of(self.block_align) {
+            return Err(ApeError(5000).into());
+        }
+        if pcm.is_empty() {
+            return Ok(());
+        }
+        let bytes = i64::try_from(pcm.len()).map_err(|_| ApeError(5000))?;
+        // SAFETY: live handle; `pcm` is valid for `bytes` bytes, which the shim only reads.
+        let code = unsafe { lorem_ape_compressor_add(self.handle.as_ptr(), pcm.as_ptr(), bytes) };
+        if code != 0 {
+            return Err(self.failure(code));
+        }
+        self.frames += (pcm.len() / self.block_align) as u64;
+        Ok(())
+    }
+
+    /// Compresses what is buffered and completes the output.
+    fn complete(&mut self) -> Result<(), WriteError> {
+        if self.frames == 0 {
+            return Err(WriteError::Empty);
+        }
+        // SAFETY: live handle.
+        let code = unsafe { lorem_ape_compressor_finish(self.handle.as_ptr()) };
+        if code != 0 {
+            return Err(self.failure(code));
+        }
+        if let Backing::Output(w, _) = self.output() {
+            w.flush().map_err(WriteError::Io)?;
+        }
+        self.finished = true;
+        Ok(())
+    }
+
+    /// Completes the file (header, seek table, MD5). On failure it is removed.
+    pub fn finish(mut self) -> Result<(), WriteError> {
+        self.complete()
+    }
+}
+
+impl Drop for ApeWriter {
+    fn drop(&mut self) {
+        // SAFETY: the handle is closed exactly once (which joins the worker thread);
+        // afterwards nothing uses `io`, which came from Box::into_raw in `start`.
+        unsafe {
+            lorem_ape_compressor_close(self.handle.as_ptr());
+            drop(Box::from_raw(self.io));
+        }
+        if !self.finished {
+            if let Some(path) = &self.path {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
 /// Compresses interleaved little-endian PCM (unsigned 8-bit, signed 16/24/32-bit, or
-/// 32-bit float when `float`) into the bytes of an APE file.
+/// 32-bit float when `float`) into the bytes of an APE file (an [`ApeWriter`] job in
+/// memory, with a seek table sized for exactly this input).
 pub fn compress(
     pcm: &[u8],
     rate: u32,
@@ -396,30 +741,30 @@ pub fn compress(
     float: bool,
     level: i32,
 ) -> Result<Vec<u8>, ApeError> {
-    let mut io = Box::new(Backing::Memory(Cursor::new(Vec::new())));
-    let table = callbacks(&mut *io);
-    let bytes = i64::try_from(pcm.len()).map_err(|_| ApeError(5000))?;
-    let rate = c_int::try_from(rate).map_err(|_| ApeError(5000))?;
-    // SAFETY: `pcm` is valid for `bytes` bytes; `io` outlives the call and is reached only
-    // through the callbacks while the shim runs.
-    let code = unsafe {
-        lorem_ape_compress(
-            &table,
-            pcm.as_ptr(),
-            bytes,
-            rate,
-            c_int::from(channels),
-            c_int::from(bits),
-            c_int::from(float),
-            level,
-        )
+    let format = Format {
+        rate,
+        channels,
+        bits,
+        float,
+        level,
     };
-    if code != 0 {
-        return Err(ApeError(code));
+    format.check()?;
+    if pcm.is_empty() || !pcm.len().is_multiple_of(format.block_align()) {
+        return Err(ApeError(5000));
     }
-    match *io {
+    let max_bytes = i64::try_from(pcm.len()).map_err(|_| ApeError(5000))?;
+    let memory = Backing::Memory(Cursor::new(Vec::with_capacity(pcm.len() / 2)));
+    let code = |e: WriteError| match e {
+        WriteError::Ape(e) => e,
+        WriteError::Io(_) => ApeError(1001),
+        WriteError::Empty => ApeError(5000),
+    };
+    let mut w = ApeWriter::start(memory, None, format, max_bytes).map_err(code)?;
+    w.write(pcm).map_err(code)?;
+    w.complete().map_err(code)?;
+    match std::mem::replace(w.output(), Backing::Memory(Cursor::new(Vec::new()))) {
         Backing::Memory(c) => Ok(c.into_inner()),
-        Backing::File(_) => Err(ApeError(-1)),
+        _ => Err(ApeError(-1)),
     }
 }
 
@@ -497,6 +842,74 @@ mod tests {
             .err()
             .expect("error");
         assert!(!e.reason().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn writer_streams_to_a_file() {
+        let pcm = pcm16(100_000, 2);
+        let (dir, path) = temp("stream.ape", &[]);
+        let mut w = ApeWriter::create(&path, 48_000, 2, 16, false, LEVEL_HIGH).expect("create");
+        // Uneven pieces, whole frames each.
+        for piece in pcm.chunks(4 * 7_001) {
+            w.write(piece).expect("write");
+        }
+        assert_eq!(w.frames(), 100_000);
+        assert!(matches!(
+            w.write(&[0; 6]),
+            Err(WriteError::Ape(ApeError(5000)))
+        ));
+        w.finish().expect("finish");
+        let mut d = Decoder::open(File::open(&path).expect("open")).expect("decoder");
+        assert_eq!((d.info().rate, d.info().total_blocks), (48_000, 100_000));
+        let mut out = vec![0u8; 4096 * 4];
+        let mut got = Vec::new();
+        loop {
+            let (n, err) = d.read(&mut out);
+            assert_eq!(err, None);
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&out[..n * 4]);
+        }
+        assert_eq!(got, pcm);
+        drop(d);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn writer_refuses_bad_input_without_touching_the_file() {
+        let (dir, path) = temp("keep.ape", b"old");
+        let refused = [
+            ApeWriter::create(&path, 44_100, 2, 16, false, 1234).err(),
+            ApeWriter::create(&path, 44_100, 33, 16, false, LEVEL_FAST).err(),
+            ApeWriter::create(&path, 44_100, 2, 20, false, LEVEL_FAST).err(),
+            ApeWriter::create(&path, 0, 2, 16, false, LEVEL_FAST).err(),
+            ApeWriter::create_sized(&path, 44_100, 2, 16, false, LEVEL_FAST, 0).err(),
+        ];
+        let codes: Vec<Option<i32>> = refused
+            .iter()
+            .map(|e| match e {
+                Some(WriteError::Ape(ApeError(code))) => Some(*code),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            codes,
+            [Some(5000), Some(1007), Some(1005), Some(5000), Some(5000)]
+        );
+        assert_eq!(std::fs::read(&path).expect("read"), b"old");
+        // Dropped unfinished, or finished empty: no file.
+        let w = ApeWriter::create(&path, 44_100, 2, 16, false, LEVEL_FAST).expect("create");
+        assert!(matches!(w.finish(), Err(WriteError::Empty)));
+        assert!(!path.exists());
+        let mut w = ApeWriter::create(&path, 44_100, 2, 16, false, LEVEL_FAST).expect("create");
+        w.write(&pcm16(1000, 2)).expect("write");
+        drop(w);
+        assert!(!path.exists());
+        let missing = dir.join("no such folder").join("x.ape");
+        let e = ApeWriter::create(&missing, 44_100, 2, 16, false, LEVEL_FAST).err();
+        assert!(matches!(e, Some(WriteError::Io(_))));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

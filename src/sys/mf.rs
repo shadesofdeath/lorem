@@ -1,19 +1,25 @@
 //! Media Foundation (README §9): the Source Reader decodes whatever Windows can play to
 //! interleaved `f32` (HE-AAC, and everything Symphonia cannot probe or decode), and the
-//! Sink Writer encodes PCM with the system encoders (AAC, MP3, FLAC, ALAC, WMA) for the
-//! test fixtures (`cargo xtask gen-fixtures`).
+//! Sink Writer encodes PCM with the system encoders (AAC, HE-AAC, MP3, WMA, FLAC, ALAC):
+//! streaming for the converter ([`MfEncoder`]), whole buffers for the test fixtures
+//! (`cargo xtask gen-fixtures`, [`encode`]). [`encoder_caps`] tells what the encoders of
+//! this machine take.
 //!
 //! Threading: Media Foundation objects are free-threaded, so a reader opened on one
-//! thread (prefetch) may be used on another (decode). Every entry point joins the
-//! multithreaded apartment for its duration ([`ComGuard`] is reference counted, so a
-//! thread that is already in the MTA pays nothing extra) and the platform itself is
-//! held by an `MFStartup` / `MFShutdown` guard per reader or encode job.
+//! thread (prefetch) may be used on another (decode), and an encoder may move between
+//! worker threads. Every entry point joins the multithreaded apartment for its duration
+//! ([`ComGuard`] is reference counted, so a thread that is already in the MTA pays
+//! nothing extra; callers never need to initialise COM themselves) and the platform
+//! itself is held by an `MFStartup` / `MFShutdown` guard per reader or encode job.
 
 use super::com::ComGuard;
 use super::{wide_os, SysError, SysResult};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use windows::core::{Interface, GUID, PCWSTR, PROPVARIANT};
 use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::CoTaskMemFree;
 
 /// 100-nanosecond units per second (Media Foundation time).
 pub const HNS_PER_SEC: u64 = 10_000_000;
@@ -446,8 +452,8 @@ fn append_sample(sample: &IMFSample, kind: SampleKind, out: &mut Vec<f32>) -> Sy
 
 // ---- encoding ---------------------------------------------------------------------
 
-/// What [`encode`] produces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What [`MfEncoder`] (and [`encode`]) produces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EncodeFormat {
     /// AAC-LC in MPEG-4 (`.m4a`).
     Aac,
@@ -464,6 +470,43 @@ pub enum EncodeFormat {
 }
 
 impl EncodeFormat {
+    /// Every format, in declaration order.
+    pub const ALL: [EncodeFormat; 6] = [
+        EncodeFormat::Aac,
+        EncodeFormat::HeAac,
+        EncodeFormat::Mp3,
+        EncodeFormat::Wma,
+        EncodeFormat::Flac,
+        EncodeFormat::Alac,
+    ];
+
+    /// Short display name: `AAC`, `HE-AAC`, `MP3`, `WMA`, `FLAC` or `ALAC`.
+    pub fn name(self) -> &'static str {
+        match self {
+            EncodeFormat::Aac => "AAC",
+            EncodeFormat::HeAac => "HE-AAC",
+            EncodeFormat::Mp3 => "MP3",
+            EncodeFormat::Wma => "WMA",
+            EncodeFormat::Flac => "FLAC",
+            EncodeFormat::Alac => "ALAC",
+        }
+    }
+
+    /// File extension of the container (`m4a`, `mp3`, `wma` or `flac`).
+    pub fn extension(self) -> &'static str {
+        match self {
+            EncodeFormat::Aac | EncodeFormat::HeAac | EncodeFormat::Alac => "m4a",
+            EncodeFormat::Mp3 => "mp3",
+            EncodeFormat::Wma => "wma",
+            EncodeFormat::Flac => "flac",
+        }
+    }
+
+    /// FLAC and ALAC.
+    pub fn is_lossless(self) -> bool {
+        matches!(self, EncodeFormat::Flac | EncodeFormat::Alac)
+    }
+
     fn container_and_subtype(self) -> (GUID, GUID) {
         match self {
             EncodeFormat::Aac | EncodeFormat::HeAac => {
@@ -475,26 +518,63 @@ impl EncodeFormat {
             EncodeFormat::Flac => (MFTranscodeContainerType_FLAC, MFAudioFormat_FLAC),
         }
     }
-
-    fn lossless(self) -> bool {
-        matches!(self, EncodeFormat::Flac | EncodeFormat::Alac)
-    }
 }
 
-/// Parameters of an [`encode`] job.
+/// Parameters of an [`MfEncoder`] (or [`encode`]) job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncodeParams {
     pub format: EncodeFormat,
     pub rate: u32,
     pub channels: u16,
-    /// Bits of the input PCM (16 or 24); also the depth of lossless output.
+    /// Bits of the input PCM (8, 16, 24 or 32; the lossy encoders take 16); also the
+    /// depth of lossless output.
     pub bits: u16,
-    /// Target bitrate of lossy formats.
+    /// Target bitrate of lossy formats (the nearest one the encoder offers is used).
     pub kbps: u32,
 }
 
-/// HE-AAC v1 profile levels of `MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION`.
-const HE_AAC_LEVELS: std::ops::RangeInclusive<u32> = 0x2C..=0x2F;
+/// Profile family of an `MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION` value (ISO/IEC
+/// 14496-3 audioProfileLevelIndication). No value, or "unspecified", means AAC-LC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AacFamily {
+    Lc,
+    /// HE-AAC v1 (AAC + SBR).
+    He,
+    /// HE-AAC v2 (AAC + SBR + parametric stereo).
+    HeV2,
+    Other,
+}
+
+fn aac_family(level: Option<u32>) -> AacFamily {
+    match level {
+        None | Some(0x00 | 0x28..=0x2B | 0x50 | 0x51 | 0xFE | 0xFF) => AacFamily::Lc,
+        Some(0x2C..=0x2F | 0x52 | 0x53) => AacFamily::He,
+        Some(0x30..=0x33 | 0x54 | 0x55) => AacFamily::HeV2,
+        Some(_) => AacFamily::Other,
+    }
+}
+
+/// Whether an output type of the format's encoder belongs to `format`: the AAC encoder
+/// offers AAC-LC, HE-AAC and HE-AAC v2 types side by side.
+fn belongs_to(t: &IMFMediaType, format: EncodeFormat) -> bool {
+    let family = aac_family(get_u32(t, &MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION));
+    match format {
+        EncodeFormat::Aac => family == AacFamily::Lc,
+        EncodeFormat::HeAac => family == AacFamily::He,
+        _ => true,
+    }
+}
+
+/// `MF_MT_AUDIO_AVG_BYTES_PER_SECOND` (0 when missing).
+fn avg_bytes(t: &IMFMediaType) -> u64 {
+    u64::from(get_u32(t, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND).unwrap_or(0))
+}
+
+/// A type the encoder of `format` offers that [`MfEncoder`] can use: one of the format
+/// and, for lossy formats, with a bitrate.
+fn usable(t: &IMFMediaType, format: EncodeFormat) -> bool {
+    belongs_to(t, format) && (format.is_lossless() || avg_bytes(t) > 0)
+}
 
 /// Output types the system encoders for `subtype` offer (empty when there is none or
 /// it needs an input type first).
@@ -512,29 +592,23 @@ fn offered_types(subtype: &GUID) -> Vec<IMFMediaType> {
     }
 }
 
-/// The offered type that matches rate, channels (and depth / profile) with the bitrate
-/// closest to the request.
+/// The offered type of the format that matches rate, channels (and depth) with the
+/// bitrate closest to the request (the higher one of two equally close).
 fn pick_offered(types: &[IMFMediaType], p: &EncodeParams) -> Option<IMFMediaType> {
     let want = u64::from(p.kbps) * 125;
     types
         .iter()
         .filter(|t| {
-            let a: &IMFAttributes = t;
-            let profile = get_u32(a, &MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION);
-            get_u32(a, &MF_MT_AUDIO_SAMPLES_PER_SECOND) == Some(p.rate)
-                && get_u32(a, &MF_MT_AUDIO_NUM_CHANNELS) == Some(u32::from(p.channels))
-                && (!p.format.lossless()
-                    || get_u32(a, &MF_MT_AUDIO_BITS_PER_SAMPLE)
+            get_u32(t, &MF_MT_AUDIO_SAMPLES_PER_SECOND) == Some(p.rate)
+                && get_u32(t, &MF_MT_AUDIO_NUM_CHANNELS) == Some(u32::from(p.channels))
+                && usable(t, p.format)
+                && (!p.format.is_lossless()
+                    || get_u32(t, &MF_MT_AUDIO_BITS_PER_SAMPLE)
                         .is_none_or(|b| b == u32::from(p.bits)))
-                && match p.format {
-                    EncodeFormat::HeAac => profile.is_some_and(|l| HE_AAC_LEVELS.contains(&l)),
-                    EncodeFormat::Aac => profile.is_none_or(|l| !HE_AAC_LEVELS.contains(&l)),
-                    _ => true,
-                }
         })
         .min_by_key(|t| {
-            let a: &IMFAttributes = t;
-            u64::from(get_u32(a, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND).unwrap_or(0)).abs_diff(want)
+            let have = avg_bytes(t);
+            (have.abs_diff(want), std::cmp::Reverse(have))
         })
         .cloned()
 }
@@ -572,7 +646,7 @@ fn built_type(p: &EncodeParams, subtype: &GUID) -> SysResult<IMFMediaType> {
     }
 }
 
-/// Uncompressed input type: little-endian integer PCM.
+/// Uncompressed input type: little-endian integer PCM (8-bit unsigned, as in WAV).
 fn pcm_input_type(p: &EncodeParams) -> SysResult<IMFMediaType> {
     let block = u32::from(p.channels) * u32::from(p.bits / 8);
     // SAFETY: a media type created and configured here.
@@ -595,16 +669,28 @@ fn frames_to_hns(frames: u64, rate: u32) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
 
-fn write_all(path: &Path, p: &EncodeParams, pcm: &[u8]) -> SysResult<()> {
+/// Input an [`MfEncoder`] lets the Sink Writer queue before `write` waits for the
+/// encoder (about 24 s of CD audio: enough to keep a lossy encoder busy, which takes
+/// input more slowly than it is produced; the lossless ones keep up).
+pub const MAX_QUEUED_BYTES: usize = 4 << 20;
+
+/// How long the encoder may take no input before a write gives up.
+const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Creates the Sink Writer for `path` with the encoder stream configured and writing
+/// started.
+fn open_writer(path: &Path, p: &EncodeParams) -> SysResult<(IMFSinkWriter, u32)> {
     let (container, subtype) = p.format.container_and_subtype();
     let url = wide_os(path.as_os_str());
     // SAFETY: standard Sink Writer sequence on objects created here; `url` is
     // NUL-terminated and outlives the call that uses it.
-    let (writer, stream) = unsafe {
+    unsafe {
         let mut attrs: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attrs, 2)?;
+        MFCreateAttributes(&mut attrs, 1)?;
         let attrs = attrs.ok_or_else(|| SysError::msg("no attributes"))?;
         attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &container)?;
+        // The Sink Writer's own throttling paces input so tightly that AAC encodes at a
+        // third of its speed; `MfEncoder` bounds the queue itself instead.
         attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
         let writer = MFCreateSinkWriterFromURL(PCWSTR(url.as_ptr()), None, &attrs)?;
         let offered = pick_offered(&offered_types(&subtype), p);
@@ -614,15 +700,161 @@ fn write_all(path: &Path, p: &EncodeParams, pcm: &[u8]) -> SysResult<()> {
         };
         writer.SetInputMediaType(stream, &pcm_input_type(p)?, None)?;
         writer.BeginWriting()?;
-        (writer, stream)
-    };
-    let frame_bytes = usize::from(p.channels) * usize::from(p.bits / 8);
-    let chunk_frames = (p.rate as usize / 10).max(1);
-    let mut done = 0u64;
-    for chunk in pcm.chunks(chunk_frames * frame_bytes) {
-        let frames = (chunk.len() / frame_bytes) as u64;
+        Ok((writer, stream))
+    }
+}
+
+/// A streaming encode job: PCM in, one file out, through the Media Foundation Sink
+/// Writer and the system encoder of [`EncodeParams::format`]. Memory stays constant
+/// (100 ms of PCM is collected per Media Foundation sample, and `write` waits while
+/// the encoder has more than [`MAX_QUEUED_BYTES`] of input to catch up on), so files of
+/// any length can be written.
+///
+/// Threading: Media Foundation objects are free-threaded, so the encoder may be
+/// created on one thread and written, finished or dropped on any other (`Send`, not
+/// `Sync`). Callers need no COM or Media Foundation setup of their own: every method
+/// joins the multithreaded apartment for its duration (a thread that is already in a
+/// single-threaded apartment keeps it; the calls work there too, but block its message
+/// loop) and the encoder holds a Media Foundation platform reference (`MFStartup`)
+/// until it is dropped.
+///
+/// The output is complete only after [`MfEncoder::finish`]: an encoder that fails, or
+/// is dropped unfinished, removes its file.
+pub struct MfEncoder {
+    /// `Option` so that `finish` and Drop can release it inside an apartment scope.
+    writer: Option<IMFSinkWriter>,
+    stream: u32,
+    params: EncodeParams,
+    /// Bytes per interleaved frame.
+    frame_bytes: usize,
+    /// Bytes per Media Foundation sample (100 ms of whole frames).
+    chunk_bytes: usize,
+    /// Whole frames collected for the next sample (less than `chunk_bytes`).
+    pending: Vec<u8>,
+    /// Frames handed to the Sink Writer (the timestamp of the next sample).
+    sent: u64,
+    path: PathBuf,
+    /// `finish` succeeded: Drop keeps the file.
+    finished: bool,
+    /// Released after the writer (fields drop in declaration order, after Drop).
+    _platform: Platform,
+}
+
+// SAFETY: Media Foundation objects are free-threaded (they have no apartment affinity),
+// every method joins an apartment on the calling thread, and the encoder is only ever
+// moved to another thread, never shared (no `Sync`).
+unsafe impl Send for MfEncoder {}
+
+impl MfEncoder {
+    /// Starts encoding to `path` (created or replaced). Fails, leaving no file behind,
+    /// when the PCM description is invalid or this Windows has no encoder that takes
+    /// it; the error carries the system message.
+    pub fn create(path: &Path, params: &EncodeParams) -> SysResult<MfEncoder> {
+        if !matches!(params.bits, 8 | 16 | 24 | 32) || params.channels == 0 || params.rate == 0 {
+            return Err(SysError::msg("unsupported PCM input"));
+        }
+        let _com = ComGuard::mta();
+        let platform = Platform::start()?;
+        let (writer, stream) = match open_writer(path, params) {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = std::fs::remove_file(path);
+                return Err(e);
+            }
+        };
+        let frame_bytes = usize::from(params.channels) * usize::from(params.bits / 8);
+        let chunk_bytes = (params.rate as usize / 10).max(1) * frame_bytes;
+        Ok(MfEncoder {
+            writer: Some(writer),
+            stream,
+            params: *params,
+            frame_bytes,
+            chunk_bytes,
+            pending: Vec::with_capacity(chunk_bytes),
+            sent: 0,
+            path: path.to_path_buf(),
+            finished: false,
+            _platform: platform,
+        })
+    }
+
+    pub fn params(&self) -> &EncodeParams {
+        &self.params
+    }
+
+    /// Frames written so far.
+    pub fn frames(&self) -> u64 {
+        self.sent + (self.pending.len() / self.frame_bytes) as u64
+    }
+
+    /// Encodes interleaved little-endian integer PCM of `params.bits` (8-bit unsigned
+    /// as in WAV, wider samples signed), whole frames only. The audio is passed on in
+    /// 100 ms samples, so the output does not depend on how it is split into calls.
+    pub fn write(&mut self, pcm: &[u8]) -> SysResult<()> {
+        if !pcm.len().is_multiple_of(self.frame_bytes) {
+            return Err(SysError::msg("partial PCM frame"));
+        }
+        let _com = ComGuard::mta();
+        let mut rest = pcm;
+        if !self.pending.is_empty() {
+            let take = (self.chunk_bytes - self.pending.len()).min(rest.len());
+            self.pending.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+            if self.pending.len() == self.chunk_bytes {
+                let mut chunk = std::mem::take(&mut self.pending);
+                let sent = self.send(&chunk);
+                chunk.clear();
+                self.pending = chunk;
+                sent?;
+            }
+        }
+        while rest.len() >= self.chunk_bytes {
+            let (chunk, tail) = rest.split_at(self.chunk_bytes);
+            self.send(chunk)?;
+            rest = tail;
+        }
+        self.pending.extend_from_slice(rest);
+        Ok(())
+    }
+
+    /// Waits while the Sink Writer holds more than [`MAX_QUEUED_BYTES`] (or two
+    /// samples) of input the encoder has not taken yet. Fails when the encoder makes no
+    /// progress for [`STALL_TIMEOUT`].
+    fn wait_for_room(&self, writer: &IMFSinkWriter) -> SysResult<()> {
+        let limit = MAX_QUEUED_BYTES.max(2 * self.chunk_bytes);
+        let mut progress = (u64::MAX, Instant::now());
+        loop {
+            let mut stats = MF_SINK_WRITER_STATISTICS {
+                cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: `stats` is a properly sized out structure for a live writer.
+            let known = unsafe { writer.GetStatistics(self.stream, &mut stats) }.is_ok();
+            if !known || stats.dwByteCountQueued as usize <= limit {
+                return Ok(());
+            }
+            let now = Instant::now();
+            if stats.qwNumSamplesEncoded != progress.0 {
+                progress = (stats.qwNumSamplesEncoded, now);
+            } else if now.duration_since(progress.1) > STALL_TIMEOUT {
+                return Err(SysError::msg("the encoder stopped taking input"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Hands whole frames to the Sink Writer as one sample.
+    fn send(&mut self, chunk: &[u8]) -> SysResult<()> {
+        let writer = self
+            .writer
+            .as_ref()
+            .ok_or_else(|| SysError::msg("encoder closed"))?;
+        self.wait_for_room(writer)?;
+        let frames = (chunk.len() / self.frame_bytes) as u64;
         let len = u32::try_from(chunk.len()).map_err(|_| SysError::msg("chunk too large"))?;
-        // SAFETY: the buffer holds `len` bytes; it is written only while locked.
+        let rate = self.params.rate;
+        // SAFETY: the buffer holds `len` bytes and is written only while locked; the
+        // sample and buffer are created here and handed to the live writer.
         unsafe {
             let buffer = MFCreateMemoryBuffer(len)?;
             let mut data: *mut u8 = std::ptr::null_mut();
@@ -636,33 +868,305 @@ fn write_all(path: &Path, p: &EncodeParams, pcm: &[u8]) -> SysResult<()> {
             buffer.SetCurrentLength(len)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
-            let start = frames_to_hns(done, p.rate);
-            let end = frames_to_hns(done + frames, p.rate);
+            let start = frames_to_hns(self.sent, rate);
+            let end = frames_to_hns(self.sent + frames, rate);
             sample.SetSampleTime(start)?;
             sample.SetSampleDuration(end - start)?;
-            writer.WriteSample(stream, &sample)?;
+            writer.WriteSample(self.stream, &sample)?;
         }
-        done += frames;
+        self.sent += frames;
+        Ok(())
     }
-    // SAFETY: completes the file; the writer is released afterwards.
-    unsafe { writer.Finalize()? };
-    Ok(())
+
+    /// Encodes the rest of the audio and completes the file. On failure (Media
+    /// Foundation refuses an empty stream, for one) the file is removed.
+    pub fn finish(mut self) -> SysResult<()> {
+        let _com = ComGuard::mta();
+        if !self.pending.is_empty() {
+            let chunk = std::mem::take(&mut self.pending);
+            self.send(&chunk)?;
+        }
+        let writer = self
+            .writer
+            .take()
+            .ok_or_else(|| SysError::msg("encoder closed"))?;
+        // SAFETY: completes the file; the writer is released right after.
+        unsafe { writer.Finalize()? };
+        drop(writer);
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl Drop for MfEncoder {
+    fn drop(&mut self) {
+        let _com = ComGuard::mta();
+        if let Some(writer) = self.writer.take() {
+            if self.sent > 0 {
+                // Releasing a Sink Writer with samples in flight can deadlock inside
+                // Media Foundation (seen with the FLAC sink, every few attempts), so
+                // the file is completed first and removed below; throttling keeps what
+                // is in flight small.
+                // SAFETY: completes the file of a live writer, released right after.
+                let _ = unsafe { writer.Finalize() };
+            }
+            drop(writer);
+        }
+        if !self.finished {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// Encodes interleaved little-endian integer PCM (`params.bits` 16 or 24) with the
-/// system encoder for `params.format` into `path`. A failed job leaves no file behind.
-/// Errors carry the system message, e.g. when this Windows has no such encoder.
+/// system encoder for `params.format` into `path` (an [`MfEncoder`] job; a trailing
+/// partial frame is ignored). A failed job leaves no file behind. Errors carry the
+/// system message, e.g. when this Windows has no such encoder.
 pub fn encode(path: &Path, params: &EncodeParams, pcm: &[u8]) -> SysResult<()> {
-    if !matches!(params.bits, 16 | 24) || params.channels == 0 || params.rate == 0 {
+    if !matches!(params.bits, 16 | 24) {
         return Err(SysError::msg("unsupported PCM input"));
     }
-    let _com = ComGuard::mta();
-    let _platform = Platform::start()?;
-    let result = write_all(path, params, pcm);
-    if result.is_err() {
-        let _ = std::fs::remove_file(path);
+    let mut encoder = MfEncoder::create(path, params)?;
+    let whole = pcm.len() / encoder.frame_bytes * encoder.frame_bytes;
+    encoder.write(&pcm[..whole])?;
+    encoder.finish()
+}
+
+// ---- encoder capabilities -----------------------------------------------------------
+
+/// One output configuration of a system encoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OutputType {
+    pub rate: u32,
+    pub channels: u16,
+    /// Stored bit depth of a lossless type (0 for lossy types).
+    pub bits: u16,
+    /// Nominal bitrate of a lossy type in kbps (0 for lossless types).
+    pub kbps: u32,
+}
+
+/// What the system encoder of a format takes on this machine ([`encoder_caps`]), as
+/// data a converter can show and validate against before it starts a job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncoderCaps {
+    pub format: EncodeFormat,
+    /// PCM depths [`MfEncoder`] takes as input. Lossless formats store the input depth;
+    /// the lossy encoders typically take 16-bit PCM only.
+    pub input_bits: Vec<u16>,
+    /// Every configuration the encoder offers, sorted (rate, channels, depth, bitrate).
+    pub types: Vec<OutputType>,
+}
+
+fn sorted_unique<T: Ord>(items: impl Iterator<Item = T>) -> Vec<T> {
+    let mut v: Vec<T> = items.collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+impl EncoderCaps {
+    /// Sample rates of all configurations, ascending.
+    pub fn rates(&self) -> Vec<u32> {
+        sorted_unique(self.types.iter().map(|t| t.rate))
     }
-    result
+
+    /// Channel counts of all configurations, ascending.
+    pub fn channel_counts(&self) -> Vec<u16> {
+        sorted_unique(self.types.iter().map(|t| t.channels))
+    }
+
+    /// Stored depths of a lossless format, ascending (empty for lossy formats).
+    pub fn depths(&self) -> Vec<u16> {
+        sorted_unique(self.types.iter().map(|t| t.bits).filter(|&b| b > 0))
+    }
+
+    /// Bitrates (kbps) offered at `rate` with `channels`, ascending (empty for
+    /// lossless formats and for configurations the encoder does not take).
+    pub fn bitrates(&self, rate: u32, channels: u16) -> Vec<u32> {
+        sorted_unique(
+            self.types
+                .iter()
+                .filter(|t| t.rate == rate && t.channels == channels && t.kbps > 0)
+                .map(|t| t.kbps),
+        )
+    }
+
+    /// Whether [`MfEncoder`] takes `bits`-bit PCM at `rate` with `channels` (for a
+    /// lossless format `bits` is also the stored depth).
+    pub fn accepts(&self, rate: u32, channels: u16, bits: u16) -> bool {
+        self.input_bits.contains(&bits)
+            && self.types.iter().any(|t| {
+                t.rate == rate && t.channels == channels && (t.bits == 0 || t.bits == bits)
+            })
+    }
+}
+
+/// What the system encoder of `format` takes on this machine: `None` when this
+/// Windows has none (for HE-AAC: when the AAC encoder offers no HE-AAC configuration).
+/// Queried once per process (the first call per format takes a few milliseconds);
+/// callable from any thread.
+pub fn encoder_caps(format: EncodeFormat) -> Option<&'static EncoderCaps> {
+    static CAPS: [OnceLock<Option<EncoderCaps>>; 6] = [const { OnceLock::new() }; 6];
+    let index = EncodeFormat::ALL.iter().position(|&f| f == format)?;
+    CAPS[index].get_or_init(|| query_caps(format)).as_ref()
+}
+
+/// Whether this Windows can encode `format` ([`encoder_caps`] is `Some`).
+pub fn encoder_available(format: EncodeFormat) -> bool {
+    encoder_caps(format).is_some()
+}
+
+/// The first registered encoder MFT that outputs `subtype`.
+fn encoder_mft(subtype: &GUID) -> Option<IMFTransform> {
+    let info = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Audio,
+        guidSubtype: *subtype,
+    };
+    let flags = MFT_ENUM_FLAG(
+        MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_LOCALMFT.0 | MFT_ENUM_FLAG_SORTANDFILTER.0,
+    );
+    let mut list: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut count = 0u32;
+    // SAFETY: MFTEnumEx allocates `count` activation objects in a CoTaskMem array; every
+    // element is taken (released when dropped) and the array freed exactly once.
+    unsafe {
+        MFTEnumEx(
+            MFT_CATEGORY_AUDIO_ENCODER,
+            flags,
+            None,
+            Some(&info),
+            &mut list,
+            &mut count,
+        )
+        .ok()?;
+        if list.is_null() {
+            return None;
+        }
+        let activates: Vec<IMFActivate> = (0..count as usize)
+            .filter_map(|i| (*list.add(i)).take())
+            .collect();
+        CoTaskMemFree(Some(list as *const _));
+        activates
+            .iter()
+            .find_map(|a| a.ActivateObject::<IMFTransform>().ok())
+    }
+}
+
+/// Whether `mft` takes `input` PCM once its output type is `output`.
+fn mft_takes(mft: &IMFTransform, output: &IMFMediaType, input: &EncodeParams) -> bool {
+    let Ok(pcm) = pcm_input_type(input) else {
+        return false;
+    };
+    let test_only = MFT_SET_TYPE_TEST_ONLY.0 as u32;
+    // SAFETY: type negotiation on a live transform with media types we own.
+    unsafe {
+        mft.SetOutputType(0, output, 0).is_ok() && mft.SetInputType(0, &pcm, test_only).is_ok()
+    }
+}
+
+/// Output types built from the documented attributes that `mft` accepts, for an
+/// encoder that offers none (older Windows).
+fn probe_built_types(mft: &IMFTransform, format: EncodeFormat) -> Vec<IMFMediaType> {
+    let (_, subtype) = format.container_and_subtype();
+    let mut grid = Vec::new();
+    if format.is_lossless() {
+        for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+            for channels in 1..=8 {
+                for bits in [8, 16, 24, 32] {
+                    grid.push((rate, channels, bits, 0));
+                }
+            }
+        }
+    } else {
+        let kbps: &[u32] = match format {
+            EncodeFormat::HeAac => &[24, 32, 48, 64, 96],
+            EncodeFormat::Mp3 => &[64, 96, 128, 160, 192, 224, 256, 320],
+            _ => &[64, 96, 128, 160, 192, 256, 320],
+        };
+        for rate in [32_000, 44_100, 48_000] {
+            for channels in [1, 2, 6] {
+                for &k in kbps {
+                    grid.push((rate, channels, 16, k));
+                }
+            }
+        }
+    }
+    grid.into_iter()
+        .filter_map(|(rate, channels, bits, kbps)| {
+            let p = EncodeParams {
+                format,
+                rate,
+                channels,
+                bits,
+                kbps,
+            };
+            let t = built_type(&p, &subtype).ok()?;
+            mft_takes(mft, &t, &p).then_some(t)
+        })
+        .collect()
+}
+
+fn output_type(t: &IMFMediaType, lossless: bool) -> Option<OutputType> {
+    let rate = get_u32(t, &MF_MT_AUDIO_SAMPLES_PER_SECOND)?;
+    let channels = u16::try_from(get_u32(t, &MF_MT_AUDIO_NUM_CHANNELS)?).ok()?;
+    let (bits, kbps) = if lossless {
+        (
+            u16::try_from(get_u32(t, &MF_MT_AUDIO_BITS_PER_SAMPLE)?).ok()?,
+            0,
+        )
+    } else {
+        (0, u32::try_from((avg_bytes(t) * 8 + 500) / 1000).ok()?)
+    };
+    (rate > 0 && channels > 0).then_some(OutputType {
+        rate,
+        channels,
+        bits,
+        kbps,
+    })
+}
+
+fn query_caps(format: EncodeFormat) -> Option<EncoderCaps> {
+    let _com = ComGuard::mta();
+    let _platform = Platform::start().ok()?;
+    let (_, subtype) = format.container_and_subtype();
+    let mft = encoder_mft(&subtype)?;
+    let lossless = format.is_lossless();
+    let mut offered: Vec<IMFMediaType> = offered_types(&subtype)
+        .into_iter()
+        .filter(|t| usable(t, format))
+        .collect();
+    if offered.is_empty() {
+        offered = probe_built_types(&mft, format);
+    }
+    let types = sorted_unique(offered.iter().filter_map(|t| output_type(t, lossless)));
+    let first = offered.first()?;
+    let input_bits = if lossless {
+        sorted_unique(types.iter().map(|t| t.bits))
+    } else {
+        let probe = |bits: u16| {
+            let p = EncodeParams {
+                format,
+                rate: get_u32(first, &MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(0),
+                channels: get_u32(first, &MF_MT_AUDIO_NUM_CHANNELS)
+                    .and_then(|c| u16::try_from(c).ok())
+                    .unwrap_or(0),
+                bits,
+                kbps: 0,
+            };
+            mft_takes(&mft, first, &p)
+        };
+        let bits: Vec<u16> = [16, 24].into_iter().filter(|&b| probe(b)).collect();
+        if bits.is_empty() {
+            vec![16]
+        } else {
+            bits
+        }
+    };
+    (!types.is_empty()).then_some(EncoderCaps {
+        format,
+        input_bits,
+        types,
+    })
 }
 
 #[cfg(test)]
@@ -720,5 +1224,39 @@ mod tests {
         };
         assert!(encode(&missing, &p, &[]).is_err());
         assert!(!missing.exists());
+        let p = EncodeParams { bits: 20, ..p };
+        assert!(MfEncoder::create(&missing, &p).is_err());
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn aac_profile_levels_fall_into_families() {
+        for lc in [
+            None,
+            Some(0x00),
+            Some(0x29),
+            Some(0x2B),
+            Some(0x50),
+            Some(0xFE),
+        ] {
+            assert_eq!(aac_family(lc), AacFamily::Lc, "{lc:?}");
+        }
+        for he in [0x2C, 0x2F, 0x52, 0x53] {
+            assert_eq!(aac_family(Some(he)), AacFamily::He, "{he:#x}");
+        }
+        for v2 in [0x30, 0x33, 0x54, 0x55] {
+            assert_eq!(aac_family(Some(v2)), AacFamily::HeV2, "{v2:#x}");
+        }
+        assert_eq!(aac_family(Some(0x60)), AacFamily::Other);
+    }
+
+    #[test]
+    fn formats_describe_themselves() {
+        let names: Vec<&str> = EncodeFormat::ALL.iter().map(|f| f.name()).collect();
+        assert_eq!(names, ["AAC", "HE-AAC", "MP3", "WMA", "FLAC", "ALAC"]);
+        let lossless: Vec<bool> = EncodeFormat::ALL.iter().map(|f| f.is_lossless()).collect();
+        assert_eq!(lossless, [false, false, false, false, true, true]);
+        assert_eq!(EncodeFormat::Alac.extension(), "m4a");
+        assert_eq!(EncodeFormat::Wma.extension(), "wma");
     }
 }

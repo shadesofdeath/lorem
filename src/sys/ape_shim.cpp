@@ -65,16 +65,24 @@ public:
         const int r = m_io.write(m_io.ctx, pBuffer, nBytesToWrite, &done);
         if (pBytesWritten != APE_NULL)
             *pBytesWritten = done;
-        return (r == 0 && done == nBytesToWrite) ? APE_ERROR_SUCCESS : APE_ERROR_IO_WRITE;
+        const bool ok = r == 0 && done == nBytesToWrite;
+        m_failed = m_failed || !ok;
+        return ok ? APE_ERROR_SUCCESS : APE_ERROR_IO_WRITE;
     }
 
     int Seek(int64 nPosition, SeekMethod nMethod) override {
         // Like the SDK's Windows reader, an offset from the end always points backwards.
         if (nMethod == SeekFileEnd && nPosition > 0)
             nPosition = -nPosition;
-        return m_io.seek(m_io.ctx, nPosition, static_cast<int>(nMethod)) == 0 ? APE_ERROR_SUCCESS
-                                                                               : APE_ERROR_UNDEFINED;
+        const bool ok = m_io.seek(m_io.ctx, nPosition, static_cast<int>(nMethod)) == 0;
+        m_failed = m_failed || !ok;
+        return ok ? APE_ERROR_SUCCESS : APE_ERROR_UNDEFINED;
     }
+
+    // A write or seek failed at some point. The compressor ignores some of those
+    // results (the header written by StartEx, the seek back in Finish), so the
+    // compression entry points check this as well.
+    bool failed() const { return m_failed; }
 
     int Create(const str_utfn *) override { return APE_ERROR_UNDEFINED; }
     int Delete() override { return APE_ERROR_UNDEFINED; }
@@ -94,6 +102,7 @@ public:
 
 private:
     lorem_ape_io m_io;
+    bool m_failed = false;
 };
 
 struct Decoder {
@@ -110,6 +119,53 @@ struct Decoder {
 
 int32_t info_field(IAPEDecompress *dec, IAPEInfo::APE_INFO_FIELDS field) {
     return static_cast<int32_t>(dec->GetInfo(field));
+}
+
+struct Compressor {
+    explicit Compressor(const lorem_ape_io &callbacks) : io(callbacks) {}
+
+    Compressor(const Compressor &) = delete;
+    Compressor &operator=(const Compressor &) = delete;
+
+    // Declared first, destroyed last: the compressor writes through it until deleted
+    // (deleting it also stops and joins its worker thread).
+    CallbackIO io;
+    std::unique_ptr<IAPECompress> enc;
+    int64 block_align = 0;
+    // A call failed or Finish ran: only lorem_ape_compressor_close is left.
+    bool done = false;
+};
+
+// The checks CAPECompressCreate::Start makes, made up front: StartEx does not pass its
+// result on, and a compressor that was never started must not be fed.
+int check_format(int rate, int channels, int bits, int is_float, int level) {
+    if (rate <= 0)
+        return APE_ERROR_BAD_PARAMETER;
+    if (channels < APE_MINIMUM_CHANNELS || channels > APE_MAXIMUM_CHANNELS)
+        return APE_ERROR_INPUT_FILE_UNSUPPORTED_CHANNEL_COUNT;
+    if (bits != 8 && bits != 16 && bits != 24 && bits != 32)
+        return APE_ERROR_INPUT_FILE_UNSUPPORTED_BIT_DEPTH;
+    if (is_float && bits != 32)
+        return APE_ERROR_INPUT_FILE_UNSUPPORTED_BIT_DEPTH;
+    if (level != APE_COMPRESSION_LEVEL_FAST && level != APE_COMPRESSION_LEVEL_NORMAL &&
+        level != APE_COMPRESSION_LEVEL_HIGH && level != APE_COMPRESSION_LEVEL_EXTRA_HIGH &&
+        level != APE_COMPRESSION_LEVEL_INSANE)
+        return APE_ERROR_BAD_PARAMETER;
+    return APE_ERROR_SUCCESS;
+}
+
+// What a successful start writes (CAPECompressCreate::InitializeFile): descriptor, header
+// and an empty seek table with one entry per frame of the maximum length.
+int64 start_bytes(int level, int64 align, int64 max_audio_bytes) {
+    int64 blocks_per_frame = 73728;
+    if (level == APE_COMPRESSION_LEVEL_EXTRA_HIGH)
+        blocks_per_frame *= 4;
+    else if (level == APE_COMPRESSION_LEVEL_INSANE)
+        blocks_per_frame *= 16;
+    const int64 blocks = max_audio_bytes == APE_MAX_AUDIO_BYTES_UNKNOWN ? int64(0xFFFFFFFF)
+                                                                         : max_audio_bytes / align;
+    const int64 frames = (blocks + blocks_per_frame - 1) / blocks_per_frame;
+    return int64(sizeof(APE_DESCRIPTOR)) + int64(sizeof(APE_HEADER)) + frames * 4;
 }
 
 }  // namespace
@@ -198,48 +254,108 @@ int lorem_ape_decoder_seek(void *handle, int64_t block) {
     }
 }
 
-// Compresses `bytes` of interleaved little-endian PCM (16/24/32-bit signed, 8-bit unsigned,
-// or 32-bit float when `is_float`) into an APE file written through `io`.
-// `level` is 1000 (fast) … 5000 (insane).
-int lorem_ape_compress(const lorem_ape_io *io, const unsigned char *pcm, int64_t bytes, int rate,
-                       int channels, int bits, int is_float, int level) {
-    if (io == APE_NULL || (pcm == APE_NULL && bytes > 0) || bytes < 0 || rate <= 0)
-        return APE_ERROR_BAD_PARAMETER;
-    if (channels < APE_MINIMUM_CHANNELS || channels > APE_MAXIMUM_CHANNELS)
-        return APE_ERROR_INPUT_FILE_UNSUPPORTED_CHANNEL_COUNT;
-    if (bits != 8 && bits != 16 && bits != 24 && bits != 32)
-        return APE_ERROR_INPUT_FILE_UNSUPPORTED_BIT_DEPTH;
-    if (is_float && bits != 32)
-        return APE_ERROR_INPUT_FILE_UNSUPPORTED_BIT_DEPTH;
-    try {
-        CallbackIO out(*io);
-        WAVEFORMATEX wfe;
-        FillWaveFormatEx(&wfe, is_float ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM, rate, bits,
-                         channels);
-        const int64 align = wfe.nBlockAlign;
-        if (align <= 0 || bytes % align != 0)
-            return APE_ERROR_BAD_PARAMETER;
-        int err = APE_ERROR_SUCCESS;
-        std::unique_ptr<IAPECompress> enc(CreateIAPECompress(&err));
-        if (!enc || err != APE_ERROR_SUCCESS)
-            return err != APE_ERROR_SUCCESS ? err : APE_ERROR_UNDEFINED;
-        int r = enc->StartEx(&out, &wfe, is_float != 0, bytes, level, APE_NULL,
-                             APE_CREATE_WAV_HEADER_ON_DECOMPRESSION);
-        if (r != APE_ERROR_SUCCESS)
-            return r;
-        // Whole blocks, about 1 MiB per call.
-        const int64 chunk = ((int64(1) << 20) / align + 1) * align;
-        int64 done = 0;
-        while (done < bytes) {
-            const int64 n = APE_MIN(chunk, bytes - done);
-            const int64 added = enc->AddData(const_cast<unsigned char *>(pcm + done), n);
-            if (added != APE_ERROR_SUCCESS)
-                return static_cast<int>(added);
-            done += n;
+// Starts compressing interleaved little-endian PCM (16/24/32-bit signed, 8-bit unsigned,
+// or 32-bit float when `is_float`) into an APE file written through `io`, which must stay
+// valid until lorem_ape_compressor_close. `level` is 1000 (fast) … 5000 (insane).
+// `max_audio_bytes` bounds the input and sizes the seek table; -1 means unknown (room for
+// 2^32 blocks). Returns NULL and an APE_ERROR_* code on failure.
+void *lorem_ape_compressor_start(const lorem_ape_io *io, int rate, int channels, int bits,
+                                 int is_float, int level, int64_t max_audio_bytes, int *error) {
+    int err = io == APE_NULL ? APE_ERROR_BAD_PARAMETER
+                             : check_format(rate, channels, bits, is_float, level);
+    Compressor *c = APE_NULL;
+    if (err == APE_ERROR_SUCCESS) {
+        try {
+            WAVEFORMATEX wfe;
+            FillWaveFormatEx(&wfe, is_float ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM, rate,
+                             bits, channels);
+            const int64 align = wfe.nBlockAlign;
+            // At least one block and at most 2^32 - 1 (the seek table counts blocks in 32
+            // bits); anything else would leave the compressor without a seek table.
+            if (max_audio_bytes != APE_MAX_AUDIO_BYTES_UNKNOWN &&
+                (max_audio_bytes < align || max_audio_bytes / align > int64(0xFFFFFFFF)))
+                err = APE_ERROR_BAD_PARAMETER;
+            if (err == APE_ERROR_SUCCESS) {
+                c = new Compressor(*io);
+                c->block_align = align;
+                c->enc.reset(CreateIAPECompress(&err));
+                if (!c->enc || err != APE_ERROR_SUCCESS) {
+                    if (err == APE_ERROR_SUCCESS)
+                        err = APE_ERROR_UNDEFINED;
+                } else {
+                    err = c->enc->StartEx(&c->io, &wfe, is_float != 0, max_audio_bytes, level,
+                                          APE_NULL, APE_CREATE_WAV_HEADER_ON_DECOMPRESSION);
+                    // StartEx reports success even when the file could not be initialised.
+                    if (err == APE_ERROR_SUCCESS && c->io.failed())
+                        err = APE_ERROR_IO_WRITE;
+                    else if (err == APE_ERROR_SUCCESS &&
+                             c->io.GetPosition() != start_bytes(level, align, max_audio_bytes))
+                        err = APE_ERROR_UNDEFINED;
+                }
+                if (err != APE_ERROR_SUCCESS) {
+                    delete c;
+                    c = APE_NULL;
+                }
+            }
+        } catch (...) {
+            delete c;
+            c = APE_NULL;
+            err = APE_ERROR_UNDEFINED;
         }
-        return enc->Finish(APE_NULL, 0, 0);
+    }
+    if (error != APE_NULL)
+        *error = c != APE_NULL ? APE_ERROR_SUCCESS : err;
+    return c;
+}
+
+// Compresses `bytes` of PCM (whole blocks). After a failure only close is left.
+int lorem_ape_compressor_add(void *handle, const unsigned char *pcm, int64_t bytes) {
+    Compressor *c = static_cast<Compressor *>(handle);
+    if (c == APE_NULL || (pcm == APE_NULL && bytes > 0) || bytes < 0)
+        return APE_ERROR_BAD_PARAMETER;
+    if (c->done)
+        return APE_ERROR_UNDEFINED;
+    if (bytes % c->block_align != 0)
+        return APE_ERROR_BAD_PARAMETER;
+    if (bytes == 0)
+        return APE_ERROR_SUCCESS;
+    try {
+        // AddData only reads the input (it copies it into the compressor's buffer).
+        int64 r = c->enc->AddData(const_cast<unsigned char *>(pcm), bytes);
+        if (r == APE_ERROR_SUCCESS && c->io.failed())
+            r = APE_ERROR_IO_WRITE;
+        if (r != APE_ERROR_SUCCESS)
+            c->done = true;
+        return static_cast<int>(r);
+    } catch (...) {
+        c->done = true;
+        return APE_ERROR_UNDEFINED;
+    }
+}
+
+// Compresses what is buffered and completes the file (header, seek table, MD5).
+int lorem_ape_compressor_finish(void *handle) {
+    Compressor *c = static_cast<Compressor *>(handle);
+    if (c == APE_NULL)
+        return APE_ERROR_BAD_PARAMETER;
+    if (c->done)
+        return APE_ERROR_UNDEFINED;
+    c->done = true;
+    try {
+        int r = c->enc->Finish(APE_NULL, 0, 0);
+        if (r == APE_ERROR_SUCCESS && c->io.failed())
+            r = APE_ERROR_IO_WRITE;
+        return r;
     } catch (...) {
         return APE_ERROR_UNDEFINED;
+    }
+}
+
+// Releases a compressor (finished or not); the file it wrote stays as it is.
+void lorem_ape_compressor_close(void *handle) {
+    try {
+        delete static_cast<Compressor *>(handle);
+    } catch (...) {
     }
 }
 
