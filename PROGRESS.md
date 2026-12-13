@@ -147,3 +147,53 @@
 - Elle doğrulama: release, `LOREM_NULL_OUTPUT=1`, geçici `LOREM_HOME`: `language = "en"` ile açılış → Tercihler › Genel › Dil → Türkçe → Tamam: menü çubuğu, paneller, durum çubuğu ve açık Ekolayzer anında Türkçe; config.toml `language = "tr"`; Türkçe yeniden açılış; geri İngilizce. Tepsi menüsü Türkçe (koyu ve açık temada). Bozuk config anahtarı durum çubuğunda Türkçe uyarı.
 - Snapshot'lar: docs/snapshots/faz-16/ (62 görüntü, birleşik ağaçtan üretildi ve incelendi: 60 Türkçe anlık görüntü (A/light ve B/dark çalarken, duraklatılmış, durmuş; A/dark ve B/light çalarken; boş liste; 800×469; Dosya menüsü, klavyeyle açılan Düzen menüsü, sıra combo'su, satır/puan/başlık/sekme/kapak/ağaç/arama bağlam menüleri; Yıl, Tür, Klasör ağaç görünümleri ve eşleşme yok; %150 ve %200 ölçek; bütün ek pencereler ve Tercihler'in 12 sayfası) ve canlı dil değişimi (window-language-switch-tr/en.png). Kesilen metin yok; Özellikler panelinin sabit genişlikli ad sütununda uzun Türkçe adlar (Örnekleme hızı, Örnek başına bit) üç nokta + ipucuyla gösterilir (§18; İngilizcede de "Bits per sample" böyle).)
 - Açık TODO: yok
+
+## Faz 17 — Performans ve RAM (§19), bench-library — TAMAMLANDI
+- Yapılanlar: bölüm 1 (4f87db3): kütüphane ağacı seviye sıralı tek dizide ve tembel satırlarla, Library search penceresi en çok 512 satır tutuyor (okuma iş parçacığından görünen ±1 ekran), grup başlıkları yalnız değişen alanlarda biçimleniyor, TrackStore yol anahtarı FNV-1a özeti, liste çiziminde tek tampon, şema v3 (gereksiz tracks_path indeksi kalktı); bölüm 2 (41530be): pencere render hedefi `ID2D1DCRenderTarget`, komutlar bir kez kaydedilip 128 satırlık bantlarla BeginPaint DC'sine oynatılıyor (pencere boyutunda kalıcı arka tampon yok), `render = "auto"` artık yazılım, WIC fabrikası, WinHTTP oturumu ve WebP yoklaması ilk kullanımda, ses iş parçacığında ayırma yok (`tests/audio_no_alloc.rs`, sayaçlı ayırıcıyla), durum çubuğu metni önbellekte; bölüm 3 (873f85e): sütun sıralaması (değerler eş zamanlı salt okunur yan bağlantıdan, istatistik sütunları haritadan, çok anahtarlı bellek içi sıralama, random Rust'ta), manifestte segment heap, T3 dönüş ölçümü taranmış kütüphanenin yeniden açılış düzeyiyle. Ölçüm araçları: `scripts/measure-ram.ps1` (T0–T3, Heap; `-Render hardware|software|both`, `-Breakdown`), `scripts/measure-perf.ps1` (soğuk/sıcak açılış, CPU), `cargo xtask bench-library 150000` (artık sütun sıralaması adımıyla; `--sort-only`, `--runs N`), `xtask gen-fixtures --many 5000`. `EmptyWorkingSet`/`SetProcessWorkingSetSize` kullanılmıyor; SQLite önbelleği 2 MB; büyük vektörler iş bitince bırakılıyor.
+- RAM (README §19; release 873f85e, 10 sn sonra 3 ölçümün ortalaması, `\Process(lorem)\Working Set - Private`, MB = 2^20 bayt; %175 ölçek, 2240×1346 px istemci, Intel UHD + i7-14650HX; `LOREM_NULL_OUTPUT=1`, ağsız, geçici `LOREM_HOME`):
+
+  | Kademe | Senaryo | Bütçe | Yazılım render (varsayılan) | Donanım render | Sonuç |
+  |---|---|---:|---:|---:|---|
+  | T0 | açılış, boş liste, kütüphane yok, durmuş, pencere görünür | ≤ 15 | 6,7 | 26,5 | ✔ yazılımda (donanımda sürücünün sabit belleği; §19 kuralı gereği seçim yazılım, DECISIONS) |
+  | T1 | 46 parçalık FLAC listesi çalıyor, kapak görünür | ≤ 22 | 10,3 | 33,1 | ✔ yazılımda |
+  | T2 | 150.000 parçalık kütüphane, B düzeni, ağaç açık, 1.000 parçalık liste | ≤ 45 | 16,0 | 35,1 | ✔ |
+  | T3 tepe | 5.000 gerçek dosya taranırken (tarama 0,48 / 0,81 sn) | ≤ 80 | 42,4 | 59,9 | ✔ |
+  | T3 +30 sn | taramadan 30 sn sonra | T2'ye dönüş | 16,7 (2,7 sn'de döndü) | 35,2 (4,0 sn'de döndü) | ✔ |
+  | T3 yeniden açılış | taranmış 155.000 parçalık kütüphanenin T2 düzeyi (dönüşün ölçütü, +%5) | ≤ 45 | 16,2 | 35,7 | ✔ |
+  | Heap | uygulamanın kendi heap'i, T0, debug, sayaçlı ayırıcı | ≤ 3 (kesin) | 0,29 (tepe 0,50) | | ✔ |
+
+  Özel bayt (PrivateMemorySize64): T0 9,9 / 38,8, T1 13,4 / 45,5, T2 19,1 / 47,4 MB (yazılım / donanım). Faz 17'nin başında: T0 yazılım 31, donanım 39 MB; T2 yazılım 57,7, donanım 62,9 MB; heap T2'de 10,45 MB.
+- Açılış ve CPU (`scripts/measure-perf.ps1`, aynı makine ve exe):
+
+  | Ölçüt | Bütçe | Yazılım | Donanım | Sonuç |
+  |---|---:|---:|---:|---|
+  | açılış sıcak (pencere görünene kadar, 7 başlatmanın medyanı) | ≤ 150 ms | 29 ms (28–31) | 29 ms (28–32) | ✔ |
+  | açılış soğuk (exe'nin önbelleksiz yeni kopyası; sistem DLL'leri önbellekte, gerçek soğuk açılış yeniden başlatma ister) | ≤ 400 ms | 145 ms (135–177) | 143 ms (140–147) | ✔ |
+  | CPU, çalarken pencere görünür (tek çekirdek, 30 sn, FLAC 44,1 kHz, null çıkış) | ≤ %1 | %0,57 | %0,42 | ✔ |
+  | CPU, çalarken küçültülmüş | ≤ %0,5 | %0,31 | %0,36 | ✔ |
+
+- `cargo xtask bench-library 150000` (sentetik 150.000 satır, gerçek dosya yok; release; ms):
+
+  | Adım | Süre | Not |
+  |---|---:|---|
+  | 150.000 satır yazma (500'lük işlemler) | 15.079 | istatistikler (21.429 anahtar) 911 ms |
+  | ağaç Artist › Album: veritabanı grupları + kurma | 104,8 + 15,8 | 15.733 grup, kalıcı 2,3 MiB |
+  | ağaç Genre › Artist › Album / Year › Album / Folder | 134,5 + 16,9 / 121,4 + 6,9 / 38,7 + 14,9 | |
+  | ağacın kütüphane değişince yeniden kurulması | 6,6–15,9 | |
+  | ağaç filtresi ("a", "lig", "ışık", "zzz") | 0,6–0,7 | |
+  | tam satırlı arama "" / "a" / "lo" / "love" / "gece ışık" | 274,8 / 130,3 / 79,9 / 50,6 / 23,0 | 150.000 / 49.209 / 20.360 / 9.158 / 643 satır |
+  | tam satırlı sorgu dili örnekleri | 31,8–108,5 | HAS, IS/GREATER, rating, DURING LAST, path HAS, NOT PRESENT |
+  | Library search penceresi "" / "a" (kimlikler, grup başlıkları, ilk 512 satır) | 268,3 / 132,2 | kalıcı 3,85 / 1,68 MiB |
+  | sıralı kimlik araması "" (bütün alanlar, iki yön) | 19,7–46,5; path 53,3–54,1 | sıralama başına geçici 11–15 MiB (path 27), kalıcı 0 |
+  | sıralı kimlik araması "a" (49.209 kimlik) | 33,0–41,3; path 47,4 | |
+  | tam satırlı sıralı arama "" | 308,5–340,1 | sırasız 292,1: süreyi satır okuma belirliyor |
+  | çalma listesi A / B 150.000: yükleme + gruplama + düzen | 155,1 / 171,6 | kalıcı 86,8 / 88,9 MiB |
+  | kaydırma A / B 150.000 (400 kare, tekerlek + atlama, çizim) | kare başına 4,00 / 4,72 | p95 4,3 / 5,0, en çok 4,6 / 5,3 ms |
+  | kaydırma A / B 1.000 | kare başına 2,46 / 3,21 | |
+
+  Sorgu başına kimlik araması (`cargo test --release --test library_scan -- --ignored`, 150.000 satır, her tuş vuruşunda koşan sorgu): sırasız 16,0–50,0 ms, title'a göre 27,9–51,1, rating'e göre 30,0–49,6 ms; en yavaşları istatistik sorguları ("rating GREATER 3" 50 ms, "playcount … DURING LAST 7 DAYS" sıralı 51,1 ms).
+- Tarama hızı (`xtask gen-fixtures --many 5000`, küçük etiketli gerçek dosyalar, uygulamanın içinde, release): 5.000 yeni dosya 0,47–0,51 sn (yazılım render çalıştırmaları; donanım çalıştırmasında 0,81 sn), değişmeyen 5.000 dosyanın yeniden denetimi 29–34 ms.
+- Gerekçeli sapmalar (DECISIONS): donanım render'da T0/T1 bütçe üstü → varsayılan yazılım render; `path` sıralaması 54 ms (diğer bütün alanlar ≤ 47 ms; kalan maliyet 12 MB yol metnini 2 MB önbellekle okumak); istatistik sorgularında kimlik araması 50–51 ms; çok geniş Library search sorgularında ("" bütün kütüphane, "a" 49 bin parça) sonucun grup başlıklarıyla hazırlanması 132–268 ms (arka plan iş parçacığında, yazmayı engellemez); autoplaylist sonuçları tam satır olarak bellekte (512 satırlık pencere yalnız Library search'te; T2 bütçesi bu hâliyle tutuyor); segment heap tarama sırasındaki geçici tepeyi 31,8 → 42,4 MB yükseltiyor (bütçe 80), karşılığında bütün kalıcı kademeler düşük ve tarama sonrası bellek geri veriliyor.
+- Testler: 1319/1319 + 6 yoksayılan (`LOREM_NULL_OUTPUT=1 cargo test --all`). Yeni: sıralamanın SQL `ORDER BY` ile birebir aynılığı (18 alan × iki yön × 4 sorgu, bellekte ve dosyada; karışık türler, NUL, uzun önekler, i64 uçları), sıralama arasında başka bağlantının yazması, karıştırma, ses iş parçacığında ayırma yok (sayaçlı ayırıcı); clippy `-D warnings` ve rustfmt temiz.
+- Elle doğrulama: bantlı DC hedefi eski HwndRenderTarget sürümüyle 14 PrintWindow çiftinde (A/B × light/dark × yazılım/donanım, menü akışıyla tema/düzen değişimi) piksel piksel aynı; segment heap'li ve heap'siz aynı exe'nin iki sürümü yan yana ölçüldü; ölçümler süreç kimliğiyle, yalnız bizim başlattığımız süreçler kapatılarak.
+- Açık TODO: yok (TODO(Faz 6) sıralama `path` dışında kapandı, satırların belleğe alınması Library search için kapandı, autoplaylist'ler için gerekçeli sapma).
