@@ -56,6 +56,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 mod desktop;
+mod prefs_glue;
 mod scrobble;
 
 /// `WM_APP` messages from background threads.
@@ -1318,6 +1319,10 @@ impl Gui {
                         software: self.software,
                     };
                     self.prefs = PrefsWindow::open(self.main, &env);
+                    let values = self.prefs_values();
+                    if let Some(w) = &mut self.prefs {
+                        w.set_values(values);
+                    }
                     self.init_prefs_integrations();
                     if let Some(lib) = &self.library {
                         lib.request_folders();
@@ -2680,6 +2685,8 @@ impl Gui {
             | Action::RadioHomepage(_)
             | Action::RadioCopyUrl(_) => self.radio_action(a),
             Action::Integrations(a) => self.integrations_action(a),
+            Action::PrefsSave(v) => self.prefs_save(*v),
+            Action::Prefs(c) => self.prefs_command(c),
         }
     }
 

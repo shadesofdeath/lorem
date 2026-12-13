@@ -6,7 +6,7 @@
 //! press Ctrl+Tab to switch.
 
 use super::prefs_integrations::{self as integ, IntegrationsPage, Item};
-use super::{Action, Buttons, DialogWin, Env};
+use super::{Action, Buttons, DialogWin, Env, PrefsValues};
 use crate::geom::{px, Rect};
 use crate::library::db::Folder;
 use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
@@ -117,6 +117,9 @@ impl PrefsWindow {
         self.integ.retheme(self.d.win, env, self.d.scale);
         self.d.retheme(env.t);
     }
+
+    /// The values of the settings pages (as saved): shown until edited.
+    pub fn set_values(&mut self, _values: PrefsValues) {}
 
     /// Integrations page: the saved settings and the services' status.
     pub fn set_integrations(&mut self, values: integ::Values, status: integ::Status) {

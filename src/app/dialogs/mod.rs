@@ -114,6 +114,51 @@ pub enum Action {
     RadioCopyUrl(String),
     /// Preferences › Integrations: settings to keep or an account step (§16).
     Integrations(prefs_integrations::IntegrationAction),
+    /// Preferences › OK / Apply: the edited values of every page except Library
+    /// and Integrations (they have their own actions). The application keeps them
+    /// (`config.toml`, `state.toml`) and applies what changed at once.
+    PrefsSave(Box<PrefsValues>),
+    /// Preferences: a button that acts at once (not kept with OK / Apply).
+    Prefs(PrefsCmd),
+}
+
+/// What the Preferences window edits and keeps with OK / Apply (§17.2): the
+/// settings (`config.toml`) and the two values that live in `state.toml`
+/// because the §17.1 schema has no key for them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrefsValues {
+    pub settings: crate::config::Settings,
+    /// Advanced › Log level.
+    pub log_level: crate::util::log::Level,
+    /// Playback › keep "Stop after current" on after it has stopped playback
+    /// (and across restarts) instead of clearing it.
+    pub keep_stop_after_current: bool,
+}
+
+/// Preferences buttons that act at once (§17.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrefsCmd {
+    /// General › Register file types (HKCU, §16).
+    RegisterFileTypes,
+    /// General › Unregister file types.
+    UnregisterFileTypes,
+    /// DSP › Open equalizer…
+    OpenEqualizer,
+    /// Lyrics › global lyrics folder › Browse…; the folder comes back with
+    /// `PrefsWindow::set_lyrics_folder`.
+    PickLyricsFolder,
+    /// Lyrics › Clear cache.
+    ClearLyricsCache,
+    /// Album Art › Clear cache.
+    ClearArtCache,
+    /// Radio › Clear recently played.
+    ClearRadioRecent,
+    /// Radio › Export favorites… (M3U8, save dialog).
+    ExportRadioFavorites,
+    /// Advanced › Open data folder.
+    OpenDataFolder,
+    /// Advanced › Reset all settings (the application asks first).
+    ResetAllSettings,
 }
 
 /// The Radio browser's left list (§14.2).
