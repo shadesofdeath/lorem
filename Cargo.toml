@@ -29,6 +29,9 @@ ebur128 = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
+# Not a new crate: `windows` already depends on it. `#[windows::core::implement]` (0.58)
+# expands to `::windows_core::…` paths, so it must be a direct dependency.
+windows-core = "=0.58.0"
 
 [dependencies.windows]
 version = "=0.58.0"

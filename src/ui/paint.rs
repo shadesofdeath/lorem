@@ -147,6 +147,9 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         m.active,
         tab_hover,
     );
+    if let Some(r) = u.rename_rect {
+        c.fill(r, t.control_bg);
+    }
 
     // Playlist frame: left, right and bottom borders (the tab strip line is the top).
     let lf = f.list_frame;
@@ -155,7 +158,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
     c.hline(lf.x, lf.bottom() - 1, lf.w, t.line);
 
     if let Some(cache) = u.lists.get(m.active) {
-        let cols = listview::columns_a();
+        let cols = u.columns();
         let no_art = |_k: u64| -> Option<&PixelImage> { None };
         let p = m.active_playlist();
         let sort = p
@@ -177,7 +180,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
             model: m,
             playlist: m.active,
             cache,
-            cols: &cols,
+            cols,
             style: ListStyle {
                 group: listview::GroupStyle::A,
                 scrollbar_w: 17,
@@ -197,6 +200,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
                 ScrollState::Normal
             },
             insert_mark: u.insert_mark,
+            header_insert: u.header_insert,
             art: &no_art,
         };
         listview::draw_header(&cx, f.header, &v);

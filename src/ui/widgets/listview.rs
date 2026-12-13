@@ -251,6 +251,8 @@ pub struct ListView<'a> {
     pub scroll: ScrollState,
     /// Drag-and-drop insertion line before this item index (2 px accent).
     pub insert_mark: Option<usize>,
+    /// Column drag: insertion line before this column index (2 px accent).
+    pub header_insert: Option<usize>,
     pub art: &'a dyn Fn(u64) -> Option<&'a PixelImage>,
 }
 
@@ -295,6 +297,14 @@ pub fn draw_header(cx: &Ctx, header: Rect, v: &ListView) {
         let style = cx.style(color).align(col.align());
         cx.c.text(col.label(), text_r, &style);
         cx.c.vline(r.right() - 1, r.y, r.h - 1, t.line_header);
+    }
+    if let Some(at) = v.header_insert {
+        let cols = layout_columns(header, v.cols, cx.s);
+        let x = match cols.get(at) {
+            Some((_, r)) => r.x,
+            None => cols.last().map(|(_, r)| r.right()).unwrap_or(header.x),
+        };
+        cx.c.fill(Rect::new(x - 1, header.y, 2, header.h), t.accent);
     }
 }
 

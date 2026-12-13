@@ -100,6 +100,22 @@ fn set_now(m: &mut Model, pl: usize, i: usize) -> bool {
     true
 }
 
+/// Startup resume (§8.1): item `i` of playlist `pl` becomes the current track,
+/// paused at `position_ms` (clamped to its duration).
+pub fn resume_at(m: &mut Model, pl: usize, i: usize, position_ms: u64) -> bool {
+    if !set_now(m, pl, i) {
+        return false;
+    }
+    m.status = PlayStatus::Paused;
+    if let Some(n) = m.now.as_mut() {
+        n.position_ms = match n.duration_ms {
+            0 => position_ms,
+            d => position_ms.min(d),
+        };
+    }
+    true
+}
+
 /// The row Play starts when nothing is paused: the focused row, else the first
 /// selected row, else the first row of the active playlist (§6.3).
 pub fn start_item(m: &Model) -> Option<(usize, usize)> {

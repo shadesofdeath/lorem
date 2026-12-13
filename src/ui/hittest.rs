@@ -97,7 +97,7 @@ pub fn hit_test(m: &Model, u: &UiState, f: &Frame, x: i32, y: i32) -> Hit {
         };
     }
     if f.header.contains(x, y) {
-        let cols = listview::layout_columns(f.header, &listview::columns_a(), s);
+        let cols = listview::layout_columns(f.header, u.columns(), s);
         let tol = px(3, s);
         for (i, (_, r)) in cols.iter().enumerate() {
             if (x - r.right()).abs() <= tol && i > 0 {

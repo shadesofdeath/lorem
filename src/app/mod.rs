@@ -10,6 +10,7 @@ pub mod menus;
 pub mod model;
 pub mod playback;
 pub mod player;
+pub mod saver;
 
 use crate::config::Paths;
 use crate::util::log::{self, Level};

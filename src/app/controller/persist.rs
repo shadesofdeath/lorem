@@ -1,0 +1,335 @@
+//! Persistence (§15 "Saklama", §8.1 "Kaldığı yerden devam", §17.1): playlists are
+//! written 2 s after a change and at exit (off the UI thread), the window / view
+//! state every 30 s and at exit, the settings at exit.
+
+use super::*;
+use crate::app::saver::Saver;
+use crate::config::settings::Settings;
+use crate::config::state::{ResumeState, ResumeStatus, State};
+use crate::config::Paths;
+use crate::library::track::TrackInfo;
+use crate::playlist::model::{Kind, Playlist};
+use crate::playlist::persist::{self as store, Columns, PlaylistMeta};
+use crate::ui::widgets::listview::{Col, ColumnSpec};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+pub const TIMER_AUTOSAVE: usize = 7;
+pub const TIMER_STATE: usize = 8;
+/// "Değişiklikten 2 sn sonra" (§15).
+const AUTOSAVE_MS: u32 = 2000;
+/// "30 sn'de bir" (§8.1).
+const STATE_MS: u32 = 30_000;
+
+/// Where and how the controller saves.
+pub struct Persist {
+    pub paths: Paths,
+    saver: Saver,
+    /// `playlists.toml` must be rewritten (names, order, active tab, sort, columns).
+    meta_dirty: bool,
+    /// The last background save failed: the next one rewrites every playlist.
+    failed: Arc<AtomicBool>,
+    /// Playlists whose m3u8 is on disk; the others are written on the next save
+    /// even when unchanged.
+    written: std::collections::HashSet<u32>,
+}
+
+impl Persist {
+    pub fn new(paths: Paths) -> Persist {
+        Persist {
+            paths,
+            saver: Saver::new(),
+            meta_dirty: false,
+            failed: Arc::new(AtomicBool::new(false)),
+            written: std::collections::HashSet::new(),
+        }
+    }
+}
+
+/// Temporary playlists (library selection, radio) are not saved.
+fn persistent(p: &Playlist) -> bool {
+    matches!(p.kind, Kind::Normal | Kind::Auto { .. })
+}
+
+fn columns_out(cols: &[ColumnSpec]) -> Vec<(String, i32)> {
+    cols.iter()
+        .map(|c| (c.col.key().to_string(), c.width))
+        .collect()
+}
+
+/// Saved columns; unknown keys are dropped, Title is always present.
+fn columns_in(saved: &[(String, i32)], default: Vec<ColumnSpec>) -> Vec<ColumnSpec> {
+    let mut out: Vec<ColumnSpec> = Vec::new();
+    for (k, w) in saved {
+        if let Some(col) = Col::from_key(k) {
+            if !out.iter().any(|c| c.col == col) {
+                out.push(ColumnSpec {
+                    col,
+                    width: (*w).max(edit::min_col_width(col)),
+                });
+            }
+        }
+    }
+    if !out.iter().any(|c| c.col == Col::Title) {
+        return default;
+    }
+    out
+}
+
+impl Controller {
+    /// Enables saving (the windowed app; tests and snapshots leave it off).
+    pub fn set_persist(&mut self, p: Persist) {
+        self.persist = Some(p);
+        self.fx.timers.push((TIMER_STATE, Some(STATE_MS)));
+    }
+
+    /// Playlist names, order, the active tab, sort or columns changed: autosave.
+    pub(super) fn schedule_save(&mut self) {
+        if let Some(p) = self.persist.as_mut() {
+            p.meta_dirty = true;
+            self.fx.timers.push((TIMER_AUTOSAVE, Some(AUTOSAVE_MS)));
+        }
+    }
+
+    /// Writes `playlists.toml` and the changed playlists; `wait` blocks until
+    /// everything queued is on disk (exit).
+    pub fn save_playlists(&mut self, wait: bool) {
+        let Some(persist) = self.persist.as_mut() else {
+            return;
+        };
+        if persist.failed.swap(false, Ordering::AcqRel) {
+            persist.meta_dirty = true;
+            persist.written.clear();
+        }
+        let written = &persist.written;
+        let dirty_items = self
+            .m
+            .playlists
+            .iter()
+            .any(|p| persistent(p) && (p.dirty || !written.contains(&p.file_id)));
+        if persist.meta_dirty || dirty_items {
+            let mut metas = Vec::new();
+            let mut dirty: Vec<(u32, Vec<Arc<TrackInfo>>)> = Vec::new();
+            let mut active = 0;
+            for (i, p) in self.m.playlists.iter_mut().enumerate() {
+                if !persistent(p) {
+                    continue;
+                }
+                if i == self.m.active {
+                    active = metas.len();
+                }
+                metas.push(PlaylistMeta {
+                    name: p.name.clone(),
+                    file_id: p.file_id,
+                    kind: p.kind.clone(),
+                    sort: p.sort.clone(),
+                });
+                if p.dirty || !persist.written.contains(&p.file_id) {
+                    persist.written.insert(p.file_id);
+                    let tracks = p
+                        .items
+                        .iter()
+                        .filter_map(|id| self.m.store.get(*id).cloned())
+                        .collect();
+                    dirty.push((p.file_id, tracks));
+                    p.dirty = false;
+                }
+            }
+            let columns = Columns {
+                a: Some(columns_out(&self.u.cols_a)),
+                b: Some(columns_out(&self.u.cols_b)),
+            };
+            persist.meta_dirty = false;
+            let dir = persist.paths.playlists_dir();
+            let failed = Arc::clone(&persist.failed);
+            persist.saver.submit(move || {
+                let entries: Vec<_> = dirty
+                    .into_iter()
+                    .map(|(id, ts)| (id, ts.iter().map(|t| store::entry_for(t)).collect()))
+                    .collect();
+                if let Err(e) = store::save(&dir, &metas, active, &columns, &entries) {
+                    crate::log_error!("saving playlists: {e}");
+                    failed.store(true, Ordering::Release);
+                }
+            });
+        }
+        if wait {
+            persist.saver.finish();
+        }
+    }
+
+    /// Restores the saved playlists (stub tracks from `#EXTINF`, tags re-read in
+    /// the background) and columns; a status message on failure.
+    pub fn restore_playlists(&mut self) -> Option<String> {
+        let dir = self.persist.as_ref()?.paths.playlists_dir();
+        match store::load(&dir) {
+            Ok(None) => {
+                // First run: the default playlist is saved right away (nothing is
+                // on disk yet, so every playlist counts as unwritten).
+                self.schedule_save();
+                None
+            }
+            Ok(Some(saved)) => {
+                let mut playlists = Vec::new();
+                let mut refresh = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                for (meta, entries) in saved.playlists {
+                    let ids: Vec<u32> = entries
+                        .iter()
+                        .map(|e| {
+                            let t = store::stub_track(e);
+                            if seen.insert(t.path.to_lowercase()) && !t.is_stream() {
+                                refresh.push(t.path.clone());
+                            }
+                            match self.m.store.find(&t.path, t.subsong) {
+                                Some(id) => id,
+                                None => self.m.store.upsert(t),
+                            }
+                        })
+                        .collect();
+                    let mut p = Playlist::with_items(&meta.name, ids);
+                    p.kind = meta.kind;
+                    p.sort = meta.sort;
+                    p.file_id = meta.file_id;
+                    playlists.push(p);
+                }
+                if playlists.is_empty() {
+                    playlists.push(Playlist::new("Default"));
+                }
+                self.m.active = saved.active.min(playlists.len() - 1);
+                self.m.playlists = playlists;
+                self.ensure_playlist_ids();
+                if let Some(persist) = self.persist.as_mut() {
+                    persist.written = self.m.playlists.iter().map(|p| p.file_id).collect();
+                }
+                if let Some(a) = &saved.columns.a {
+                    self.u.cols_a = columns_in(a, listview::columns_a());
+                }
+                if let Some(b) = &saved.columns.b {
+                    self.u.cols_b = columns_in(b, listview::columns_b());
+                }
+                self.u.lists.clear();
+                self.u.prepare(&self.m);
+                self.fx.refresh = refresh;
+                None
+            }
+            Err(reason) => {
+                let file = dir.join("playlists.toml");
+                let _ = std::fs::rename(&file, dir.join("playlists.toml.bak"));
+                Some(format!(
+                    "playlists.toml was invalid ({reason}); backup: playlists.toml.bak"
+                ))
+            }
+        }
+    }
+
+    /// Settings the model and the view use (§17.1).
+    pub fn apply_settings(&mut self, s: &Settings) {
+        self.m.volume_db = s.playback.volume_db;
+        if let Some(o) = crate::app::model::Order::parse(s.playback.order.as_str()) {
+            self.m.order = o;
+        }
+        self.m.speed = s.playback.speed;
+        self.m.cursor_follows_playback = s.display.cursor_follows_playback;
+        if let Some(t) = ThemeMode::parse(s.general.theme.as_str()) {
+            self.u.set_theme(t);
+        }
+        if self.u.group_format != s.display.group_format {
+            self.u.group_format = s.display.group_format.clone();
+            self.u.invalidate_lists();
+        }
+    }
+
+    /// The settings with the values the user changed in the window.
+    pub fn settings_out(&self, base: &Settings) -> Settings {
+        use crate::config::settings::{PlaybackOrder, Theme};
+        let mut s = base.clone();
+        s.playback.volume_db = self.m.volume_db;
+        if let Some(o) = PlaybackOrder::parse(self.m.order.key()) {
+            s.playback.order = o;
+        }
+        s.playback.speed = self.m.speed;
+        s.display.cursor_follows_playback = self.m.cursor_follows_playback;
+        if let Some(t) = Theme::parse(self.u.theme_mode.as_str()) {
+            s.general.theme = t;
+        }
+        s
+    }
+
+    /// View state from `state.toml`: splitters, status bar, always on top.
+    pub fn apply_state(&mut self, st: &State) {
+        use crate::ui::layout_a::{ART_MAX, ART_MIN, SIDE_MAX, SIDE_MIN};
+        if let Some(w) = st.layout.side_w {
+            self.u.a.side_w = w.clamp(SIDE_MIN, SIDE_MAX);
+        }
+        if let Some(h) = st.layout.art_h {
+            self.u.a.art_h = h.clamp(ART_MIN, ART_MAX);
+        }
+        self.u.status_visible = st.view.status_bar;
+        self.u.a.status_visible = st.view.status_bar;
+        self.env.always_on_top = st.view.always_on_top;
+        self.env.lyrics_visible = st.view.lyrics_visible;
+    }
+
+    /// `state.toml` contents the controller knows (the window layer adds the
+    /// window placement).
+    pub fn state_out(&self, base: &State) -> State {
+        let mut st = base.clone();
+        st.layout.side_w = Some(self.u.a.side_w);
+        st.layout.art_h = Some(self.u.a.art_h);
+        st.view.status_bar = self.u.status_visible;
+        st.view.always_on_top = self.env.always_on_top;
+        st.view.lyrics_visible = self.env.lyrics_visible;
+        st.resume = match &self.m.now {
+            Some(n) if self.m.status != PlayStatus::Stopped && !n.info.is_stream() => ResumeState {
+                playlist: n.playlist.unwrap_or(self.m.active),
+                item: n.item,
+                path: n.info.path.clone(),
+                subsong: n.info.subsong,
+                position_ms: n.position_ms,
+                status: if self.m.status == PlayStatus::Paused {
+                    ResumeStatus::Paused
+                } else {
+                    ResumeStatus::Playing
+                },
+            },
+            _ => ResumeState::default(),
+        };
+        st
+    }
+
+    /// Opens the saved track at the saved position, paused (§8.1). The saved
+    /// item index is checked against the path; otherwise the path is looked up
+    /// in that playlist, then in the others.
+    pub fn resume(&mut self, r: &ResumeState) -> bool {
+        let store = &self.m.store;
+        let matches = |p: &Playlist, i: usize| {
+            p.items
+                .get(i)
+                .and_then(|id| store.get(*id))
+                .is_some_and(|t| t.subsong == r.subsong && t.path.eq_ignore_ascii_case(&r.path))
+        };
+        let find = |pl: usize| -> Option<usize> {
+            let p = self.m.playlists.get(pl)?;
+            r.item
+                .filter(|&i| pl == r.playlist && matches(p, i))
+                .or_else(|| (0..p.len()).find(|&i| matches(p, i)))
+        };
+        let order = std::iter::once(r.playlist)
+            .chain((0..self.m.playlists.len()).filter(|&k| k != r.playlist));
+        let Some((pl, i)) = order.filter_map(|pl| find(pl).map(|i| (pl, i))).next() else {
+            return false;
+        };
+        if !playback::resume_at(&mut self.m, pl, i, r.position_ms) {
+            return false;
+        }
+        self.player.start(&self.m, &mut self.rng);
+        if self.m.active == pl {
+            self.ensure_visible(i);
+        }
+        self.fx.title = true;
+        self.fx.art = true;
+        self.redraw_all();
+        true
+    }
+}

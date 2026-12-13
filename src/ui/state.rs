@@ -4,6 +4,7 @@ use super::hit::Hit;
 use super::layout_a;
 use super::theme::{self, SystemTheme, ThemeMode};
 use super::tokens::Tokens;
+use super::widgets::listview::{self, ColumnSpec};
 use crate::app::model::Model;
 use crate::playlist::groups::Groups;
 use crate::sys::d2d::PixelImage;
@@ -89,6 +90,14 @@ pub struct UiState {
     pub props_scroll: i32,
     /// Drag-and-drop insertion mark in the playlist.
     pub insert_mark: Option<usize>,
+    /// Playlist columns of layout A / B (order and 96-DPI widths, §15 "Sütunlar").
+    pub cols_a: Vec<ColumnSpec>,
+    pub cols_b: Vec<ColumnSpec>,
+    /// Column header drag: insertion gap before this column index.
+    pub header_insert: Option<usize>,
+    /// Area of the tab strip under the inline rename box (painted plain so
+    /// neighbouring labels do not show around the box).
+    pub rename_rect: Option<crate::geom::Rect>,
     /// Progress text in the status bar (library scan, ReplayGain).
     pub progress: Option<String>,
     /// Right status text override (update notice).
@@ -126,6 +135,10 @@ impl UiState {
             scroll_drag: false,
             props_scroll: 0,
             insert_mark: None,
+            cols_a: listview::columns_a(),
+            cols_b: listview::columns_b(),
+            header_insert: None,
+            rename_rect: None,
             progress: None,
             update_notice: None,
         }
@@ -140,6 +153,21 @@ impl UiState {
         self.scale = s;
         self.a.scale = s;
         self.a.status_visible = self.status_visible;
+    }
+
+    /// Columns of the current layout.
+    pub fn columns(&self) -> &[ColumnSpec] {
+        match self.layout {
+            LayoutKind::Classic => &self.cols_a,
+            LayoutKind::Advanced => &self.cols_b,
+        }
+    }
+
+    pub fn columns_mut(&mut self) -> &mut Vec<ColumnSpec> {
+        match self.layout {
+            LayoutKind::Classic => &mut self.cols_a,
+            LayoutKind::Advanced => &mut self.cols_b,
+        }
     }
 
     /// The playlist rows use the active colours only while the list pane has focus.

@@ -26,12 +26,21 @@ use crate::ui::state::{Pane, UiState};
 use crate::ui::theme::ThemeMode;
 use crate::ui::widgets::{listview, menubar, props};
 
+mod edit;
+mod persist;
+mod transfer;
+pub use edit::{min_col_width, MIN_COL_W};
+pub use persist::{Persist, TIMER_AUTOSAVE, TIMER_STATE};
+pub use transfer::{ClipData, PasteData};
+
 pub const TIMER_MENU: usize = 1;
 pub const TIMER_TOOLTIP: usize = 2;
 pub const TIMER_REPEAT: usize = 3;
 pub const TIMER_MESSAGE: usize = 4;
 /// Seekbar / status bar refresh while playing: at most once per second (§5.3).
 pub const TIMER_POSITION: usize = 5;
+/// Auto-scroll while dragging rows above / below the list.
+pub const TIMER_DRAG_SCROLL: usize = 6;
 
 /// Tooltip delay (§7.3).
 pub const TOOLTIP_DELAY_MS: u32 = 500;
@@ -118,6 +127,25 @@ pub struct Effects {
     pub tooltip: Option<Option<Tooltip>>,
     /// Critical error for a message box (§23.7: no audio device).
     pub alert: Option<String>,
+    /// Show or hide the native EDIT used to rename a tab.
+    pub inline_edit: Option<InlineEdit>,
+    /// Background loads for the window layer's loader (drops, paste).
+    pub load: Vec<(Vec<std::path::PathBuf>, AddMode)>,
+    /// Paths whose tags are re-read in the background (restored playlists).
+    pub refresh: Vec<String>,
+    /// "Remove dead items": (playlist id, [(track id, path)]) to check off-thread.
+    pub dead_check: Option<(u32, Vec<(u32, String)>)>,
+    /// New clipboard contents (Copy / Cut).
+    pub clipboard: Option<ClipData>,
+    /// Time to write `state.toml` (every 30 s, §8.1).
+    pub save_state: bool,
+}
+
+/// The tab rename box (§15: native EDIT over the tab).
+#[derive(Clone, Debug, PartialEq)]
+pub enum InlineEdit {
+    Show { rect: Rect, text: String },
+    Hide,
 }
 
 /// State the menus show that lives outside the model.
@@ -151,10 +179,33 @@ enum Drag {
     Volume,
     Button(usize),
     /// Left press on a row; `deferred`: the press hit a selected row, so the
-    /// selection collapses to it on release (Explorer behaviour).
+    /// selection collapses to it on release (Explorer behaviour). Past the drag
+    /// threshold the selection moves (`moving`, insertion line in `u.insert_mark`).
     Row {
         index: usize,
         deferred: bool,
+        origin: (i32, i32),
+        moving: bool,
+    },
+    /// Divider drag of column `col`: press x, its width and its right neighbour's
+    /// width at the press (96-DPI units).
+    ColumnResize {
+        col: usize,
+        x0: i32,
+        w0: i32,
+        next_w0: i32,
+    },
+    /// Press on a header cell: a click sorts, a drag moves the column.
+    Header {
+        col: usize,
+        x0: i32,
+        moving: bool,
+    },
+    /// Press on a tab: dragging reorders the tabs.
+    Tab {
+        index: usize,
+        x0: i32,
+        moving: bool,
     },
     /// Press that opened a menu (menu bar, combo): releasing on an item invokes it.
     MenuPress,
@@ -187,6 +238,14 @@ pub struct Controller {
     pub player: Player,
     /// The position timer runs (playing).
     position_timer: bool,
+    /// Playlist whose tab is being renamed.
+    renaming: Option<usize>,
+    /// An Explorer drag with usable files hovers the window.
+    dropping: bool,
+    /// Undo histories by playlist id (§15: 50 steps per playlist).
+    histories: std::collections::HashMap<u32, crate::playlist::undo::History>,
+    /// Saving (windowed app only).
+    persist: Option<Persist>,
 }
 
 fn default_clock() -> u64 {
@@ -196,7 +255,7 @@ fn default_clock() -> u64 {
 impl Controller {
     pub fn new(m: Model, u: UiState) -> Controller {
         let seed = crate::sys::time::unix_now() as u64 ^ 0x9E37_79B9_7F4A_7C15;
-        Controller {
+        let mut c = Controller {
             m,
             u,
             f: Frame::default(),
@@ -219,7 +278,13 @@ impl Controller {
             tooltip_on: false,
             player: Player::new(None),
             position_timer: false,
-        }
+            renaming: None,
+            dropping: false,
+            histories: std::collections::HashMap::new(),
+            persist: None,
+        };
+        c.ensure_playlist_ids();
+        c
     }
 
     pub fn take_effects(&mut self) -> Effects {
@@ -399,7 +464,7 @@ impl Controller {
 
     fn cursor_for(h: Hit) -> CursorKind {
         match h {
-            Hit::VSplit | Hit::RightSplit => CursorKind::SizeWE,
+            Hit::VSplit | Hit::RightSplit | Hit::HeaderDivider(_) => CursorKind::SizeWE,
             Hit::HSplit => CursorKind::SizeNS,
             _ => CursorKind::Arrow,
         }
@@ -574,7 +639,14 @@ impl Controller {
                 self.set_hover(if h == Hit::Button(i) { h } else { Hit::None });
                 return;
             }
-            Drag::Row { .. } | Drag::MenuPress => return,
+            Drag::Row { .. }
+            | Drag::ColumnResize { .. }
+            | Drag::Header { .. }
+            | Drag::Tab { .. } => {
+                self.edit_drag_move(gfx, x, y);
+                return;
+            }
+            Drag::MenuPress => return,
             Drag::None => {}
         }
         let h = hit_test(&self.m, &self.u, &self.f, x, y);
@@ -612,7 +684,7 @@ impl Controller {
         match button {
             MouseButton::Left => self.left_down(gfx, h, x, y, mods, double),
             MouseButton::Right => self.right_down(h),
-            MouseButton::Middle => {}
+            MouseButton::Middle => self.middle_down(gfx, h),
         }
     }
 
@@ -713,7 +785,19 @@ impl Controller {
                 if i != self.m.active {
                     self.set_active_tab(gfx, i);
                 }
+                if double {
+                    self.begin_rename(i);
+                } else {
+                    self.drag = Drag::Tab {
+                        index: i,
+                        x0: x,
+                        moving: false,
+                    };
+                    self.fx.capture = Some(true);
+                }
             }
+            Hit::HeaderCell(i) => self.header_down(i, x),
+            Hit::HeaderDivider(i) => self.divider_down(i, x),
             Hit::TabStrip => {
                 if double {
                     self.exec(gfx, Cmd::NewPlaylist);
@@ -752,7 +836,12 @@ impl Controller {
         } else {
             p.click(i);
         }
-        self.drag = Drag::Row { index: i, deferred };
+        self.drag = Drag::Row {
+            index: i,
+            deferred,
+            origin: self.mouse,
+            moving: false,
+        };
         self.fx.capture = Some(true);
         self.selection_changed();
     }
@@ -863,7 +952,13 @@ impl Controller {
             Drag::Track { .. } => {
                 self.fx.timers.push((TIMER_REPEAT, None));
             }
-            Drag::Row { index, deferred } => {
+            Drag::Row { moving: true, .. }
+            | Drag::ColumnResize { .. }
+            | Drag::Header { .. }
+            | Drag::Tab { .. } => self.edit_drag_end(gfx, drag, h),
+            Drag::Row {
+                index, deferred, ..
+            } => {
                 if deferred && h == Hit::Row(index) {
                     if let Some(p) = self.m.active_playlist_mut() {
                         p.click(index);
@@ -984,6 +1079,12 @@ impl Controller {
                 }
             }
             TIMER_POSITION => self.tick_position(),
+            TIMER_DRAG_SCROLL => self.drag_scroll_tick(gfx),
+            TIMER_AUTOSAVE => {
+                self.fx.timers.push((TIMER_AUTOSAVE, None));
+                self.save_playlists(false);
+            }
+            TIMER_STATE => self.fx.save_state = true,
             TIMER_MESSAGE => {
                 let now = (self.clock)();
                 if matches!(&self.u.message, Some((_, until)) if *until <= now) {
@@ -1049,6 +1150,9 @@ impl Controller {
                 self.dirty(self.f.scrollbar);
             }
             Drag::Track { .. } => self.fx.timers.push((TIMER_REPEAT, None)),
+            d @ (Drag::Row { .. } | Drag::Header { .. } | Drag::ColumnResize { .. }) => {
+                self.edit_drag_cancel(d)
+            }
             _ => {}
         }
     }
@@ -1064,8 +1168,8 @@ impl Controller {
             exclusive: self.env.exclusive,
             devices: &self.env.devices,
             device: self.env.device,
-            can_undo: self.env.can_undo,
-            can_redo: self.env.can_redo,
+            can_undo: self.undo_state().0,
+            can_redo: self.undo_state().1,
             lyrics_visible: self.env.lyrics_visible,
         }
     }
@@ -1151,8 +1255,7 @@ impl Controller {
                 )
             }
             Hit::HeaderCell(_) | Hit::HeaderDivider(_) => {
-                let visible: Vec<listview::Col> =
-                    listview::columns_a().iter().map(|c| c.col).collect();
+                let visible: Vec<listview::Col> = self.u.columns().iter().map(|c| c.col).collect();
                 (MenuSource::Header, menus::header_context(&visible))
             }
             Hit::Art => {
@@ -1769,6 +1872,7 @@ impl Controller {
         }
         self.m.active = i;
         self.u.props_scroll = 0;
+        self.schedule_save();
         self.relayout(gfx);
         self.fx.art = true;
         self.redraw_all();
@@ -1851,13 +1955,18 @@ impl Controller {
         }
     }
 
-    /// Files loaded in the background: append to the active playlist; Open plays the
-    /// first one, Enqueue queues them (§16).
+    /// Files loaded in the background: appended to the active playlist (Open plays
+    /// the first one, Enqueue queues them, §16), inserted at a drop / paste
+    /// position, opened as a new tab, or fresh tags for tracks already shown.
     pub fn add_loaded(&mut self, gfx: &Gfx, loaded: Loaded) {
+        if loaded.mode == AddMode::Refresh {
+            self.refresh_tracks(loaded.tracks);
+            return;
+        }
         if let Some((path, reason)) = loaded.errors.first() {
             self.message(player::cannot_play(path, reason));
         }
-        if loaded.tracks.is_empty() {
+        if loaded.tracks.is_empty() && loaded.mode != AddMode::NewTab {
             return;
         }
         let ids: Vec<u32> = loaded
@@ -1865,26 +1974,50 @@ impl Controller {
             .into_iter()
             .map(|t| self.m.store.upsert(t))
             .collect();
-        let pl = self.m.active;
-        let Some(p) = self.m.playlists.get_mut(pl) else {
-            return;
-        };
-        let at = p.insert(p.len(), &ids);
         match loaded.mode {
-            AddMode::Open => {
-                if let Some(p) = self.m.playlists.get_mut(pl) {
-                    p.click(at);
-                }
-                self.play_row(gfx, at);
-            }
-            AddMode::Enqueue => {
-                for i in at..at + ids.len() {
-                    if self.m.queue_position(pl, i).is_none() {
-                        self.m.queue.push((pl, i));
+            AddMode::Insert { playlist, at } => {
+                if let Some(pl) = self.playlist_by_id(playlist) {
+                    if self.can_edit(pl) {
+                        self.insert_items(pl, at, &ids);
                     }
                 }
             }
-            AddMode::Add => {}
+            AddMode::NewTab => {
+                let name = loaded
+                    .source
+                    .as_deref()
+                    .and_then(|p| p.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Playlist".to_string());
+                self.new_playlist(gfx, &name, ids);
+            }
+            AddMode::Add | AddMode::Enqueue | AddMode::Open => {
+                let pl = self.editable_target(gfx);
+                let len = self.m.playlists.get(pl).map(|p| p.len()).unwrap_or(0);
+                let Some(at) = self.insert_items(pl, len, &ids) else {
+                    return;
+                };
+                match loaded.mode {
+                    AddMode::Open => {
+                        if let Some(p) = self.m.playlists.get_mut(pl) {
+                            p.click(at);
+                        }
+                        if pl != self.m.active {
+                            self.set_active_tab(gfx, pl);
+                        }
+                        self.play_row(gfx, at);
+                    }
+                    AddMode::Enqueue => {
+                        for i in at..at + ids.len() {
+                            if self.m.queue_position(pl, i).is_none() {
+                                self.m.queue.push((pl, i));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            AddMode::Refresh => {}
         }
         self.player.refresh_next(&self.m, &mut self.rng);
         self.relayout(gfx);
@@ -2025,17 +2158,12 @@ impl Controller {
                     self.set_active_tab(gfx, i);
                 }
             }
-            Cmd::NewPlaylist => {
-                let name = unique_name(&self.m, "New Playlist");
-                self.m
-                    .playlists
-                    .push(crate::playlist::model::Playlist::new(&name));
-                let i = self.m.playlists.len() - 1;
-                self.u.prepare(&self.m);
-                self.set_active_tab(gfx, i);
-                self.fx.platform.push(cmd);
+            Cmd::NewPlaylist => self.new_playlist(gfx, "New Playlist", Vec::new()),
+            _ => {
+                if !self.exec_edit(gfx, cmd) {
+                    self.fx.platform.push(cmd);
+                }
             }
-            _ => self.fx.platform.push(cmd),
         }
     }
 

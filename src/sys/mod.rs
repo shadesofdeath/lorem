@@ -4,12 +4,17 @@
 //! Media Foundation / WinHTTP / Shell / WinRT and the vendored C libraries behind
 //! safe Rust APIs. The rest of the crate is `#![deny(unsafe_code)]`.
 
+pub mod clipboard;
 pub mod com;
 pub mod d2d;
+pub mod dialogs;
+pub mod dragdrop;
 pub mod edit;
 pub mod process;
 pub mod registry;
+pub mod shell;
 pub mod sync;
+pub mod text;
 pub mod time;
 pub mod wasapi;
 pub mod wic;
@@ -74,4 +79,18 @@ pub(crate) fn wide(s: &str) -> Vec<u16> {
 pub(crate) fn from_wide(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])
+}
+
+/// UTF-16, NUL-terminated copy of an OS string. Unlike [`wide`] this is lossless for
+/// paths (file names may contain unpaired surrogates).
+pub(crate) fn wide_os(s: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// Path from a NUL-terminated (or full-length) UTF-16 buffer, without lossy conversion.
+pub(crate) fn path_from_wide(buf: &[u16]) -> std::path::PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    std::ffi::OsString::from_wide(&buf[..end]).into()
 }

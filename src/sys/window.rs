@@ -9,6 +9,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -233,6 +234,30 @@ pub enum Event {
     DisplayChange,
     QueryEndSession,
     EndSession(bool),
+    /// Files/folders dragged from Explorer entered a window registered with
+    /// [`super::dragdrop::register`]. `x`/`y` are client pixels. Return `Some(1)` to
+    /// accept the drop (copy cursor); anything else refuses it for now.
+    DragEnter {
+        paths: Vec<PathBuf>,
+        x: i32,
+        y: i32,
+    },
+    /// The drag moved over the window (client pixels). Only sent after a `DragEnter`
+    /// with files. `Some(1)` accepts at this point, any other `Some(_)` refuses;
+    /// `None` keeps the previous decision.
+    DragOver {
+        x: i32,
+        y: i32,
+    },
+    /// The drag left the window or was cancelled (no `Drop` follows).
+    DragLeave,
+    /// The files of the preceding `DragEnter` were dropped at `x`/`y` (client
+    /// pixels). Only sent while the drop is accepted; the return value is ignored.
+    Drop {
+        paths: Vec<PathBuf>,
+        x: i32,
+        y: i32,
+    },
     /// Result of a deferred task (see [`defer`]).
     Custom(Box<dyn Any>),
 }
@@ -245,6 +270,12 @@ impl std::fmt::Debug for Event {
             Event::MouseMove { x, y, .. } => write!(f, "MouseMove({x},{y})"),
             Event::Size { w, h, .. } => write!(f, "Size({w}x{h})"),
             Event::App { msg, .. } => write!(f, "App({msg})"),
+            Event::DragEnter { paths, x, y } => {
+                write!(f, "DragEnter({} paths, {x},{y})", paths.len())
+            }
+            Event::DragOver { x, y } => write!(f, "DragOver({x},{y})"),
+            Event::DragLeave => write!(f, "DragLeave"),
+            Event::Drop { paths, x, y } => write!(f, "Drop({} paths, {x},{y})", paths.len()),
             _ => write!(f, "Event"),
         }
     }
@@ -451,7 +482,10 @@ pub fn quit(code: i32) {
     unsafe { PostQuitMessage(code) }
 }
 
-fn dispatch(id: WindowId, ev: Event) -> Option<isize> {
+/// Delivers `ev` to the dispatcher. While the dispatcher is already running, the
+/// event is queued, delivered right after the outer handler returns, and `None` is
+/// returned (`Some(0)` for `Close`).
+pub(crate) fn dispatch(id: WindowId, ev: Event) -> Option<isize> {
     DISPATCH.with(|d| {
         let mut guard = match d.try_borrow_mut() {
             Ok(g) => g,

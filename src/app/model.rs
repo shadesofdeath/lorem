@@ -169,6 +169,60 @@ impl Model {
             .map(|k| k + 1)
     }
 
+    /// Item indices of playlist `pl` changed (`map[old] = new`, `None` = removed):
+    /// the playing item, the queue and the shuffle history follow.
+    pub fn remap_items(&mut self, pl: usize, map: &[Option<usize>]) {
+        let f = |i: usize| map.get(i).copied().flatten();
+        if let Some(n) = self.now.as_mut().filter(|n| n.playlist == Some(pl)) {
+            n.item = n.item.and_then(f);
+        }
+        self.queue = self
+            .queue
+            .iter()
+            .filter_map(|&(p, i)| {
+                if p == pl {
+                    f(i).map(|j| (p, j))
+                } else {
+                    Some((p, i))
+                }
+            })
+            .collect();
+        self.history = self
+            .history
+            .iter()
+            .filter_map(|&(p, i, id)| {
+                if p == pl {
+                    f(i).map(|j| (p, j, id))
+                } else {
+                    Some((p, i, id))
+                }
+            })
+            .collect();
+    }
+
+    /// Playlists were reordered, closed or inserted (`map[old] = new`, `None` = closed).
+    pub fn remap_playlists(&mut self, map: &[Option<usize>]) {
+        let f = |i: usize| map.get(i).copied().flatten();
+        if let Some(n) = self.now.as_mut() {
+            if let Some(p) = n.playlist {
+                n.playlist = f(p);
+                if n.playlist.is_none() {
+                    n.item = None;
+                }
+            }
+        }
+        self.queue = self
+            .queue
+            .iter()
+            .filter_map(|&(p, i)| f(p).map(|q| (q, i)))
+            .collect();
+        self.history = self
+            .history
+            .iter()
+            .filter_map(|&(p, i, id)| f(p).map(|q| (q, i, id)))
+            .collect();
+    }
+
     /// Total duration of a playlist in milliseconds.
     pub fn playlist_duration(&self, p: &Playlist) -> u64 {
         p.items

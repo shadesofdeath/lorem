@@ -3,28 +3,99 @@
 
 use super::args::{Args, Command};
 use super::commands::Cmd;
-use super::controller::{Controller, Effects, Tooltip};
+use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
 use super::loader::{AddMode, Loader};
 use super::model::{Model, PlayStatus};
 use super::player::Player;
 use crate::audio::engine::{Engine, Notifier};
 use crate::audio::output::OutputKind;
-use crate::config::Paths;
+use crate::config::{Paths, Settings, State};
 use crate::geom::{px, Rect};
 use crate::log_error;
 use crate::sys::d2d::{DrawOutcome, Gfx, HwndTarget};
+use crate::sys::dragdrop::{self, DropTarget};
+use crate::sys::edit::Edit;
 use crate::sys::window::{self, Event, Show, WindowId, WindowKind, WindowSpec};
+use crate::sys::{clipboard, dialogs, shell};
 use crate::ui::draw::{font, Ctx, W_REGULAR};
 use crate::ui::menu;
 use crate::ui::state::UiState;
 use crate::ui::theme::{SystemTheme, ThemeMode};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 /// `WM_APP` messages from background threads.
 pub const APP_AUDIO: u32 = 1;
 pub const APP_LOADED: u32 = 2;
+/// A modal dialog run from a deferred task finished.
+pub const APP_DIALOG: u32 = 3;
+
+/// What a file dialog returned.
+enum DialogResult {
+    /// Files / a folder to load.
+    Load(Vec<PathBuf>, AddMode),
+    /// Playlist files, each opened in a new tab.
+    Playlists(Vec<PathBuf>),
+    /// Export playlist `id` to a file (filter index: 0 M3U8, 1 M3U, 2 PLS).
+    Export {
+        id: u32,
+        path: PathBuf,
+        filter: usize,
+    },
+}
+
+/// "Audio files" / "Playlists" / "All files" filters of the open dialogs.
+fn open_filters() -> (String, Vec<(&'static str, String)>) {
+    let audio: Vec<String> = crate::tags::read::AUDIO_EXTENSIONS
+        .iter()
+        .map(|e| format!("*.{e}"))
+        .collect();
+    let playlists = "*.m3u8;*.m3u;*.pls".to_string();
+    let all = format!("{};{playlists}", audio.join(";"));
+    (
+        all.clone(),
+        vec![
+            ("Audio files and playlists", all),
+            ("Audio files", audio.join(";")),
+            ("Playlists", playlists),
+            ("All files", "*.*".to_string()),
+        ],
+    )
+}
+
+const PLAYLIST_FILTERS: &[(&str, &str)] = &[
+    ("M3U8 playlist (UTF-8)", "*.m3u8"),
+    ("M3U playlist", "*.m3u"),
+    ("PLS playlist", "*.pls"),
+];
+
+/// A file name for `name` (characters Windows forbids replaced).
+fn safe_file_name(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if "<>:\"/\\|?*".contains(c) || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let s = s.trim().trim_end_matches('.').to_string();
+    if s.is_empty() {
+        "Playlist".to_string()
+    } else {
+        s
+    }
+}
+
+/// Control id of the tab rename EDIT.
+const ID_RENAME: u16 = 100;
+const EN_KILLFOCUS: u16 = 0x0200;
+const VK_RETURN: u32 = 0x0D;
+const VK_ESCAPE: u32 = 0x1B;
 
 /// A borderless popup window (menu level or tooltip).
 struct Popup {
@@ -87,6 +158,17 @@ pub struct Gui {
     /// Set while an `APP_AUDIO` message is queued (coalesces engine wake-ups).
     audio_posted: Arc<AtomicBool>,
     loader: Loader,
+    /// Native EDIT for renaming tabs (created on first use, then shown / hidden).
+    rename_edit: Option<Edit>,
+    /// OLE drop target of the main window (revoked on destroy).
+    drop_target: Option<DropTarget>,
+    dialog_tx: Sender<DialogResult>,
+    dialog_rx: Receiver<DialogResult>,
+    /// Settings / state as last loaded or saved; `None` paths = nothing is saved
+    /// (demo fixture).
+    paths: Option<Paths>,
+    settings: Settings,
+    state: State,
 }
 
 impl Gui {
@@ -321,8 +403,142 @@ impl Gui {
                     p.win.invalidate();
                 }
             }
-            // Later phases: dialogs, shell, clipboard, playlist persistence …
+            Cmd::Open | Cmd::AddFiles => {
+                let mode = if cmd == Cmd::Open {
+                    AddMode::Open
+                } else {
+                    AddMode::Add
+                };
+                let title = if cmd == Cmd::Open {
+                    "Open"
+                } else {
+                    "Add files"
+                };
+                self.run_dialog(move |owner| {
+                    let (_, filters) = open_filters();
+                    let f: Vec<(&str, &str)> =
+                        filters.iter().map(|(n, s)| (*n, s.as_str())).collect();
+                    match dialogs::open_files(Some(owner), title, &f, true) {
+                        Ok(paths) if !paths.is_empty() => Some(DialogResult::Load(paths, mode)),
+                        Ok(_) => None,
+                        Err(e) => {
+                            log_error!("open dialog: {e}");
+                            None
+                        }
+                    }
+                });
+            }
+            Cmd::AddFolder => {
+                self.run_dialog(
+                    |owner| match dialogs::pick_folder(Some(owner), "Add folder") {
+                        Ok(Some(dir)) => Some(DialogResult::Load(vec![dir], AddMode::Add)),
+                        Ok(None) => None,
+                        Err(e) => {
+                            log_error!("folder dialog: {e}");
+                            None
+                        }
+                    },
+                )
+            }
+            Cmd::LoadPlaylist => self.run_dialog(|owner| {
+                let f = [("Playlists", "*.m3u8;*.m3u;*.pls"), ("All files", "*.*")];
+                match dialogs::open_files(Some(owner), "Load playlist", &f, true) {
+                    Ok(paths) if !paths.is_empty() => Some(DialogResult::Playlists(paths)),
+                    Ok(_) => None,
+                    Err(e) => {
+                        log_error!("load playlist dialog: {e}");
+                        None
+                    }
+                }
+            }),
+            Cmd::SavePlaylist | Cmd::SavePlaylistAs => {
+                let pl = if cmd == Cmd::SavePlaylistAs {
+                    self.ctl.command_tab()
+                } else {
+                    self.ctl.m.active
+                };
+                let Some(p) = self.ctl.m.playlists.get(pl) else {
+                    return;
+                };
+                let id = p.file_id;
+                let name = safe_file_name(&p.name);
+                self.run_dialog(move |owner| {
+                    match dialogs::save_file(
+                        Some(owner),
+                        "Save playlist",
+                        PLAYLIST_FILTERS,
+                        &name,
+                        "m3u8",
+                    ) {
+                        Ok(Some((path, filter))) => Some(DialogResult::Export { id, path, filter }),
+                        Ok(None) => None,
+                        Err(e) => {
+                            log_error!("save dialog: {e}");
+                            None
+                        }
+                    }
+                });
+            }
+            Cmd::ShowInExplorer => {
+                if let Some(path) = self.ctl.focused_file() {
+                    window::defer(Box::new(move || {
+                        if let Err(e) = shell::show_in_explorer(&path) {
+                            log_error!("show in explorer: {e}");
+                        }
+                        None
+                    }));
+                }
+            }
+            Cmd::Paste => match clipboard::get(self.main) {
+                Ok(c) => {
+                    let data = crate::app::controller::PasteData {
+                        files: c.files,
+                        text: c.text,
+                        private: c.private,
+                    };
+                    self.ctl.paste(&self.gfx, data);
+                }
+                Err(e) => log_error!("clipboard: {e}"),
+            },
+            // Later phases: preferences, tagging, lyrics, radio …
             _ => {}
+        }
+    }
+
+    /// Runs a modal dialog from a deferred task (outside the event dispatch, so the
+    /// window keeps painting) and hands its result back through `APP_DIALOG`.
+    fn run_dialog(&self, f: impl FnOnce(WindowId) -> Option<DialogResult> + 'static) {
+        let owner = self.main;
+        let tx = self.dialog_tx.clone();
+        window::defer(Box::new(move || {
+            let r = f(owner)?;
+            tx.send(r).ok()?;
+            Some((
+                owner,
+                Event::App {
+                    msg: APP_DIALOG,
+                    wparam: 0,
+                    lparam: 0,
+                },
+            ))
+        }));
+    }
+
+    fn dialog_done(&mut self) {
+        while let Ok(r) = self.dialog_rx.try_recv() {
+            match r {
+                DialogResult::Load(paths, mode) => self.loader.load(paths, mode),
+                DialogResult::Playlists(paths) => {
+                    for p in paths {
+                        self.loader.load(vec![p], AddMode::NewTab);
+                    }
+                }
+                DialogResult::Export { id, path, filter } => {
+                    if let Err(e) = self.ctl.export_playlist(id, &path, filter) {
+                        self.ctl.message(format!("Could not save playlist: {e}"));
+                    }
+                }
+            }
         }
     }
 
@@ -370,6 +586,37 @@ impl Gui {
         for cmd in fx.platform {
             self.platform(cmd);
         }
+        for (paths, mode) in fx.load {
+            self.loader.load(paths, mode);
+        }
+        if !fx.refresh.is_empty() {
+            self.loader.refresh(fx.refresh);
+        }
+        if let Some((playlist, tracks)) = fx.dead_check {
+            self.loader.check_dead(playlist, tracks);
+        }
+        if fx.save_state {
+            self.save_state();
+            self.save_settings();
+        }
+        if let Some(c) = fx.clipboard {
+            if let Err(e) = clipboard::set(self.main, &c.files, &c.text, Some(&c.private)) {
+                log_error!("clipboard: {e}");
+            }
+        }
+        match fx.inline_edit {
+            Some(InlineEdit::Show { rect, text }) => self.show_rename(rect, &text),
+            Some(InlineEdit::Hide) => {
+                if let Some(e) = &self.rename_edit {
+                    let had_focus = e.has_focus();
+                    e.show(false);
+                    if had_focus {
+                        self.main.focus();
+                    }
+                }
+            }
+            None => {}
+        }
         if let Some(text) = fx.alert {
             let owner = self.main;
             window::defer(Box::new(move || {
@@ -377,6 +624,82 @@ impl Gui {
                 None
             }));
         }
+    }
+
+    /// Writes `state.toml` (window placement + view + resume point) if it changed.
+    fn save_state(&mut self) {
+        let Some(paths) = &self.paths else {
+            return;
+        };
+        let mut st = self.ctl.state_out(&self.state);
+        let pl = self.main.placement();
+        if pl.rect.w > 0 && pl.rect.h > 0 {
+            st.window.set_rect(pl.rect, self.main.dpi());
+        }
+        st.window.maximized = pl.maximized;
+        if st != self.state {
+            match st.save(&paths.state_file()) {
+                Ok(()) => self.state = st,
+                Err(e) => log_error!("saving state: {e}"),
+            }
+        }
+    }
+
+    /// Writes `config.toml` if a setting changed in the window.
+    fn save_settings(&mut self) {
+        let Some(paths) = &self.paths else {
+            return;
+        };
+        let s = self.ctl.settings_out(&self.settings);
+        if s != self.settings {
+            match s.save(&paths.config_file()) {
+                Ok(()) => self.settings = s,
+                Err(e) => log_error!("saving settings: {e}"),
+            }
+        }
+    }
+
+    /// Exit: playlists (waiting for the writer), state and settings.
+    fn save_all(&mut self) {
+        self.ctl.save_playlists(true);
+        self.save_state();
+        self.save_settings();
+    }
+
+    fn show_rename(&mut self, rect: Rect, text: &str) {
+        let t = &self.ctl.u.t;
+        let font_px = (crate::ui::draw::BASE_PX * self.ctl.u.scale).round() as i32;
+        // A single-line EDIT draws its text at the top: size it to one line and
+        // centre it on the tab so the text stays where the label was.
+        let line_h = ((font_px as f32 * 1.4).round() as i32 + 2).min(rect.h);
+        let rect = Rect::new(rect.x, rect.y + (rect.h - line_h) / 2, rect.w, line_h);
+        self.main.set_child_edit_colors(t.text, t.control_bg);
+        if self.rename_edit.is_none() {
+            match Edit::create(self.main, ID_RENAME, rect, false, font_px) {
+                Ok(e) => {
+                    e.set_limit(255);
+                    self.rename_edit = Some(e);
+                }
+                Err(e) => {
+                    log_error!("rename box: {e}");
+                    return;
+                }
+            }
+        }
+        let dark = t.dark;
+        if let Some(e) = self.rename_edit.as_mut() {
+            e.set_font_px(font_px);
+            e.set_dark(dark);
+            e.set_rect(rect);
+            e.set_text(text);
+            e.select_all();
+            e.show(true);
+            e.focus();
+        }
+    }
+
+    fn rename_text(&self) -> Option<String> {
+        self.rename_edit.as_ref().map(|e| e.text())
     }
 
     /// Command-line commands (§16): files are loaded in the background.
@@ -517,7 +840,57 @@ impl Gui {
                 for l in self.loader.take() {
                     self.ctl.add_loaded(&self.gfx, l);
                 }
+                for d in self.loader.take_dead() {
+                    self.ctl.remove_dead(&self.gfx, d);
+                }
                 Some(0)
+            }
+            Event::DragEnter { paths, x, y } => Some(if self.ctl.drop_enter(&paths, x, y) {
+                1
+            } else {
+                0
+            }),
+            Event::DragOver { x, y } => Some(if self.ctl.drop_over(x, y) { 1 } else { 0 }),
+            Event::DragLeave => {
+                self.ctl.drop_leave();
+                Some(0)
+            }
+            Event::Drop { paths, x, y } => {
+                self.ctl.drop_files(&self.gfx, paths, x, y);
+                Some(0)
+            }
+            Event::App {
+                msg: APP_DIALOG, ..
+            } => {
+                self.dialog_done();
+                Some(0)
+            }
+            Event::EditKey { ctl, vk, .. }
+                if self.rename_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
+            {
+                match vk {
+                    VK_RETURN => {
+                        let text = self.rename_text();
+                        self.ctl.end_rename(&self.gfx, text);
+                        Some(0)
+                    }
+                    VK_ESCAPE => {
+                        self.ctl.end_rename(&self.gfx, None);
+                        Some(0)
+                    }
+                    _ => None,
+                }
+            }
+            Event::Command {
+                id: ID_RENAME,
+                code: EN_KILLFOCUS,
+                ..
+            } => {
+                if self.ctl.is_renaming() {
+                    let text = self.rename_text();
+                    self.ctl.end_rename(&self.gfx, text);
+                }
+                None
             }
             Event::SettingChange(s) => {
                 if s == "ImmersiveColorSet" || s.is_empty() {
@@ -532,6 +905,8 @@ impl Gui {
                 None
             }
             Event::Destroy => {
+                self.save_all();
+                self.drop_target = None;
                 window::quit(0);
                 None
             }
@@ -542,7 +917,7 @@ impl Gui {
     }
 }
 
-pub fn run(args: &Args, _paths: &Paths) -> i32 {
+pub fn run(args: &Args, paths: &Paths) -> i32 {
     let _ole = crate::sys::com::OleGuard::init();
     let gfx = match Gfx::new() {
         Ok(g) => g,
@@ -565,6 +940,30 @@ pub fn run(args: &Args, _paths: &Paths) -> i32 {
             return 1;
         }
     };
+    // Settings and state (§17.1, §8.1); the demo fixture neither reads nor writes them.
+    let saving = !args.fixture_demo;
+    let (settings, warnings) = if saving {
+        let r = Settings::load(&paths.config_file());
+        if r.needs_write {
+            if let Err(e) = r.settings.save(&paths.config_file()) {
+                log_error!("saving settings: {e}");
+            }
+        }
+        (r.settings, r.warnings)
+    } else {
+        (Settings::default(), Vec::new())
+    };
+    let state = if saving {
+        State::load(&paths.state_file())
+    } else {
+        State::default()
+    };
+    if let Some(rect) = state.window.rect() {
+        main.set_placement(window::Placement {
+            rect,
+            maximized: state.window.maximized,
+        });
+    }
     let m = if args.fixture_demo {
         Model::demo(PlayStatus::Playing)
     } else {
@@ -572,8 +971,22 @@ pub fn run(args: &Args, _paths: &Paths) -> i32 {
     };
     let mut u = UiState::new(ThemeMode::System, SystemTheme::read());
     u.set_scale(main.scale());
-    let software = matches!(args.render.as_deref(), Some("software"));
+    let software = match args.render.as_deref() {
+        Some(r) => r == "software",
+        None => settings.general.render == crate::config::settings::Render::Software,
+    };
     let mut ctl = Controller::new(m, u);
+    if saving {
+        ctl.apply_settings(&settings);
+        ctl.apply_state(&state);
+        ctl.set_persist(Persist::new(paths.clone()));
+        if let Some(msg) = ctl.restore_playlists() {
+            ctl.message(msg);
+        }
+        if let Some(w) = warnings.first() {
+            ctl.message(w.clone());
+        }
+    }
     ctl.menu_delay_ms = window::menu_show_delay_ms();
     ctl.wheel_lines = window::wheel_scroll_lines();
     // Audio engine: WASAPI, or the silent null output with LOREM_NULL_OUTPUT=1.
@@ -593,6 +1006,11 @@ pub fn run(args: &Args, _paths: &Paths) -> i32 {
             Err(e) => log_error!("audio engine: {e}"),
         }
     }
+    let resume =
+        (saving && settings.playback.resume && state.has_resume()).then(|| state.resume.clone());
+    let maximized = state.window.maximized;
+    let topmost = ctl.env.always_on_top;
+    let (dialog_tx, dialog_rx) = mpsc::channel();
     let mut gui = Gui {
         gfx,
         main,
@@ -604,15 +1022,37 @@ pub fn run(args: &Args, _paths: &Paths) -> i32 {
         tip_text: None,
         audio_posted,
         loader: Loader::new(Some((poster, APP_LOADED))),
+        rename_edit: None,
+        drop_target: None,
+        dialog_tx,
+        dialog_rx,
+        paths: saving.then(|| paths.clone()),
+        settings,
+        state,
     };
+    match dragdrop::register(main) {
+        Ok(t) => gui.drop_target = Some(t),
+        Err(e) => log_error!("drag and drop: {e}"),
+    }
     gui.apply_theme();
     let (w, h) = main.client_size();
     gui.update_menu_bounds();
     gui.relayout(w, h);
+    // Resume (§8.1): the same track at the same position, paused.
+    if let Some(r) = resume {
+        gui.ctl.resume(&r);
+    }
     gui.update_title();
     gui.run_commands(&args.commands);
+    if topmost {
+        main.set_topmost(true);
+    }
     window::set_dispatcher(Box::new(move |id, ev| gui.on_event(id, ev)));
-    main.show(Show::Normal);
+    main.show(if maximized {
+        Show::Maximized
+    } else {
+        Show::Normal
+    });
     let code = window::run_message_loop();
     window::clear_dispatcher();
     code

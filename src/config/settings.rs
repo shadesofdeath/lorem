@@ -1,0 +1,1473 @@
+//! `config.toml` (README §17.1): typed settings with the README defaults,
+//! lenient loading and atomic saving.
+//!
+//! [`Settings::load`] never fails. A missing file gives the defaults, a file
+//! that is not valid TOML is kept as `config.toml.bak`, missing keys take
+//! their defaults, and invalid values — unknown spellings, wrong types,
+//! numbers out of range — are replaced or clamped with a short warning each.
+
+use super::file;
+use serde::de::{MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io;
+use std::path::Path;
+use toml::{Table, Value};
+
+/// Inclusive `(min, max)` ranges of the numeric settings (README §8.1,
+/// §17.2); [`Settings::load`] clamps values outside them.
+pub mod limits {
+    /// `playback.volume_db`.
+    pub const VOLUME_DB: (f32, f32) = (-60.0, 0.0);
+    /// `playback.rg_preamp_db` and `playback.rg_preamp_untagged_db`.
+    pub const RG_PREAMP_DB: (f32, f32) = (-15.0, 15.0);
+    /// `playback.crossfade_s` (0 = off, gapless).
+    pub const CROSSFADE_S: (f32, f32) = (0.0, 10.0);
+    /// `playback.fade_ms` (pause/stop fade).
+    pub const FADE_MS: (u32, u32) = (0, 500);
+    /// `playback.speed`.
+    pub const SPEED: (f32, f32) = (0.5, 2.0);
+    /// `output.buffer_ms`.
+    pub const BUFFER_MS: (u32, u32) = (50, 500);
+    /// Each `dsp.eq_bands_db` value and `dsp.eq_preamp_db`.
+    pub const EQ_DB: (f32, f32) = (-12.0, 12.0);
+    /// Number of `dsp.eq_bands_db` values.
+    pub const EQ_BANDS: usize = 10;
+}
+
+/// Declares a closed set of string values: the enum plus `ALL`, `KEYS`,
+/// `as_str`, `parse` (surrounding spaces and ASCII case ignored), `Display`
+/// and serde impls. An unknown spelling is a deserialization error, which
+/// [`Settings::load`] turns into a warning and the default value.
+macro_rules! config_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $( $(#[$vmeta:meta])* $variant:ident = $key:literal, )+
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $( $(#[$vmeta])* $variant, )+
+        }
+
+        impl $name {
+            /// Every value, in schema order.
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+            /// The file spellings, in the order of `ALL`.
+            pub const KEYS: &'static [&'static str] = &[$($key),+];
+
+            /// The spelling written to the file.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $key,)+
+                }
+            }
+
+            /// Parses a file spelling; surrounding spaces and ASCII case are ignored.
+            pub fn parse(s: &str) -> Option<$name> {
+                let s = s.trim();
+                $name::ALL.iter().copied().find(|v| v.as_str().eq_ignore_ascii_case(s))
+            }
+        }
+
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl ::serde::Serialize for $name {
+            fn serialize<S: ::serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> ::serde::Deserialize<'de> for $name {
+            fn deserialize<D: ::serde::Deserializer<'de>>(d: D) -> Result<$name, D::Error> {
+                let s = <String as ::serde::Deserialize>::deserialize(d)?;
+                $name::parse(&s).ok_or_else(|| {
+                    <D::Error as ::serde::de::Error>::unknown_variant(&s, $name::KEYS)
+                })
+            }
+        }
+    };
+}
+pub(crate) use config_enum;
+
+config_enum! {
+    /// `general.language` (README §18): `auto` picks Turkish when the Windows
+    /// UI language is Turkish, English otherwise.
+    pub enum Language {
+        #[default]
+        Auto = "auto",
+        En = "en",
+        Tr = "tr",
+    }
+}
+
+config_enum! {
+    /// `general.layout`: classic = layout A, advanced = layout B. Same
+    /// spellings as `ui::state::LayoutKind::key`.
+    pub enum Layout {
+        #[default]
+        Classic = "classic",
+        Advanced = "advanced",
+    }
+}
+
+config_enum! {
+    /// `general.theme`: `system` follows the Windows app theme. Same
+    /// spellings as `ui::theme::ThemeMode::as_str`.
+    pub enum Theme {
+        #[default]
+        System = "system",
+        Light = "light",
+        Dark = "dark",
+    }
+}
+
+config_enum! {
+    /// `general.render`: Direct2D rendering on the GPU, in software, or chosen
+    /// by the app.
+    pub enum Render {
+        #[default]
+        Auto = "auto",
+        Hardware = "hardware",
+        Software = "software",
+    }
+}
+
+config_enum! {
+    /// `display.lyrics_font`: lyrics text size.
+    pub enum LyricsFont {
+        Small = "small",
+        #[default]
+        Medium = "medium",
+        Large = "large",
+    }
+}
+
+config_enum! {
+    /// `display.lyrics_align`: lyrics text alignment.
+    pub enum LyricsAlign {
+        #[default]
+        Left = "left",
+        Center = "center",
+        Right = "right",
+    }
+}
+
+config_enum! {
+    /// `display.tree_view`: grouping of the library tree (layout B).
+    pub enum TreeView {
+        #[default]
+        ArtistAlbum = "artist_album",
+        GenreArtistAlbum = "genre_artist_album",
+        YearAlbum = "year_album",
+        Folder = "folder",
+    }
+}
+
+config_enum! {
+    /// `playback.order` (README §8.1). Same spellings as
+    /// `app::model::Order::key`.
+    pub enum PlaybackOrder {
+        #[default]
+        Default = "default",
+        RepeatPlaylist = "repeat_playlist",
+        RepeatTrack = "repeat_track",
+        Shuffle = "shuffle",
+    }
+}
+
+config_enum! {
+    /// `playback.replaygain` (README §8.1): `smart` uses the album gain while
+    /// an album plays in order, the track gain otherwise.
+    pub enum ReplayGainMode {
+        Off = "off",
+        Track = "track",
+        Album = "album",
+        #[default]
+        Smart = "smart",
+    }
+}
+
+/// Every `config.toml` setting; `Settings::default()` is the README §17.1
+/// schema. Read with [`Settings::load`], write with [`Settings::save`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub general: GeneralSettings,
+    pub display: DisplaySettings,
+    pub playback: PlaybackSettings,
+    pub output: OutputSettings,
+    pub dsp: DspSettings,
+    pub library: LibrarySettings,
+    pub lyrics: LyricsSettings,
+    pub art: ArtSettings,
+    pub lastfm: LastFmSettings,
+    pub listenbrainz: ListenBrainzSettings,
+    pub discord: DiscordSettings,
+    pub shortcuts: Shortcuts,
+}
+
+/// `[general]`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralSettings {
+    pub language: Language,
+    pub layout: Layout,
+    pub theme: Theme,
+    pub minimize_to_tray: bool,
+    pub close_to_tray: bool,
+    /// Check GitHub for a newer release at most once a day (README §16).
+    pub check_updates: bool,
+    pub render: Render,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> GeneralSettings {
+        GeneralSettings {
+            language: Language::Auto,
+            layout: Layout::Classic,
+            theme: Theme::System,
+            minimize_to_tray: false,
+            close_to_tray: false,
+            check_updates: true,
+            render: Render::Auto,
+        }
+    }
+}
+
+/// `[display]`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplaySettings {
+    /// Playlist grouping format string (README §15).
+    pub group_format: String,
+    /// Focus and scroll to the playing track when it changes.
+    pub cursor_follows_playback: bool,
+    pub lyrics_font: LyricsFont,
+    pub lyrics_align: LyricsAlign,
+    pub tree_view: TreeView,
+}
+
+impl Default for DisplaySettings {
+    fn default() -> DisplaySettings {
+        DisplaySettings {
+            group_format: "%album artist% – %album%[ (%date%)]".to_owned(),
+            cursor_follows_playback: true,
+            lyrics_font: LyricsFont::Medium,
+            lyrics_align: LyricsAlign::Left,
+            tree_view: TreeView::ArtistAlbum,
+        }
+    }
+}
+
+/// `[playback]` (README §8.1)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaybackSettings {
+    pub order: PlaybackOrder,
+    /// Volume, dB ([`limits::VOLUME_DB`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub volume_db: f32,
+    pub replaygain: ReplayGainMode,
+    /// Preamp for files with ReplayGain tags, dB ([`limits::RG_PREAMP_DB`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub rg_preamp_db: f32,
+    /// Preamp for files without ReplayGain tags, dB ([`limits::RG_PREAMP_DB`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub rg_preamp_untagged_db: f32,
+    /// Lower the gain when the track peak would clip.
+    pub rg_prevent_clipping: bool,
+    /// Crossfade on automatic transitions, seconds; 0 = gapless
+    /// ([`limits::CROSSFADE_S`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub crossfade_s: f32,
+    /// Crossfade consecutive tracks of the same album too.
+    pub crossfade_same_album: bool,
+    /// Pause/stop fade, milliseconds ([`limits::FADE_MS`]).
+    pub fade_ms: u32,
+    /// Playback speed, pitch kept ([`limits::SPEED`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub speed: f32,
+    /// Reopen the last track, paused, on startup (`state.toml` `[resume]`).
+    pub resume: bool,
+}
+
+impl Default for PlaybackSettings {
+    fn default() -> PlaybackSettings {
+        PlaybackSettings {
+            order: PlaybackOrder::Default,
+            volume_db: -2.9,
+            replaygain: ReplayGainMode::Smart,
+            rg_preamp_db: 0.0,
+            rg_preamp_untagged_db: 0.0,
+            rg_prevent_clipping: true,
+            crossfade_s: 0.0,
+            crossfade_same_album: false,
+            fade_ms: 150,
+            speed: 1.0,
+            resume: true,
+        }
+    }
+}
+
+/// `[output]`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputSettings {
+    /// [`OutputSettings::DEFAULT_DEVICE`] follows the Windows default device;
+    /// anything else is a device id.
+    pub device: String,
+    /// WASAPI exclusive mode.
+    pub exclusive: bool,
+    /// Output buffer, milliseconds ([`limits::BUFFER_MS`]).
+    pub buffer_ms: u32,
+}
+
+impl OutputSettings {
+    /// The `device` value that follows the Windows default device.
+    pub const DEFAULT_DEVICE: &'static str = "default";
+
+    /// The chosen device id; `None` when following the default device (also
+    /// for an empty value).
+    pub fn device_id(&self) -> Option<&str> {
+        let id = self.device.trim();
+        (!id.is_empty() && !id.eq_ignore_ascii_case(Self::DEFAULT_DEVICE)).then_some(id)
+    }
+}
+
+impl Default for OutputSettings {
+    fn default() -> OutputSettings {
+        OutputSettings {
+            device: OutputSettings::DEFAULT_DEVICE.to_owned(),
+            exclusive: false,
+            buffer_ms: 100,
+        }
+    }
+}
+
+/// `[dsp]`
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DspSettings {
+    pub eq_enabled: bool,
+    /// Selected preset: a built-in name or a file in `eq\`.
+    pub eq_preset: String,
+    /// Band gains, dB, in the order of `audio::dsp::eq::BANDS_HZ`
+    /// ([`limits::EQ_DB`]).
+    #[serde(serialize_with = "ser_bands")]
+    pub eq_bands_db: [f32; limits::EQ_BANDS],
+    /// Equalizer preamp, dB ([`limits::EQ_DB`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub eq_preamp_db: f32,
+}
+
+impl Default for DspSettings {
+    fn default() -> DspSettings {
+        DspSettings {
+            eq_enabled: false,
+            eq_preset: "Flat".to_owned(),
+            eq_bands_db: [0.0; limits::EQ_BANDS],
+            eq_preamp_db: 0.0,
+        }
+    }
+}
+
+/// `[library]`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibrarySettings {
+    /// Library folders.
+    pub folders: Vec<String>,
+    /// Watch the folders for changes.
+    pub watch: bool,
+}
+
+impl Default for LibrarySettings {
+    fn default() -> LibrarySettings {
+        LibrarySettings {
+            folders: Vec::new(),
+            watch: true,
+        }
+    }
+}
+
+/// `[lyrics]`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LyricsSettings {
+    /// Look lyrics up on LRCLIB.
+    pub lrclib: bool,
+    /// Global lyrics folder; empty = none.
+    pub global_folder: String,
+    /// Fetch the next track's lyrics ahead of time.
+    pub prefetch_next: bool,
+}
+
+impl Default for LyricsSettings {
+    fn default() -> LyricsSettings {
+        LyricsSettings {
+            lrclib: true,
+            global_folder: String::new(),
+            prefetch_next: true,
+        }
+    }
+}
+
+/// `[art]`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArtSettings {
+    /// Search album art online.
+    pub online: bool,
+    /// Disk cache size limit, MB.
+    pub cache_mb: u32,
+}
+
+impl Default for ArtSettings {
+    fn default() -> ArtSettings {
+        ArtSettings {
+            online: true,
+            cache_mb: 200,
+        }
+    }
+}
+
+/// `[lastfm]` (README §16)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastFmSettings {
+    pub enabled: bool,
+    /// Empty = the key built in at compile time, if any.
+    pub api_key: String,
+    pub api_secret: String,
+    /// Set once the user has authorized Lorem.
+    pub session_key: String,
+}
+
+/// `[listenbrainz]` (README §16)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ListenBrainzSettings {
+    pub enabled: bool,
+    pub token: String,
+}
+
+/// `[discord]` (README §16)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscordSettings {
+    pub enabled: bool,
+    /// Rich Presence stays off while this is empty.
+    pub client_id: String,
+}
+
+/// `[shortcuts]`: user key bindings (README §16, §17.2). Each chord is a key
+/// of the table; `global` lists the global hotkeys:
+///
+/// ```toml
+/// [shortcuts]
+/// "Ctrl+O" = "file.open"
+/// global = ["Ctrl+Alt+P:playback.playpause"]
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shortcuts {
+    /// Key chord → command id (`"Ctrl+O"` → `"file.open"`). A chord named
+    /// `global` cannot be stored (the key is taken) and is skipped on save.
+    pub keys: BTreeMap<String, String>,
+    /// Global hotkeys, each `"Chord:command"`; see [`Shortcuts::global_bindings`].
+    pub global: Vec<String>,
+}
+
+/// The `[shortcuts]` key that holds the global hotkeys.
+const GLOBAL_KEY: &str = "global";
+
+impl Shortcuts {
+    /// The global hotkeys as `(chord, command)`. The command follows the last
+    /// `:`, so a chord may contain one; malformed entries are skipped.
+    pub fn global_bindings(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        self.global.iter().filter_map(|entry| split_global(entry))
+    }
+}
+
+/// Splits `"Ctrl+Alt+P:playback.playpause"` into chord and command.
+fn split_global(entry: &str) -> Option<(&str, &str)> {
+    let (chord, command) = entry.rsplit_once(':')?;
+    let (chord, command) = (chord.trim(), command.trim());
+    (!chord.is_empty() && !command.is_empty()).then_some((chord, command))
+}
+
+impl Serialize for Shortcuts {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(None)?;
+        for (chord, command) in self.keys.iter().filter(|(chord, _)| *chord != GLOBAL_KEY) {
+            map.serialize_entry(chord, command)?;
+        }
+        map.serialize_entry(GLOBAL_KEY, &self.global)?;
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Shortcuts {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Shortcuts, D::Error> {
+        struct ShortcutsVisitor;
+
+        impl<'de> Visitor<'de> for ShortcutsVisitor {
+            type Value = Shortcuts;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a table of key chords and command ids")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Shortcuts, A::Error> {
+                let mut out = Shortcuts::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == GLOBAL_KEY {
+                        out.global = map.next_value()?;
+                    } else {
+                        let command: String = map.next_value()?;
+                        out.keys.insert(key, command);
+                    }
+                }
+                Ok(out)
+            }
+        }
+
+        d.deserialize_map(ShortcutsVisitor)
+    }
+}
+
+/// What [`Settings::load`] found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadResult {
+    pub settings: Settings,
+    /// Short English messages for the status bar; empty for a clean file.
+    pub warnings: Vec<String>,
+    /// The caller should [`Settings::save`]: the file was missing, corrupt
+    /// (now `config.toml.bak`) or lacked keys. Invalid values alone leave it
+    /// `false`, so the user's text stays until they fix it or a setting
+    /// changes.
+    pub needs_write: bool,
+}
+
+impl LoadResult {
+    fn defaults(warnings: Vec<String>, needs_write: bool) -> LoadResult {
+        LoadResult {
+            settings: Settings::default(),
+            warnings,
+            needs_write,
+        }
+    }
+}
+
+/// First line of a saved `config.toml`.
+const HEADER: &str = "# Lorem settings. A missing or invalid value falls back to its default.\n\n";
+
+/// The `[shortcuts]` section: free-form chord keys, so keys are not checked
+/// against the schema.
+const SHORTCUTS: &str = "shortcuts";
+
+impl Settings {
+    /// Reads `config.toml`; never fails.
+    ///
+    /// - missing file → defaults, `needs_write`;
+    /// - unreadable file (locked, a folder, …) → defaults and a warning, the
+    ///   file is left alone;
+    /// - not UTF-8 / not TOML → the file is renamed to `config.toml.bak`
+    ///   (replacing an older one), defaults, `needs_write`;
+    /// - missing sections or keys → their defaults, `needs_write`;
+    /// - unknown keys, invalid values, out-of-range numbers → ignored,
+    ///   defaulted or clamped, one warning each.
+    pub fn load(path: &Path) -> LoadResult {
+        let name = file::display_name(path, "config.toml");
+        let bytes = match file::read(path) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return LoadResult::defaults(Vec::new(), true),
+            Err(e) => {
+                let warning = format!("{name} could not be read ({e}); defaults used");
+                return LoadResult::defaults(vec![warning], false);
+            }
+        };
+        if let Some(doc) = file::parse(&bytes) {
+            return Settings::from_table(doc);
+        }
+        let bak = file::with_suffix(path, ".bak");
+        match std::fs::rename(path, &bak) {
+            Ok(()) => {
+                let bak_name = file::display_name(&bak, "config.toml.bak");
+                let warning = format!("{name} was invalid; defaults restored (backup: {bak_name})");
+                LoadResult::defaults(vec![warning], true)
+            }
+            Err(e) => {
+                // Without a backup the file must not be overwritten.
+                let warning = format!("{name} was invalid; defaults used (backup failed: {e})");
+                LoadResult::defaults(vec![warning], false)
+            }
+        }
+    }
+
+    /// Writes every key, sections in schema order, atomically
+    /// (`config.toml.tmp` then a rename); creates the folder when missing.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let body = toml::to_string(self).map_err(io::Error::other)?;
+        file::write_atomic(path, &format!("{HEADER}{body}"))
+    }
+
+    /// Checks a parsed document against the schema and deserializes it.
+    fn from_table(mut doc: Table) -> LoadResult {
+        let schema = schema();
+        let mut warnings = Vec::new();
+        let mut needs_write = false;
+
+        doc.retain(|name, value| {
+            if schema.contains_key(name) {
+                return true;
+            }
+            warnings.push(if value.is_table() {
+                format!("unknown section [{name}] ignored")
+            } else {
+                format!("unknown setting {name} ignored")
+            });
+            false
+        });
+        for (name, defaults) in &schema {
+            match doc.get(name) {
+                None => {
+                    needs_write = true;
+                    continue;
+                }
+                Some(section) if !section.is_table() => {
+                    warnings.push(format!("[{name}] is not a table; defaults used"));
+                    doc.remove(name);
+                    needs_write = true;
+                    continue;
+                }
+                Some(_) => {}
+            }
+            if name == SHORTCUTS {
+                continue;
+            }
+            let (Some(Value::Table(section)), Value::Table(defaults)) =
+                (doc.get_mut(name), defaults)
+            else {
+                continue;
+            };
+            if defaults.keys().any(|key| !section.contains_key(key)) {
+                needs_write = true;
+            }
+            section.retain(|key, _| {
+                let known = defaults.contains_key(key);
+                if !known {
+                    warnings.push(format!("unknown setting {name}.{key} ignored"));
+                }
+                known
+            });
+        }
+
+        for rule in RANGES {
+            let default = schema.get(rule.0).and_then(|s| s.get(rule.1));
+            clamp_number(&mut doc, default, rule, &mut warnings);
+        }
+        fix_bands(&mut doc, &mut warnings);
+        file::drop_invalid::<Settings>(&mut doc, |section, key, value| {
+            warnings.push(invalid_value(&schema, section, key, value));
+        });
+
+        let mut settings = match Settings::deserialize(Value::Table(doc)) {
+            Ok(settings) => settings,
+            Err(e) => {
+                // Unreachable after `drop_invalid`; never overwrite the file then.
+                warnings.push(format!(
+                    "settings not applied ({}); defaults used",
+                    e.message()
+                ));
+                needs_write = false;
+                Settings::default()
+            }
+        };
+        settings.shortcuts.global.retain(|entry| {
+            let ok = split_global(entry).is_some();
+            if !ok {
+                warnings.push(format!(
+                    "shortcuts.global: \"{entry}\" is not \"Chord:command\"; ignored"
+                ));
+            }
+            ok
+        });
+        LoadResult {
+            settings,
+            warnings,
+            needs_write,
+        }
+    }
+}
+
+/// `Settings::default()` as a TOML table: the reference for key presence and
+/// value types.
+fn schema() -> Table {
+    Table::try_from(Settings::default()).unwrap_or_default()
+}
+
+/// A numeric key and its inclusive range: `(section, key, (min, max))`.
+type Rule = (&'static str, &'static str, (f64, f64));
+
+const fn float_range(r: (f32, f32)) -> (f64, f64) {
+    (r.0 as f64, r.1 as f64)
+}
+
+const fn int_range(r: (u32, u32)) -> (f64, f64) {
+    (r.0 as f64, r.1 as f64)
+}
+
+/// The clamped numeric keys (`dsp.eq_bands_db` has its own pass).
+const RANGES: [Rule; 9] = [
+    ("playback", "volume_db", float_range(limits::VOLUME_DB)),
+    (
+        "playback",
+        "rg_preamp_db",
+        float_range(limits::RG_PREAMP_DB),
+    ),
+    (
+        "playback",
+        "rg_preamp_untagged_db",
+        float_range(limits::RG_PREAMP_DB),
+    ),
+    ("playback", "crossfade_s", float_range(limits::CROSSFADE_S)),
+    ("playback", "fade_ms", int_range(limits::FADE_MS)),
+    ("playback", "speed", float_range(limits::SPEED)),
+    ("output", "buffer_ms", int_range(limits::BUFFER_MS)),
+    ("dsp", "eq_preamp_db", float_range(limits::EQ_DB)),
+    ("art", "cache_mb", int_range((0, u32::MAX))),
+];
+
+/// Clamps a numeric `section.key` into its range, keeping the TOML type of
+/// its `default` (integer keys are rounded). NaN takes the default; other
+/// types are left to the type check.
+fn clamp_number(doc: &mut Table, default: Option<&Value>, rule: Rule, warnings: &mut Vec<String>) {
+    let (section, key, (min, max)) = rule;
+    let Some(value) = doc.get_mut(section).and_then(|s| s.get_mut(key)) else {
+        return;
+    };
+    let x = match *value {
+        Value::Integer(i) => i as f64,
+        Value::Float(f) => f,
+        _ => return,
+    };
+    if x.is_nan() {
+        warnings.push(format!("{section}.{key}: not a number; default used"));
+        if let Some(default) = default {
+            *value = default.clone();
+        }
+        return;
+    }
+    let clamped = x.clamp(min, max);
+    if clamped != x {
+        warnings.push(format!(
+            "{section}.{key} clamped to {} (range {} to {})",
+            fmt_num(clamped),
+            fmt_num(min),
+            fmt_num(max)
+        ));
+    }
+    *value = match default {
+        Some(Value::Integer(_)) => Value::Integer(clamped.round() as i64),
+        _ => Value::Float(clamped),
+    };
+}
+
+/// Clamps every `dsp.eq_bands_db` value and pads (with 0) or truncates the
+/// list to [`limits::EQ_BANDS`] values; a non-list is left to the type check.
+fn fix_bands(doc: &mut Table, warnings: &mut Vec<String>) {
+    let Some(Value::Array(values)) = doc.get_mut("dsp").and_then(|s| s.get_mut("eq_bands_db"))
+    else {
+        return;
+    };
+    let (min, max) = float_range(limits::EQ_DB);
+    let (mut clamped, mut invalid) = (false, false);
+    for value in values.iter_mut() {
+        let x = match *value {
+            Value::Integer(i) => i as f64,
+            Value::Float(f) if !f.is_nan() => f,
+            _ => {
+                invalid = true;
+                0.0
+            }
+        };
+        let c = x.clamp(min, max);
+        clamped |= c != x;
+        *value = Value::Float(c);
+    }
+    if invalid {
+        warnings.push("dsp.eq_bands_db: values that are not numbers set to 0".to_owned());
+    }
+    if clamped {
+        warnings.push(format!(
+            "dsp.eq_bands_db values clamped (range {} to {})",
+            fmt_num(min),
+            fmt_num(max)
+        ));
+    }
+    if values.len() != limits::EQ_BANDS {
+        warnings.push(format!(
+            "dsp.eq_bands_db: expected {} values, got {}",
+            limits::EQ_BANDS,
+            values.len()
+        ));
+        values.resize(limits::EQ_BANDS, Value::Float(0.0));
+    }
+}
+
+/// The warning for a value that `file::drop_invalid` removed.
+fn invalid_value(schema: &Table, section: &str, key: Option<&str>, value: &Value) -> String {
+    let Some(key) = key else {
+        return format!("[{section}] is invalid; defaults used");
+    };
+    let problem = match (schema.get(section).and_then(|s| s.get(key)), value) {
+        (None, _) => return format!("{section}.{key}: invalid value ignored"),
+        (Some(Value::String(_)), Value::String(s)) => format!("unknown value \"{s}\""),
+        (Some(Value::String(_)), _) => "expected text".to_owned(),
+        (Some(Value::Boolean(_)), v) if !v.is_bool() => "expected true or false".to_owned(),
+        (Some(Value::Integer(_) | Value::Float(_)), v) if !(v.is_integer() || v.is_float()) => {
+            "expected a number".to_owned()
+        }
+        (Some(Value::Array(_)), v) if !v.is_array() => "expected a list".to_owned(),
+        _ => "invalid value".to_owned(),
+    };
+    format!("{section}.{key}: {problem}; default used")
+}
+
+/// A number as shown in warnings: whole numbers without a fraction, others
+/// at `f32` precision (every float setting is an `f32`).
+fn fmt_num(x: f64) -> String {
+    if x.fract() == 0.0 && x.abs() < 1e15 {
+        format!("{}", x as i64)
+    } else {
+        format!("{}", x as f32)
+    }
+}
+
+/// Serializes an `f32` through its shortest decimal form, so `-2.9` is
+/// written as `-2.9` (toml widens `f32` to `-2.9000000953674316` otherwise).
+fn ser_f32<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_f64(widen(*v))
+}
+
+fn ser_bands<S: Serializer>(v: &[f32; limits::EQ_BANDS], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(v.iter().map(|&b| widen(b)))
+}
+
+fn widen(v: f32) -> f64 {
+    v.to_string().parse().unwrap_or(f64::from(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::file::TempDir;
+
+    /// README §17.1 example schema, verbatim.
+    const README_SCHEMA: &str = r##"[general]
+language = "auto"            # auto | en | tr
+layout = "classic"           # classic | advanced
+theme = "system"             # system | light | dark
+minimize_to_tray = false
+close_to_tray = false
+check_updates = true
+render = "auto"              # auto | hardware | software
+
+[display]
+group_format = "%album artist% – %album%[ (%date%)]"
+cursor_follows_playback = true
+lyrics_font = "medium"       # small | medium | large
+lyrics_align = "left"
+tree_view = "artist_album"   # artist_album | genre_artist_album | year_album | folder
+
+[playback]
+order = "default"
+volume_db = -2.9
+replaygain = "smart"         # off | track | album | smart
+rg_preamp_db = 0.0
+rg_preamp_untagged_db = 0.0
+rg_prevent_clipping = true
+crossfade_s = 0.0
+crossfade_same_album = false
+fade_ms = 150
+speed = 1.0
+resume = true
+
+[output]
+device = "default"           # default | cihaz kimliği
+exclusive = false
+buffer_ms = 100
+
+[dsp]
+eq_enabled = false
+eq_preset = "Flat"
+eq_bands_db = [0,0,0,0,0,0,0,0,0,0]
+eq_preamp_db = 0.0
+
+[library]
+folders = []
+watch = true
+
+[lyrics]
+lrclib = true
+global_folder = ""
+prefetch_next = true
+
+[art]
+online = true
+cache_mb = 200
+
+[lastfm]
+enabled = false
+api_key = ""
+api_secret = ""
+session_key = ""
+
+[listenbrainz]
+enabled = false
+token = ""
+
+[discord]
+enabled = false
+client_id = ""
+
+[shortcuts]
+# "Ctrl+O" = "file.open"  … bütün komut kimlikleri; global = ["Ctrl+Alt+P:playback.playpause"]
+"##;
+
+    const SECTIONS: [&str; 12] = [
+        "general",
+        "display",
+        "playback",
+        "output",
+        "dsp",
+        "library",
+        "lyrics",
+        "art",
+        "lastfm",
+        "listenbrainz",
+        "discord",
+        "shortcuts",
+    ];
+
+    fn from_text(text: &str) -> LoadResult {
+        Settings::from_table(toml::from_str(text).expect("valid TOML"))
+    }
+
+    fn has_warning(r: &LoadResult, start: &str, part: &str) -> bool {
+        r.warnings
+            .iter()
+            .any(|w| w.starts_with(start) && w.contains(part))
+    }
+
+    #[test]
+    fn readme_schema_is_the_default() {
+        let r = from_text(README_SCHEMA);
+        assert_eq!(r.settings, Settings::default());
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert!(!r.needs_write, "every schema key is in the README block");
+    }
+
+    #[test]
+    fn readme_schema_copy_is_verbatim() {
+        let readme = include_str!("../../README.md").replace("\r\n", "\n");
+        assert!(readme.contains(&format!("```toml\n{README_SCHEMA}```\n")));
+    }
+
+    #[test]
+    fn schema_sections_in_order() {
+        let text = toml::to_string(&Settings::default()).expect("serialize");
+        let mut last = 0;
+        for section in SECTIONS {
+            let at = text
+                .find(&format!("[{section}]\n"))
+                .unwrap_or_else(|| panic!("[{section}] missing"));
+            assert!(at >= last, "[{section}] out of order");
+            last = at;
+        }
+        let schema = schema();
+        assert_eq!(schema.len(), SECTIONS.len());
+        for (section, key, _) in RANGES {
+            assert!(schema[section].get(key).is_some(), "{section}.{key}");
+        }
+    }
+
+    #[test]
+    fn save_writes_every_key_and_round_trips() {
+        let dir = TempDir::new("settings-round-trip");
+        let path = dir.path("config.toml");
+        let s = Settings {
+            general: GeneralSettings {
+                language: Language::Tr,
+                layout: Layout::Advanced,
+                theme: Theme::Dark,
+                minimize_to_tray: true,
+                close_to_tray: true,
+                check_updates: false,
+                render: Render::Software,
+            },
+            display: DisplaySettings {
+                group_format: "%artist% – \"%album%\"".to_owned(),
+                cursor_follows_playback: false,
+                lyrics_font: LyricsFont::Large,
+                lyrics_align: LyricsAlign::Center,
+                tree_view: TreeView::GenreArtistAlbum,
+            },
+            playback: PlaybackSettings {
+                order: PlaybackOrder::RepeatTrack,
+                volume_db: -12.5,
+                replaygain: ReplayGainMode::Album,
+                rg_preamp_db: 3.5,
+                rg_preamp_untagged_db: -6.1,
+                rg_prevent_clipping: false,
+                crossfade_s: 2.5,
+                crossfade_same_album: true,
+                fade_ms: 300,
+                speed: 1.25,
+                resume: false,
+            },
+            output: OutputSettings {
+                device: "{0.0.0.00000000}.{9a2c-41}".to_owned(),
+                exclusive: true,
+                buffer_ms: 250,
+            },
+            dsp: DspSettings {
+                eq_enabled: true,
+                eq_preset: "Bass boost".to_owned(),
+                eq_bands_db: [7.0, 6.0, 4.5, 2.5, 1.0, 0.0, 0.0, 0.1, -0.3, -12.0],
+                eq_preamp_db: -4.0,
+            },
+            library: LibrarySettings {
+                folders: vec![r"C:\Music".to_owned(), r"D:\Müzik\Arşiv".to_owned()],
+                watch: false,
+            },
+            lyrics: LyricsSettings {
+                lrclib: false,
+                global_folder: r"C:\Lyrics".to_owned(),
+                prefetch_next: false,
+            },
+            art: ArtSettings {
+                online: false,
+                cache_mb: 0,
+            },
+            lastfm: LastFmSettings {
+                enabled: true,
+                api_key: "key".to_owned(),
+                api_secret: "secret".to_owned(),
+                session_key: "session".to_owned(),
+            },
+            listenbrainz: ListenBrainzSettings {
+                enabled: true,
+                token: "token".to_owned(),
+            },
+            discord: DiscordSettings {
+                enabled: true,
+                client_id: "1234".to_owned(),
+            },
+            shortcuts: Shortcuts {
+                keys: BTreeMap::from([
+                    ("Ctrl+O".to_owned(), "file.open".to_owned()),
+                    ("Shift+Del".to_owned(), String::new()),
+                ]),
+                global: vec!["Ctrl+Alt+P:playback.playpause".to_owned()],
+            },
+        };
+
+        s.save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.starts_with("# "), "header comment");
+        assert!(!dir.path("config.toml.tmp").exists());
+        let written: Table = toml::from_str(&text).expect("saved file is TOML");
+        for (section, keys) in schema() {
+            let Value::Table(keys) = keys else {
+                panic!("[{section}] is a table");
+            };
+            for key in keys.keys() {
+                assert!(written[&section].get(key).is_some(), "{section}.{key}");
+            }
+        }
+        // f32 values keep their short form.
+        for line in [
+            "volume_db = -12.5",
+            "rg_preamp_untagged_db = -6.1",
+            "eq_bands_db = [7.0, 6.0, 4.5, 2.5, 1.0, 0.0, 0.0, 0.1, -0.3, -12.0]",
+            "\"Ctrl+O\" = \"file.open\"",
+            "global = [\"Ctrl+Alt+P:playback.playpause\"]",
+        ] {
+            assert!(text.contains(line), "{line:?} in\n{text}");
+        }
+
+        let r = Settings::load(&path);
+        assert_eq!(r.settings, s);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert!(!r.needs_write);
+
+        // The defaults survive a round trip too, `volume_db = -2.9` included.
+        Settings::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("volume_db = -2.9\n"), "{text}");
+        assert!(text.contains("[shortcuts]\nglobal = []"), "{text}");
+        let r = Settings::load(&path);
+        assert_eq!(r.settings, Settings::default());
+        assert!(r.warnings.is_empty() && !r.needs_write);
+    }
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let dir = TempDir::new("settings-missing");
+        let r = Settings::load(&dir.path("config.toml"));
+        assert_eq!(r, LoadResult::defaults(Vec::new(), true));
+    }
+
+    #[test]
+    fn missing_keys_are_filled() {
+        let r = from_text("[playback]\nvolume_db = -10\n\n[shortcuts]\n");
+        let mut want = Settings::default();
+        want.playback.volume_db = -10.0;
+        assert_eq!(r.settings, want);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert!(r.needs_write);
+
+        let r = from_text("");
+        assert_eq!(r.settings, Settings::default());
+        assert!(r.warnings.is_empty() && r.needs_write);
+
+        // Complete but for one key.
+        let full = README_SCHEMA.replace("watch = true\n", "");
+        let r = from_text(&full);
+        assert_eq!(r.settings, Settings::default());
+        assert!(r.warnings.is_empty() && r.needs_write);
+    }
+
+    #[test]
+    fn corrupt_file_is_backed_up() {
+        let dir = TempDir::new("settings-corrupt");
+        let path = dir.path("config.toml");
+        let bak = dir.path("config.toml.bak");
+        std::fs::write(&bak, "old backup").expect("write");
+        std::fs::write(&path, "[general\nlanguage = ").expect("write");
+        let r = Settings::load(&path);
+        assert_eq!(r.settings, Settings::default());
+        assert_eq!(
+            r.warnings,
+            ["config.toml was invalid; defaults restored (backup: config.toml.bak)"]
+        );
+        assert!(r.needs_write);
+        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&bak).expect("read"),
+            "[general\nlanguage = "
+        );
+
+        // Not UTF-8 counts as corrupt too.
+        std::fs::write(&path, b"[general]\nlanguage = \"\xFF\"\n").expect("write");
+        let r = Settings::load(&path);
+        assert_eq!(r.warnings.len(), 1);
+        assert!(r.needs_write && !path.exists() && bak.exists());
+
+        // Saving afterwards gives a clean file.
+        r.settings.save(&path).expect("save");
+        let r = Settings::load(&path);
+        assert!(r.warnings.is_empty() && !r.needs_write);
+    }
+
+    #[test]
+    fn unreadable_file_is_left_alone() {
+        let dir = TempDir::new("settings-unreadable");
+        let path = dir.path("config.toml");
+        std::fs::create_dir(&path).expect("a folder in place of the file");
+        let r = Settings::load(&path);
+        assert_eq!(r.settings, Settings::default());
+        assert_eq!(r.warnings.len(), 1);
+        assert!(r.warnings[0].starts_with("config.toml could not be read"));
+        assert!(!r.needs_write);
+        assert!(path.is_dir() && !dir.path("config.toml.bak").exists());
+    }
+
+    #[test]
+    fn out_of_range_numbers_are_clamped() {
+        let r = from_text(
+            "[playback]\nvolume_db = -80\nrg_preamp_db = 20.5\nrg_preamp_untagged_db = -16\n\
+             crossfade_s = 12\nfade_ms = -5\nspeed = 2.5\n\
+             [output]\nbuffer_ms = 1000\n\
+             [dsp]\neq_bands_db = [13, -13, 1.5, 0, 0, 0, 0, 0, 0, 0, 4, 5]\neq_preamp_db = -20.0\n\
+             [art]\ncache_mb = -1\n",
+        );
+        let p = &r.settings.playback;
+        assert_eq!(
+            (p.volume_db, p.rg_preamp_db, p.rg_preamp_untagged_db),
+            (-60.0, 15.0, -15.0)
+        );
+        assert_eq!((p.crossfade_s, p.fade_ms, p.speed), (10.0, 0, 2.0));
+        assert_eq!(r.settings.output.buffer_ms, 500);
+        assert_eq!(
+            r.settings.dsp.eq_bands_db,
+            [12.0, -12.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(r.settings.dsp.eq_preamp_db, -12.0);
+        assert_eq!(r.settings.art.cache_mb, 0);
+        for key in [
+            "playback.volume_db",
+            "playback.rg_preamp_db",
+            "playback.rg_preamp_untagged_db",
+            "playback.crossfade_s",
+            "playback.fade_ms",
+            "playback.speed",
+            "output.buffer_ms",
+            "dsp.eq_preamp_db",
+            "art.cache_mb",
+        ] {
+            assert!(
+                has_warning(&r, key, " clamped to "),
+                "{key}: {:?}",
+                r.warnings
+            );
+        }
+        assert!(has_warning(
+            &r,
+            "playback.volume_db",
+            "clamped to -60 (range -60 to 0)"
+        ));
+        assert!(has_warning(&r, "dsp.eq_bands_db", "clamped"));
+        assert!(has_warning(
+            &r,
+            "dsp.eq_bands_db",
+            "expected 10 values, got 12"
+        ));
+        assert_eq!(r.warnings.len(), 11, "{:?}", r.warnings);
+
+        let r = from_text(
+            "[playback]\nspeed = 0.1\nvolume_db = nan\nfade_ms = 200.4\n\
+             [output]\nbuffer_ms = 10\n\
+             [dsp]\neq_bands_db = [1, -2.5, 'x']\n",
+        );
+        let p = &r.settings.playback;
+        assert_eq!((p.speed, p.volume_db, p.fade_ms), (0.5, -2.9, 200));
+        assert_eq!(r.settings.output.buffer_ms, 50);
+        assert_eq!(
+            r.settings.dsp.eq_bands_db,
+            [1.0, -2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        assert!(has_warning(
+            &r,
+            "playback.speed",
+            "clamped to 0.5 (range 0.5 to 2)"
+        ));
+        assert!(has_warning(&r, "playback.volume_db", "not a number"));
+        assert!(has_warning(&r, "output.buffer_ms", "clamped to 50"));
+        assert!(has_warning(&r, "dsp.eq_bands_db", "not numbers"));
+        assert!(has_warning(&r, "dsp.eq_bands_db", "got 3"));
+        assert_eq!(r.warnings.len(), 5, "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn unknown_enum_values_fall_back() {
+        let r = from_text(
+            "[general]\ntheme = \"blue\"\nlanguage = \" TR \"\nlayout = \"Advanced\"\n\
+             [display]\nlyrics_align = \"center\"\ntree_view = \"year\"\n\
+             [playback]\norder = \"random\"\nreplaygain = \"off\"\n",
+        );
+        let s = &r.settings;
+        assert_eq!(s.general.theme, Theme::System);
+        assert_eq!(s.general.language, Language::Tr);
+        assert_eq!(s.general.layout, Layout::Advanced);
+        assert_eq!(s.display.lyrics_align, LyricsAlign::Center);
+        assert_eq!(s.display.tree_view, TreeView::ArtistAlbum);
+        assert_eq!(s.playback.order, PlaybackOrder::Default);
+        assert_eq!(s.playback.replaygain, ReplayGainMode::Off);
+        let mut warnings = r.warnings.clone();
+        warnings.sort();
+        assert_eq!(
+            warnings,
+            [
+                "display.tree_view: unknown value \"year\"; default used",
+                "general.theme: unknown value \"blue\"; default used",
+                "playback.order: unknown value \"random\"; default used",
+            ]
+        );
+    }
+
+    #[test]
+    fn wrong_types_fall_back() {
+        let r = from_text(
+            "[general]\ncheck_updates = \"yes\"\n\
+             [playback]\nvolume_db = \"loud\"\nfade_ms = 200.0\n\
+             [output]\ndevice = 5\n\
+             [library]\nfolders = 'C:\\Music'\n\
+             [dsp]\neq_bands_db = 3\n",
+        );
+        let s = &r.settings;
+        let d = Settings::default();
+        assert_eq!(s.general.check_updates, d.general.check_updates);
+        assert_eq!(s.playback.volume_db, d.playback.volume_db);
+        assert_eq!(s.playback.fade_ms, 200);
+        assert_eq!(s.output.device, "default");
+        assert!(s.library.folders.is_empty());
+        assert_eq!(s.dsp.eq_bands_db, d.dsp.eq_bands_db);
+        assert!(has_warning(
+            &r,
+            "general.check_updates",
+            "expected true or false"
+        ));
+        assert!(has_warning(&r, "playback.volume_db", "expected a number"));
+        assert!(has_warning(&r, "output.device", "expected text"));
+        assert!(has_warning(&r, "library.folders", "expected a list"));
+        assert!(has_warning(&r, "dsp.eq_bands_db", "expected a list"));
+        assert_eq!(r.warnings.len(), 5, "{:?}", r.warnings);
+
+        let r = from_text("general = 5\n[library]\nfolders = [1]\n");
+        assert_eq!(r.settings, Settings::default());
+        assert!(has_warning(&r, "[general]", "not a table"));
+        assert!(has_warning(&r, "library.folders", "invalid value"));
+        assert!(r.needs_write);
+    }
+
+    #[test]
+    fn unknown_keys_and_sections_are_reported() {
+        let r = from_text("volume = 3\n[general]\nthemes = \"dark\"\n[bogus]\nx = 1\n");
+        assert_eq!(r.settings, Settings::default());
+        let mut warnings = r.warnings.clone();
+        warnings.sort();
+        assert_eq!(
+            warnings,
+            [
+                "unknown section [bogus] ignored",
+                "unknown setting general.themes ignored",
+                "unknown setting volume ignored",
+            ]
+        );
+    }
+
+    #[test]
+    fn shortcuts_parse_and_round_trip() {
+        let r = from_text(
+            "[shortcuts]\n\"Ctrl+O\" = \"file.open\"\n\"Ctrl+Shift+:\" = \"view.lyrics\"\n\
+             Delete = \"\"\nF5 = 5\n\
+             global = [\"Ctrl+Alt+P:playback.playpause\", \"Ctrl+::playback.next\", \"broken\"]\n",
+        );
+        let sc = &r.settings.shortcuts;
+        assert_eq!(sc.keys.len(), 3);
+        assert_eq!(sc.keys["Ctrl+O"], "file.open");
+        assert_eq!(sc.keys["Ctrl+Shift+:"], "view.lyrics");
+        assert_eq!(sc.keys["Delete"], "");
+        assert_eq!(
+            sc.global_bindings().collect::<Vec<_>>(),
+            [
+                ("Ctrl+Alt+P", "playback.playpause"),
+                ("Ctrl+:", "playback.next")
+            ]
+        );
+        assert_eq!(sc.global.len(), 2);
+        assert!(has_warning(&r, "shortcuts.F5", "invalid value ignored"));
+        assert!(has_warning(&r, "shortcuts.global", "\"broken\""));
+        assert_eq!(r.warnings.len(), 2, "{:?}", r.warnings);
+
+        // toml 0.8 round trip, chords that need quoting included; a chord
+        // named `global` cannot be stored and is skipped.
+        let mut s = Settings {
+            shortcuts: sc.clone(),
+            ..Settings::default()
+        };
+        s.shortcuts
+            .keys
+            .insert("global".to_owned(), "skipped".to_owned());
+        let text = toml::to_string(&s).expect("serialize");
+        let back: Settings = toml::from_str(&text).expect("deserialize");
+        s.shortcuts.keys.remove("global");
+        assert_eq!(back, s);
+
+        // `global` must hold a list.
+        let r = from_text("[shortcuts]\nglobal = \"Ctrl+P:x\"\n");
+        assert!(r.settings.shortcuts.global.is_empty());
+        assert!(has_warning(&r, "shortcuts.global", "expected a list"));
+    }
+
+    fn check_enum<T: Copy + PartialEq + fmt::Debug + fmt::Display>(
+        all: &[T],
+        keys: &[&str],
+        as_str: fn(T) -> &'static str,
+        parse: fn(&str) -> Option<T>,
+    ) {
+        assert_eq!(all.len(), keys.len());
+        for (&v, &key) in all.iter().zip(keys) {
+            assert_eq!(as_str(v), key);
+            assert_eq!(v.to_string(), key);
+            assert_eq!(parse(key), Some(v));
+            assert_eq!(parse(&format!(" {} ", key.to_uppercase())), Some(v));
+        }
+        assert_eq!(parse("bogus"), None);
+        assert_eq!(parse(""), None);
+    }
+
+    #[test]
+    fn enum_spellings() {
+        check_enum(
+            Language::ALL,
+            Language::KEYS,
+            Language::as_str,
+            Language::parse,
+        );
+        check_enum(Layout::ALL, Layout::KEYS, Layout::as_str, Layout::parse);
+        check_enum(Theme::ALL, Theme::KEYS, Theme::as_str, Theme::parse);
+        check_enum(Render::ALL, Render::KEYS, Render::as_str, Render::parse);
+        check_enum(
+            LyricsFont::ALL,
+            LyricsFont::KEYS,
+            LyricsFont::as_str,
+            LyricsFont::parse,
+        );
+        check_enum(
+            LyricsAlign::ALL,
+            LyricsAlign::KEYS,
+            LyricsAlign::as_str,
+            LyricsAlign::parse,
+        );
+        check_enum(
+            TreeView::ALL,
+            TreeView::KEYS,
+            TreeView::as_str,
+            TreeView::parse,
+        );
+        check_enum(
+            PlaybackOrder::ALL,
+            PlaybackOrder::KEYS,
+            PlaybackOrder::as_str,
+            PlaybackOrder::parse,
+        );
+        check_enum(
+            ReplayGainMode::ALL,
+            ReplayGainMode::KEYS,
+            ReplayGainMode::as_str,
+            ReplayGainMode::parse,
+        );
+        assert_eq!(
+            PlaybackOrder::KEYS,
+            ["default", "repeat_playlist", "repeat_track", "shuffle"]
+        );
+        assert_eq!(
+            TreeView::KEYS,
+            ["artist_album", "genre_artist_album", "year_album", "folder"]
+        );
+    }
+
+    #[test]
+    fn output_device_id() {
+        let mut o = OutputSettings::default();
+        assert_eq!(o.device_id(), None);
+        o.device = " Default ".to_owned();
+        assert_eq!(o.device_id(), None);
+        o.device = String::new();
+        assert_eq!(o.device_id(), None);
+        o.device = "{0.0.0.00000000}.{abc}".to_owned();
+        assert_eq!(o.device_id(), Some("{0.0.0.00000000}.{abc}"));
+    }
+}

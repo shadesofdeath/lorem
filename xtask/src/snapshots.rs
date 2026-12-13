@@ -3,6 +3,7 @@
 //! that drive the input controller with real mouse / keyboard sequences.
 
 use lorem::app::args;
+use lorem::app::commands::Cmd;
 use lorem::app::controller::Controller;
 use lorem::sys::com::ComGuard;
 use lorem::sys::d2d::Gfx;
@@ -105,6 +106,108 @@ fn stop_button(c: &mut Controller, g: &Gfx) {
     c.mouse_move(g, 700, 700, Mods::NONE);
 }
 
+/// Phase 5: rows 1–2 selected and dragged (button still down) to the gap after row 6.
+fn row_drag(c: &mut Controller, g: &Gfx) {
+    click(c, g, 700, row(1), Mods::NONE);
+    click(c, g, 700, row(2), SHIFT);
+    c.mouse_move(g, 700, row(1), Mods::NONE);
+    c.mouse_down(g, MouseButton::Left, 700, row(1), Mods::NONE, false);
+    c.mouse_move(g, 700, row(1) + 10, Mods::NONE);
+    c.mouse_move(g, 700, row(6) + 5, Mods::NONE);
+}
+
+/// Phase 5: the same drag released — the rows moved.
+fn rows_moved(c: &mut Controller, g: &Gfx) {
+    row_drag(c, g);
+    c.mouse_up(g, MouseButton::Left, 700, row(6) + 5, Mods::NONE);
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+/// Phase 5: the Album header dragged before Artist (button still down).
+fn header_drag(c: &mut Controller, g: &Gfx) {
+    let cols = lorem::ui::widgets::listview::layout_columns(c.f.header, c.u.columns(), c.u.scale);
+    let album = cols.get(4).map(|(_, r)| *r).unwrap_or_default();
+    let artist = cols.get(3).map(|(_, r)| *r).unwrap_or_default();
+    let y = album.y + album.h / 2;
+    c.mouse_move(g, album.x + album.w / 2, y, Mods::NONE);
+    c.mouse_down(
+        g,
+        MouseButton::Left,
+        album.x + album.w / 2,
+        y,
+        Mods::NONE,
+        false,
+    );
+    c.mouse_move(g, album.x + album.w / 2 - 20, y, Mods::NONE);
+    c.mouse_move(g, artist.x + 12, y, Mods::NONE);
+}
+
+/// Phase 5: Date, Codec and Bitrate shown; Artist narrowed by its divider.
+fn more_columns(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::widgets::listview::Col;
+    for col in [Col::Date, Col::Codec, Col::Bitrate] {
+        if let Some(k) = Col::OPTIONAL.iter().position(|&o| o == col) {
+            c.exec(g, Cmd::ToggleColumn(k as u8));
+        }
+    }
+    let cols = lorem::ui::widgets::listview::layout_columns(c.f.header, c.u.columns(), c.u.scale);
+    let artist = cols.get(3).map(|(_, r)| *r).unwrap_or_default();
+    let (x, y) = (artist.right() - 1, artist.y + artist.h / 2);
+    c.mouse_move(g, x, y, Mods::NONE);
+    c.mouse_down(g, MouseButton::Left, x, y, Mods::NONE, false);
+    c.mouse_move(g, x - 50, y, Mods::NONE);
+    c.mouse_up(g, MouseButton::Left, x - 50, y, Mods::NONE);
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+/// Phase 5: the header menu after showing Date (checked).
+fn header_menu(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::widgets::listview::Col;
+    if let Some(k) = Col::OPTIONAL.iter().position(|&o| o == Col::Date) {
+        c.exec(g, Cmd::ToggleColumn(k as u8));
+    }
+    right_click(c, g, 500, 88);
+}
+
+/// Phase 5: the first tab dragged past the second (released).
+fn tab_dragged(c: &mut Controller, g: &Gfx) {
+    let a = c.f.tabs.first().copied().unwrap_or_default();
+    let b = c.f.tabs.get(1).copied().unwrap_or_default();
+    let y = a.y + a.h / 2;
+    c.mouse_move(g, a.x + a.w / 2, y, Mods::NONE);
+    c.mouse_down(g, MouseButton::Left, a.x + a.w / 2, y, Mods::NONE, false);
+    c.mouse_move(g, a.x + a.w / 2 + 10, y, Mods::NONE);
+    c.mouse_move(g, b.x + b.w * 3 / 4, y, Mods::NONE);
+    c.mouse_up(g, MouseButton::Left, b.x + b.w * 3 / 4, y, Mods::NONE);
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+/// Clicks the header cell of `col` `times` times.
+fn click_header(c: &mut Controller, g: &Gfx, col: lorem::ui::widgets::listview::Col, times: usize) {
+    use lorem::ui::widgets::listview::layout_columns;
+    let cells = layout_columns(c.f.header, c.u.columns(), c.u.scale);
+    let Some((_, r)) = cells.into_iter().find(|(k, _)| *k == col) else {
+        return;
+    };
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    for _ in 0..times {
+        c.mouse_move(g, x, y, Mods::NONE);
+        c.mouse_down(g, MouseButton::Left, x, y, Mods::NONE, false);
+        c.mouse_up(g, MouseButton::Left, x, y, Mods::NONE);
+    }
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+/// Phase 5: header click sorted the playlist by artist (ascending indicator).
+fn sorted_by_artist(c: &mut Controller, g: &Gfx) {
+    click_header(c, g, lorem::ui::widgets::listview::Col::Artist, 1);
+}
+
+/// Phase 5: second click on Title: descending.
+fn sorted_by_title_desc(c: &mut Controller, g: &Gfx) {
+    click_header(c, g, lorem::ui::widgets::listview::Col::Title, 2);
+}
+
 /// (file name, matrix entry it starts from, script).
 pub const SCRIPTS: &[(&str, &str, Script)] = &[
     (
@@ -133,6 +236,21 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
     ("a-light-script-queue", "a-light-playing", queued),
     ("a-dark-script-queue", "a-dark-playing", queued),
     ("a-light-script-stop", "a-light-playing", stop_button),
+    ("a-light-script-row-drag", "a-light-playing", row_drag),
+    ("a-dark-script-row-drag", "a-dark-playing", row_drag),
+    ("a-light-script-rows-moved", "a-light-playing", rows_moved),
+    ("a-light-script-header-drag", "a-light-playing", header_drag),
+    ("a-dark-script-header-drag", "a-dark-playing", header_drag),
+    ("a-light-script-columns", "a-light-playing", more_columns),
+    ("a-dark-script-columns", "a-dark-playing", more_columns),
+    ("a-light-script-header-menu", "a-light-playing", header_menu),
+    ("a-light-script-tab-dragged", "a-light-playing", tab_dragged),
+    ("a-light-script-sorted", "a-light-playing", sorted_by_artist),
+    (
+        "a-dark-script-sorted-desc",
+        "a-dark-playing",
+        sorted_by_title_desc,
+    ),
 ];
 
 pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {

@@ -382,6 +382,51 @@ impl Player {
         out.track_changed = true;
     }
 
+    /// Item indices of playlist `pl` changed (`map[old] = new`, `None` = removed).
+    pub fn remap_items(&mut self, pl: usize, map: &[Option<usize>]) {
+        let f = |i: usize| map.get(i).copied().flatten();
+        let fix = |e: &mut Entry| {
+            if e.pl == Some(pl) {
+                e.item = e.item.and_then(f);
+            }
+        };
+        self.cur.iter_mut().for_each(fix);
+        self.pending.iter_mut().for_each(fix);
+        self.recent.iter_mut().for_each(fix);
+        self.failed = self
+            .failed
+            .iter()
+            .filter_map(|&(p, i)| {
+                if p == pl {
+                    f(i).map(|j| (p, j))
+                } else {
+                    Some((p, i))
+                }
+            })
+            .collect();
+    }
+
+    /// Playlists moved or closed (`map[old] = new`, `None` = closed).
+    pub fn remap_playlists(&mut self, map: &[Option<usize>]) {
+        let f = |i: usize| map.get(i).copied().flatten();
+        let fix = |e: &mut Entry| {
+            if let Some(p) = e.pl {
+                e.pl = f(p);
+                if e.pl.is_none() {
+                    e.item = None;
+                }
+            }
+        };
+        self.cur.iter_mut().for_each(fix);
+        self.pending.iter_mut().for_each(fix);
+        self.recent.iter_mut().for_each(fix);
+        self.failed = self
+            .failed
+            .iter()
+            .filter_map(|&(p, i)| f(p).map(|q| (q, i)))
+            .collect();
+    }
+
     /// Applies the engine position to the model; true when the shown second changed.
     pub fn tick(&mut self, m: &mut Model, now_ms: u64) -> bool {
         let (Some(b), Some(cur)) = (self.backend.as_ref(), self.cur) else {
