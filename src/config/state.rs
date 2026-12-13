@@ -31,6 +31,44 @@ pub struct State {
     /// `[prefs]`: Preferences values the §17.1 `config.toml` schema has no key
     /// for (§17.2).
     pub prefs: PrefsState,
+    /// `[custom_layout]`: the custom layout (Faz 20); left out while unset.
+    #[serde(skip_serializing_if = "CustomLayoutState::is_empty")]
+    pub custom_layout: CustomLayoutState,
+}
+
+/// `[custom_layout]`: the panel of each place of the custom layout (`library`,
+/// `art`, `properties`, `lyrics`, or empty for none), the playlist rows
+/// (`compact` / `detailed`), the column widths and upper panel heights in
+/// 96-DPI units, and whether its lyrics panel is shown (Faz 20).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomLayoutState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_top: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_bottom: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_top: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_bottom: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub density: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_w: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_w: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_top_h: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_top_h: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lyrics: Option<bool>,
+}
+
+impl CustomLayoutState {
+    fn is_empty(&self) -> bool {
+        *self == CustomLayoutState::default()
+    }
 }
 
 config_enum! {
@@ -386,6 +424,38 @@ mod tests {
             State::log_level(&dir.path("missing.toml")),
             crate::util::log::Level::Info
         );
+    }
+
+    #[test]
+    fn custom_layout_section_round_trips() {
+        let dir = TempDir::new("state-custom-layout");
+        let path = dir.path("state.toml");
+        // Unset: no section at all.
+        State::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("custom_layout"), "{text}");
+        let s = State {
+            custom_layout: CustomLayoutState {
+                left_top: Some("lyrics".into()),
+                left_bottom: Some(String::new()),
+                right_top: Some("library".into()),
+                right_bottom: Some("art".into()),
+                density: Some("compact".into()),
+                left_w: Some(320),
+                right_w: Some(260),
+                left_top_h: Some(200),
+                right_top_h: Some(250),
+                lyrics: Some(false),
+            },
+            ..State::default()
+        };
+        s.save(&path).expect("save");
+        assert_eq!(State::load(&path), s);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("[custom_layout]"), "{text}");
+        // Files written before the section existed read as unset.
+        std::fs::write(&path, "[view]\nstatus_bar = false\n").expect("write");
+        assert!(State::load(&path).custom_layout.is_empty());
     }
 
     #[test]

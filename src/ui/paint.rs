@@ -2,10 +2,11 @@
 
 use super::art;
 use super::draw::{Ctx, W_SEMIBOLD};
-use super::frame::{tab_labels, Frame};
+use super::frame::{tab_labels, Frame, LibraryRects, LyricsRects};
 use super::hit::Hit;
 use super::icons;
 use super::layout_b;
+use super::layout_c;
 use super::state::{LayoutKind, Pane, UiState};
 use super::widgets::listview::{self, ListStyle, ListView, ScrollState};
 use super::widgets::toolbar::{self, BtnState, ThumbState, ToolbarView};
@@ -127,32 +128,24 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
     if let Some(a) = &f.a {
         c.fill(a.side, t.chrome_bg);
         art::draw_panel(&cx, a.art, a.art_image, u.art.as_ref());
-        let sel_tracks: Vec<&crate::library::track::TrackInfo> = m
-            .active_playlist()
-            .map(|p| {
-                p.selected()
-                    .into_iter()
-                    .filter_map(|i| p.items.get(i))
-                    .filter_map(|id| m.track(*id))
-                    .map(|a| a.as_ref())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let rows = props::rows(&sel_tracks);
+        let rows = props::rows(&selected_tracks(m));
         props::draw(&cx, a.props, &rows, u.props_scroll);
     }
     if let Some(b) = &f.b {
-        paint_library_pane(&cx, u, b);
+        paint_library_pane(&cx, u, &LibraryRects::of_b(b));
         paint_right_pane(&cx, m, u, b);
         c.fill(b.playlist_area, t.surface);
+    }
+    if let Some(r) = &f.c {
+        paint_custom(&cx, m, u, r);
     }
 
     // Tabs.
     let tab_style = match u.layout {
         LayoutKind::Classic => tabs::TabStyle::A,
-        LayoutKind::Advanced => tabs::TabStyle::B,
+        LayoutKind::Advanced | LayoutKind::Custom => tabs::TabStyle::B,
     };
-    let thin = u.layout == LayoutKind::Advanced;
+    let thin = u.layout.flat();
     let tl = tab_labels(m);
     let tab_hover = match u.hover {
         Hit::Tab(i) => Some(i),
@@ -178,9 +171,12 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         c.vline(lf.right() - 1, lf.y, lf.h, t.line);
         c.hline(lf.x, lf.bottom() - 1, lf.w, t.line);
     }
-    // B: the header background continues above the scrollbar.
-    if let Some(b) = &f.b {
-        let hp = b.header_pad;
+    // B and custom: the header background continues above the scrollbar.
+    let header_pad =
+        f.b.as_ref()
+            .map(|b| b.header_pad)
+            .or_else(|| f.c.as_ref().map(|c| c.header_pad));
+    if let Some(hp) = header_pad {
         c.fill(hp, t.header_bg);
         c.hline(hp.x, hp.bottom() - 1, hp.w, t.line_header);
     }
@@ -191,7 +187,11 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         let art = |k: u64| -> Option<&PixelImage> { u.thumb(k) };
         let style = if thin {
             ListStyle {
-                group: listview::GroupStyle::B,
+                group: if u.detailed_rows() {
+                    listview::GroupStyle::B
+                } else {
+                    listview::GroupStyle::A
+                },
                 scrollbar_w: layout_b::SCROLLBAR,
                 thin_scrollbar: true,
                 secondary_numbers: true,
@@ -281,10 +281,24 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
     }
 }
 
-/// Layout B library pane: search box and tree on `surface`.
-fn paint_library_pane(cx: &Ctx, u: &UiState, b: &layout_b::Rects) {
+/// The tracks selected in the active playlist (the Properties panel).
+fn selected_tracks(m: &Model) -> Vec<&crate::library::track::TrackInfo> {
+    m.active_playlist()
+        .map(|p| {
+            p.selected()
+                .into_iter()
+                .filter_map(|i| p.items.get(i))
+                .filter_map(|id| m.track(*id))
+                .map(|a| a.as_ref())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Library pane (layout B, custom layout): search box and tree on `surface`.
+fn paint_library_pane(cx: &Ctx, u: &UiState, b: &LibraryRects) {
     let t = cx.t;
-    cx.c.fill(b.library, t.surface);
+    cx.c.fill(b.area, t.surface);
     controls::draw_search_frame(cx, b.search, u.search_focused && u.window_focused);
     cx.icon(icons::SEARCH, b.search_icon, t.text_secondary);
     if !u.native_search && !u.tree_search.is_empty() {
@@ -312,15 +326,52 @@ fn paint_right_pane(cx: &Ctx, m: &Model, u: &UiState, b: &layout_b::Rects) {
     let t = cx.t;
     cx.c.fill(b.right, t.surface);
     cx.c.fill(b.hsplit, t.chrome_bg);
+    paint_flat_art(cx, u, b.art, b.art_image);
+    let _ = m;
+    paint_lyrics_panel(cx, u, &LyricsRects::of_b(b));
+}
+
+/// Custom layout (Faz 20): the columns on `surface`, the splitters between
+/// their panels, then every panel shown.
+fn paint_custom(cx: &Ctx, m: &Model, u: &UiState, r: &layout_c::Rects) {
+    let t = cx.t;
+    cx.c.fill(r.left, t.surface);
+    cx.c.fill(r.right, t.surface);
+    cx.c.fill(r.hsplit_left, t.chrome_bg);
+    cx.c.fill(r.hsplit_right, t.chrome_bg);
+    if !r.library.is_empty() {
+        paint_library_pane(cx, u, &LibraryRects::of_c(r));
+    }
+    if !r.art.is_empty() {
+        paint_flat_art(cx, u, r.art, r.art_image);
+    }
+    if !r.props.is_empty() {
+        let rows = props::rows(&selected_tracks(m));
+        props::draw(cx, r.props, &rows, u.props_scroll);
+    }
+    if !r.lyrics_header.is_empty() {
+        paint_lyrics_panel(cx, u, &LyricsRects::of_c(r));
+    }
+    cx.c.fill(r.playlist_area, t.surface);
+}
+
+/// Album art on a flat pane (layout B, custom layout).
+fn paint_flat_art(cx: &Ctx, u: &UiState, art: Rect, image: Rect) {
+    let t = cx.t;
     match u.art.as_ref() {
-        Some(img) => cx.c.image(img, art::fit_square(img, b.art_image)),
+        Some(img) => cx.c.image(img, art::fit_square(img, image)),
         None => cx.c.text(
             crate::t!("panel.no_album_art"),
-            b.art,
+            art,
             &cx.style(t.text_secondary).align(Align::Center),
         ),
     }
-    let lh = b.lyrics_header;
+}
+
+/// The lyrics header (title, source label) over the lyrics body.
+fn paint_lyrics_panel(cx: &Ctx, u: &UiState, l: &LyricsRects) {
+    let t = cx.t;
+    let lh = l.header;
     let pad = cx.px(10);
     let text_r = Rect::new(lh.x + pad, lh.y, (lh.w - 2 * pad).max(0), lh.h - 1);
     if lh.h <= 0 {
@@ -339,6 +390,5 @@ fn paint_right_pane(cx: &Ctx, m: &Model, u: &UiState, b: &layout_b::Rects) {
         );
     }
     cx.c.hline(lh.x, lh.bottom() - 1, lh.w, t.line);
-    let _ = m;
-    crate::ui::lyrics::paint(cx, b.lyrics_text, &u.lyrics);
+    crate::ui::lyrics::paint(cx, l.text, &u.lyrics);
 }

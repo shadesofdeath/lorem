@@ -11,6 +11,7 @@ use super::dialogs::autoplaylist::AutoplaylistDialog;
 use super::dialogs::column::CustomColumnDialog;
 use super::dialogs::equalizer::{EqState, EqualizerDialog};
 use super::dialogs::format::{self as format_dlg, FormatDialog};
+use super::dialogs::layout::LayoutDialog;
 use super::dialogs::location::LocationDialog;
 use super::dialogs::lyrics_editor::LyricsEditorDialog;
 use super::dialogs::lyrics_search::{LyricsSearchDialog, SearchInit};
@@ -240,6 +241,7 @@ pub struct Gui {
     search: Option<SearchWindow>,
     auto_dlg: Option<AutoplaylistDialog>,
     column_dlg: Option<CustomColumnDialog>,
+    layout_dlg: Option<LayoutDialog>,
     prefs: Option<PrefsWindow>,
     props: Option<PropertiesWindow>,
     format: Option<FormatDialog>,
@@ -315,6 +317,8 @@ enum DialogKind {
     Auto,
     /// The custom column window (Faz 19).
     Column,
+    /// The Customize Layout window (Faz 20).
+    Layout,
     Prefs,
     /// The Preferences window's combo lists.
     PrefsPopup,
@@ -362,11 +366,7 @@ impl Gui {
         if t.is_stream() {
             return None;
         }
-        let image = match (&self.ctl.f.a, &self.ctl.f.b) {
-            (Some(a), _) => a.art_image,
-            (None, Some(b)) => b.art_image,
-            (None, None) => return None,
-        };
+        let (_, image) = self.ctl.f.art()?;
         let px = image.w.max(image.h);
         if px <= 0 {
             return None;
@@ -400,10 +400,10 @@ impl Gui {
         }
     }
 
-    /// Asks for the thumbnails of the B group headers in view that are not loaded
-    /// (§7.5; at most 64 kept, the newest first).
+    /// Asks for the thumbnails of the cover group headers in view that are not
+    /// loaded (§7.5; at most 64 kept, the newest first).
     fn request_thumbs(&mut self) {
-        if self.ctl.u.layout != crate::ui::state::LayoutKind::Advanced {
+        if !self.ctl.u.detailed_rows() {
             return;
         }
         let Some(loader) = self.art.as_ref() else {
@@ -473,8 +473,8 @@ impl Gui {
             self.invalidate_art();
         }
         if thumbs {
-            if let Some(b) = &self.ctl.f.b {
-                self.main.invalidate_rect(b.playlist_area);
+            if let Some(r) = self.ctl.f.playlist_pane() {
+                self.main.invalidate_rect(r);
             }
         }
         if panel || thumbs {
@@ -509,11 +509,8 @@ impl Gui {
     }
 
     fn invalidate_art(&self) {
-        if let Some(a) = &self.ctl.f.a {
-            self.main.invalidate_rect(a.art);
-        }
-        if let Some(b) = &self.ctl.f.b {
-            self.main.invalidate_rect(b.art);
+        if let Some((r, _)) = self.ctl.f.art() {
+            self.main.invalidate_rect(r);
         }
     }
 
@@ -616,10 +613,10 @@ impl Gui {
         self.ctl.write_tags(batch);
     }
 
-    /// Shows the search box EDIT over layout B's search frame (creating it on
-    /// first use) or hides it in layout A.
+    /// Shows the search box EDIT over the library panel's search frame (layout B,
+    /// custom layout; created on first use) or hides it without one.
     fn sync_search(&mut self) {
-        let Some(b) = self.ctl.f.b.as_ref() else {
+        let Some(b) = self.ctl.f.library() else {
             if self.search_sync.take().is_some() {
                 if let Some(e) = &self.search_edit {
                     let had_focus = e.has_focus();
@@ -1006,6 +1003,9 @@ impl Gui {
         if let Some(w) = self.column_dlg.as_mut() {
             w.retheme(&env);
         }
+        if let Some(w) = self.layout_dlg.as_mut() {
+            w.retheme(&env);
+        }
         if let Some(w) = self.prefs.as_mut() {
             w.retheme(&env);
         }
@@ -1365,6 +1365,18 @@ impl Gui {
                 self.column_dlg =
                     CustomColumnDialog::open(self.main, &env, existing.as_ref(), sample);
             }
+            Cmd::CustomizeLayout => {
+                if let Some(w) = &self.layout_dlg {
+                    w.activate();
+                } else {
+                    let env = dlg::Env {
+                        gfx: &self.gfx,
+                        t: &self.ctl.u.t,
+                        software: self.software,
+                    };
+                    self.layout_dlg = LayoutDialog::open(self.main, &env, self.ctl.u.c.spec);
+                }
+            }
             Cmd::NewAutoplaylist => {
                 if let Some(w) = &self.auto_dlg {
                     w.activate();
@@ -1670,12 +1682,13 @@ impl Gui {
         }
         if fx.art {
             self.refresh_art();
-            if let Some(a) = &self.ctl.f.a {
-                self.main.invalidate_rect(a.art);
+            if let Some((r, _)) = self.ctl.f.art() {
+                self.main.invalidate_rect(r);
             }
-            if let Some(b) = &self.ctl.f.b {
-                self.main.invalidate_rect(b.art);
-                self.main.invalidate_rect(b.playlist_area);
+            if self.ctl.f.a.is_none() {
+                if let Some(r) = self.ctl.f.playlist_pane() {
+                    self.main.invalidate_rect(r);
+                }
             }
         }
         match fx.search_focus {
@@ -2218,13 +2231,13 @@ impl Gui {
         }
     }
 
-    /// Opens / closes layout A's Lyrics window to match View › Lyrics.
+    /// Opens / closes the Lyrics window (layout A, a custom layout without a
+    /// lyrics panel) to match View › Lyrics.
     fn sync_lyrics_window(&mut self) {
-        use crate::ui::state::LayoutKind;
         if self.closing {
             return;
         }
-        let want = self.ctl.u.layout == LayoutKind::Classic && self.ctl.env.lyrics_visible;
+        let want = self.ctl.u.lyrics_in_window() && self.ctl.env.lyrics_visible;
         match (want, self.lyrics_win.is_some()) {
             (true, false) => match LyricsWindow::open(
                 self.main,
@@ -2516,6 +2529,8 @@ impl Gui {
             Some(DialogKind::Auto)
         } else if self.column_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Column)
+        } else if self.layout_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Layout)
         } else if self.prefs.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Prefs)
         } else if self.prefs.as_ref().is_some_and(|w| w.popup() == Some(id)) {
@@ -2613,6 +2628,7 @@ impl Gui {
                 DialogKind::Search => self.search = None,
                 DialogKind::Auto => self.auto_dlg = None,
                 DialogKind::Column => self.column_dlg = None,
+                DialogKind::Layout => self.layout_dlg = None,
                 DialogKind::Prefs => self.prefs = None,
                 DialogKind::Props => self.props = None,
                 DialogKind::Format => self.format = None,
@@ -2652,6 +2668,10 @@ impl Gui {
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Column => self
                 .column_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Layout => self
+                .layout_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Prefs => self
@@ -2736,6 +2756,7 @@ impl Gui {
             } => {
                 self.ctl.save_custom_column(id, &name, &template, align);
             }
+            Action::ApplyLayout(spec) => self.ctl.apply_custom_layout(&self.gfx, spec),
             Action::PickFolder => {
                 let tx = self.dialog_tx.clone();
                 let main = self.main;
@@ -3255,6 +3276,7 @@ impl Gui {
                     self.search.as_ref().map(|w| w.win()),
                     self.auto_dlg.as_ref().map(|w| w.win()),
                     self.column_dlg.as_ref().map(|w| w.win()),
+                    self.layout_dlg.as_ref().map(|w| w.win()),
                     self.prefs.as_ref().map(|w| w.win()),
                     self.format.as_ref().map(|w| w.win()),
                     self.props.as_ref().map(|w| w.win()),
@@ -3428,6 +3450,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         search: None,
         auto_dlg: None,
         column_dlg: None,
+        layout_dlg: None,
         prefs: None,
         props: None,
         format: None,

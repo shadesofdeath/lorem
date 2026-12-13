@@ -4,6 +4,7 @@
 use super::layout::{self, Chrome, StatusLayout, ToolbarLayout};
 use super::layout_a;
 use super::layout_b;
+use super::layout_c;
 use super::state::{LayoutKind, UiState};
 use super::widgets::{menubar, tabs};
 use crate::app::model::Model;
@@ -28,8 +29,141 @@ pub struct Frame {
     pub scrollbar: Rect,
     pub a: Option<layout_a::Rects>,
     pub b: Option<layout_b::Rects>,
+    pub c: Option<layout_c::Rects>,
     /// The right part of the status bar as measured for [`Frame::status`].
     pub right_status: RightStatus,
+}
+
+/// The library panel: search box frame, magnifier, EDIT area and tree.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct LibraryRects {
+    pub area: Rect,
+    pub search: Rect,
+    pub search_icon: Rect,
+    pub search_edit: Rect,
+    pub tree: Rect,
+}
+
+impl LibraryRects {
+    pub fn of_b(b: &layout_b::Rects) -> LibraryRects {
+        LibraryRects {
+            area: b.library,
+            search: b.search,
+            search_icon: b.search_icon,
+            search_edit: b.search_edit,
+            tree: b.tree,
+        }
+    }
+
+    pub fn of_c(c: &layout_c::Rects) -> LibraryRects {
+        LibraryRects {
+            area: c.library,
+            search: c.search,
+            search_icon: c.search_icon,
+            search_edit: c.search_edit,
+            tree: c.tree,
+        }
+    }
+}
+
+/// The lyrics panel: header (title and source), body and the padded text area.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct LyricsRects {
+    pub header: Rect,
+    pub body: Rect,
+    pub text: Rect,
+}
+
+impl LyricsRects {
+    pub fn of_b(b: &layout_b::Rects) -> LyricsRects {
+        LyricsRects {
+            header: b.lyrics_header,
+            body: b.lyrics,
+            text: b.lyrics_text,
+        }
+    }
+
+    pub fn of_c(c: &layout_c::Rects) -> LyricsRects {
+        LyricsRects {
+            header: c.lyrics_header,
+            body: c.lyrics,
+            text: c.lyrics_text,
+        }
+    }
+}
+
+impl Frame {
+    /// The library panel (layout B, or a custom layout showing it).
+    pub fn library(&self) -> Option<LibraryRects> {
+        if let Some(b) = &self.b {
+            return Some(LibraryRects::of_b(b));
+        }
+        let c = self.c.as_ref().filter(|c| c.library.w > 0)?;
+        Some(LibraryRects::of_c(c))
+    }
+
+    /// The library tree area.
+    pub fn tree(&self) -> Option<Rect> {
+        self.library().map(|l| l.tree)
+    }
+
+    /// The framed search box over the tree.
+    pub fn search(&self) -> Option<Rect> {
+        self.library().map(|l| l.search)
+    }
+
+    /// The album art panel and its square image area.
+    pub fn art(&self) -> Option<(Rect, Rect)> {
+        if let Some(a) = &self.a {
+            return Some((a.art, a.art_image));
+        }
+        if let Some(b) = &self.b {
+            return Some((b.art, b.art_image));
+        }
+        let c = self.c.as_ref().filter(|c| c.art.w > 0)?;
+        Some((c.art, c.art_image))
+    }
+
+    /// The Properties panel (layout A, or a custom layout showing it).
+    pub fn props(&self) -> Option<Rect> {
+        if let Some(a) = &self.a {
+            return Some(a.props);
+        }
+        self.c.as_ref().map(|c| c.props).filter(|r| r.w > 0)
+    }
+
+    /// The lyrics panel while it is shown (layout B, or a custom layout).
+    pub fn lyrics(&self) -> Option<LyricsRects> {
+        if let Some(b) = &self.b {
+            return (b.lyrics_header.h > 0).then(|| LyricsRects::of_b(b));
+        }
+        let c = self.c.as_ref().filter(|c| c.lyrics_header.h > 0)?;
+        Some(LyricsRects::of_c(c))
+    }
+
+    /// The flat playlist pane of layout B and the custom layout.
+    pub fn playlist_pane(&self) -> Option<Rect> {
+        self.b
+            .as_ref()
+            .map(|b| b.playlist_area)
+            .or_else(|| self.c.as_ref().map(|c| c.playlist_area))
+    }
+
+    /// The panes beside the playlist that show the selection and the cover:
+    /// layout A's side panel, layout B's right pane, the custom columns.
+    pub fn side_areas(&self) -> Vec<Rect> {
+        let mut out = Vec::new();
+        if let Some(a) = &self.a {
+            out.push(a.side);
+        }
+        if let Some(b) = &self.b {
+            out.push(b.right);
+        }
+        if let Some(c) = &self.c {
+            out.extend([c.left, c.right].into_iter().filter(|r| !r.is_empty()));
+        }
+        out
+    }
 }
 
 pub fn tab_labels(m: &Model) -> Vec<String> {
@@ -80,6 +214,24 @@ pub fn compute(m: &Model, u: &UiState, w: i32, h: i32, measure: Measure) -> Fram
                 &|t| measure(t, 400),
             );
             f.b = Some(r);
+        }
+        LayoutKind::Custom => {
+            let r = layout_c::compute(w, h, &u.c_state());
+            f.chrome = r.chrome;
+            f.tab_strip = r.tabs;
+            f.list_frame = r.playlist_area;
+            f.header = r.header;
+            f.rows = r.rows;
+            f.scrollbar = r.scrollbar;
+            f.tabs = tabs::tab_rects(
+                tabs::TabStyle::B,
+                r.tabs,
+                s,
+                &tab_labels(m),
+                m.active,
+                &|t| measure(t, 400),
+            );
+            f.c = Some(r);
         }
     }
     f.menu_items = menubar::item_rects(f.chrome.menubar, s, &labels, &|t| measure(t, 400));

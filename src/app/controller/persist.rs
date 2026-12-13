@@ -6,7 +6,7 @@ use super::*;
 use crate::app::reapply::Reapply;
 use crate::app::saver::Saver;
 use crate::config::settings::Settings;
-use crate::config::state::{ResumeState, ResumeStatus, State};
+use crate::config::state::{CustomLayoutState, ResumeState, ResumeStatus, State};
 use crate::config::Paths;
 use crate::library::track::TrackInfo;
 use crate::playlist::model::{Kind, Playlist};
@@ -148,6 +148,7 @@ impl Controller {
             let columns = Columns {
                 a: Some(columns_out(&self.u.cols_a)),
                 b: Some(columns_out(&self.u.cols_b)),
+                c: Some(columns_out(&self.u.cols_c)),
                 custom: self.u.custom.defs(),
             };
             persist.meta_dirty = false;
@@ -219,6 +220,9 @@ impl Controller {
                 }
                 if let Some(b) = &saved.columns.b {
                     self.u.cols_b = columns_in(b, listview::columns_b(), &self.u.custom);
+                }
+                if let Some(c) = &saved.columns.c {
+                    self.u.cols_c = columns_in(c, listview::columns_b(), &self.u.custom);
                 }
                 self.u.lists.clear();
                 self.u.prepare(&self.m);
@@ -408,9 +412,11 @@ impl Controller {
         if let Some(h) = st.layout.art_b_h {
             self.u.b.art_h = h.clamp(b::ART_MIN, b::ART_MAX);
         }
+        self.apply_custom_layout_state(&st.custom_layout);
         self.u.status_visible = st.view.status_bar;
         self.u.a.status_visible = st.view.status_bar;
         self.u.b.status_visible = st.view.status_bar;
+        self.u.c.status_visible = st.view.status_bar;
         self.env.always_on_top = st.view.always_on_top;
         self.env.lyrics_visible = st.view.lyrics_visible;
         self.u.b.lyrics_visible = st.view.lyrics_panel;
@@ -418,6 +424,44 @@ impl Controller {
         self.m.keep_stop_after_current = st.prefs.keep_stop_after_current;
         if st.prefs.keep_stop_after_current {
             self.m.stop_after_current = st.prefs.stop_after_current;
+        }
+    }
+
+    /// `[custom_layout]` of `state.toml` (Faz 20): unset values keep the
+    /// defaults, an unknown panel name leaves its place empty.
+    fn apply_custom_layout_state(&mut self, cl: &CustomLayoutState) {
+        use crate::ui::layout_c::{Density, Panel, Slot, COL_MAX, COL_MIN, PANEL_MIN};
+        let c = &mut self.u.c;
+        let mut spec = c.spec;
+        let places = [
+            (Slot::LeftTop, &cl.left_top),
+            (Slot::LeftBottom, &cl.left_bottom),
+            (Slot::RightTop, &cl.right_top),
+            (Slot::RightBottom, &cl.right_bottom),
+        ];
+        for (slot, v) in places {
+            if let Some(v) = v {
+                spec.set_slot(slot, Panel::parse(v));
+            }
+        }
+        if let Some(d) = cl.density.as_deref().and_then(Density::parse) {
+            spec.density = d;
+        }
+        c.spec = spec.normalized();
+        if let Some(w) = cl.left_w {
+            c.left_w = w.clamp(COL_MIN, COL_MAX);
+        }
+        if let Some(w) = cl.right_w {
+            c.right_w = w.clamp(COL_MIN, COL_MAX);
+        }
+        if let Some(h) = cl.left_top_h {
+            c.left_top_h = h.clamp(PANEL_MIN, 10_000);
+        }
+        if let Some(h) = cl.right_top_h {
+            c.right_top_h = h.clamp(PANEL_MIN, 10_000);
+        }
+        if let Some(on) = cl.lyrics {
+            c.lyrics_visible = on;
         }
     }
 
@@ -430,6 +474,23 @@ impl Controller {
         st.layout.lib_w = Some(self.u.b.lib_w);
         st.layout.right_w = Some(self.u.b.right_w);
         st.layout.art_b_h = Some(self.u.b.art_h);
+        st.custom_layout = {
+            use crate::ui::layout_c::{Panel, Slot};
+            let c = &self.u.c;
+            let place = |s: Slot| Some(c.spec.panel_at(s).map_or("", Panel::key).to_string());
+            CustomLayoutState {
+                left_top: place(Slot::LeftTop),
+                left_bottom: place(Slot::LeftBottom),
+                right_top: place(Slot::RightTop),
+                right_bottom: place(Slot::RightBottom),
+                density: Some(c.spec.density.key().to_string()),
+                left_w: Some(c.left_w),
+                right_w: Some(c.right_w),
+                left_top_h: Some(c.left_top_h),
+                right_top_h: Some(c.right_top_h),
+                lyrics: Some(c.lyrics_visible),
+            }
+        };
         st.view.status_bar = self.u.status_visible;
         st.view.always_on_top = self.env.always_on_top;
         st.view.lyrics_visible = self.env.lyrics_visible;

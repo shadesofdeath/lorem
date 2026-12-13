@@ -83,7 +83,10 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
     u.art = art_image(gfx, &m, &f);
     fill_thumbs(gfx, &m, &mut u);
     if o.fixture {
-        let view = f.b.as_ref().map(|b| b.lyrics_text);
+        let view =
+            f.b.as_ref()
+                .map(|b| b.lyrics_text)
+                .or_else(|| f.lyrics().map(|l| l.text));
         demo_lyrics(&m, &mut u, view);
     }
     (m, u)
@@ -126,7 +129,7 @@ pub fn demo_lyrics(m: &Model, u: &mut UiState, view: Option<crate::geom::Rect>) 
 /// Renders the 32×32 group covers of the active playlist (layout B) that are
 /// not cached yet; the cache keeps the 64 most recently used.
 pub fn fill_thumbs(gfx: &Gfx, m: &Model, u: &mut UiState) {
-    if u.layout != super::state::LayoutKind::Advanced {
+    if !u.detailed_rows() {
         return;
     }
     let Some(p) = m.active_playlist() else {
@@ -158,17 +161,18 @@ pub fn fill_thumbs(gfx: &Gfx, m: &Model, u: &mut UiState) {
     }
 }
 
-/// Album art keys and first track ids of layout B's group headers in view and one
-/// screen above and below it (the thumbnails worth loading), nearest first.
+/// Album art keys and first track ids of the cover group headers (layout B, the
+/// custom layout's detailed rows) in view and one screen above and below it (the
+/// thumbnails worth loading), nearest first.
 pub fn visible_group_covers(m: &Model, u: &UiState, f: &Frame) -> Vec<(u64, u32)> {
-    let (Some(b), Some(p)) = (&f.b, m.active_playlist()) else {
+    let Some(p) = m.active_playlist().filter(|_| u.detailed_rows()) else {
         return Vec::new();
     };
     let Some(cache) = u.lists.get(m.active) else {
         return Vec::new();
     };
     let scroll = p.scroll_y.max(0) as u64;
-    let h = b.rows.h.max(0) as u64;
+    let h = f.rows.h.max(0) as u64;
     let groups = &cache.groups;
     let mut out: Vec<(u64, u32, u64)> = groups
         .visible(scroll.saturating_sub(h), scroll + 2 * h)
@@ -217,11 +221,7 @@ pub fn art_track(m: &Model) -> Option<u32> {
 }
 
 pub fn art_image(gfx: &Gfx, m: &Model, f: &Frame) -> Option<PixelImage> {
-    let image = match (&f.a, &f.b) {
-        (Some(a), _) => a.art_image,
-        (None, Some(b)) => b.art_image,
-        (None, None) => return None,
-    };
+    let (_, image) = f.art()?;
     let id = art_track(m)?;
     let t = m.track(id)?;
     let spec = crate::app::fixture::cover_for(t.art_key)?;
@@ -422,7 +422,8 @@ const DEMO_RADIO_SELECTED: usize = 2;
 const DEMO_EQ_FOCUS: usize = 2;
 const DEMO_EQ_NAME: &str = "Late night 2";
 
-/// `--dialog library-search | new-autoplaylist | custom-column | preferences[:Page[:variant]] |
+/// `--dialog library-search | new-autoplaylist | custom-column | customize-layout |
+/// preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed | add-location |
 /// radio | about[:licenses]`: the dialog's client area at its default size
@@ -472,6 +473,12 @@ fn render_dialog(
             u.scale,
             "genre IS jazz AND rating GREATER",
             "year desc",
+        ),
+        "customize-layout" => crate::app::dialogs::layout::snapshot(
+            gfx,
+            &u.t,
+            u.scale,
+            crate::ui::layout_c::Spec::default(),
         ),
         "custom-column" => {
             let def = crate::playlist::columns::CustomColumnDef {
@@ -851,6 +858,21 @@ pub const MATRIX: &[(&str, &str)] = &[
         "--layout b --theme light --state stopped",
     ),
     ("b-dark-playing", "--layout b --theme dark --state playing"),
+    (
+        "c-light-playing",
+        "--layout c --theme light --state playing",
+    ),
+    ("c-dark-playing", "--layout c --theme dark --state playing"),
+    ("c-dark-stopped", "--layout c --theme dark --state stopped"),
+    (
+        "c-light-menu-view-layout",
+        "--layout c --theme light --menu menubar:View --hover 150,34",
+    ),
+    ("c-light-800x469", "--layout c --theme light --size 800x469"),
+    (
+        "c-dark-scale-1.5",
+        "--layout c --theme dark --state playing --scale 1.5 --size 1920x1154",
+    ),
     ("b-dark-paused", "--layout b --theme dark --state paused"),
     ("b-dark-stopped", "--layout b --theme dark --state stopped"),
     (
@@ -1038,6 +1060,14 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-custom-column-dark",
         "--theme dark --dialog custom-column",
+    ),
+    (
+        "dialog-customize-layout-light",
+        "--theme light --dialog customize-layout",
+    ),
+    (
+        "dialog-customize-layout-dark",
+        "--theme dark --dialog customize-layout",
     ),
     (
         "dialog-preferences-library-light",

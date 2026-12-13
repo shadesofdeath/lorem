@@ -32,7 +32,8 @@
 //! auto_sort = "added"
 //! ```
 //!
-//! `columns_a` / `columns_b` are optional (absent = default layout). A
+//! `columns_a` / `columns_b` / `columns_c` (layout A, B, custom) are optional
+//! (absent = default layout). A
 //! `[[custom_column]]` entry without a usable id, name or template is skipped
 //! (`playlist::columns::sanitize`); an unknown `align` reads as left. Every
 //! file is written atomically (`.tmp` + rename). Temporary playlists (library
@@ -83,6 +84,7 @@ impl From<&Playlist> for PlaylistMeta {
 pub struct Columns {
     pub a: Option<Vec<(String, i32)>>,
     pub b: Option<Vec<(String, i32)>>,
+    pub c: Option<Vec<(String, i32)>>,
     pub custom: Vec<CustomColumnDef>,
 }
 
@@ -177,6 +179,7 @@ pub fn load(dir: &Path) -> Result<Option<Saved>, String> {
         columns: Columns {
             a: file.columns_a.map(column_pairs),
             b: file.columns_b.map(column_pairs),
+            c: file.columns_c.map(column_pairs),
             custom: custom_columns(file.custom_column.as_ref()),
         },
         playlists,
@@ -363,7 +366,12 @@ fn render_meta(metas: &[&PlaylistMeta], active: usize, columns: &Columns) -> Str
     let mut out = String::new();
     let _ = writeln!(out, "version = {VERSION}");
     let _ = writeln!(out, "active = {active}");
-    for (name, cols) in [("columns_a", &columns.a), ("columns_b", &columns.b)] {
+    let layouts = [
+        ("columns_a", &columns.a),
+        ("columns_b", &columns.b),
+        ("columns_c", &columns.c),
+    ];
+    for (name, cols) in layouts {
         let Some(cols) = cols else {
             continue;
         };
@@ -466,6 +474,8 @@ struct MetaFile {
     columns_a: Option<Vec<ColumnDe>>,
     #[serde(default)]
     columns_b: Option<Vec<ColumnDe>>,
+    #[serde(default)]
+    columns_c: Option<Vec<ColumnDe>>,
     /// Read leniently by [`custom_columns`].
     #[serde(default)]
     custom_column: Option<toml::Value>,
@@ -589,6 +599,7 @@ mod tests {
                 ("custom:2".into(), 150),
             ]),
             b: None,
+            c: None,
             custom: vec![CustomColumnDef {
                 id: 2,
                 name: "Year \"quoted\"".into(),
@@ -805,6 +816,7 @@ mod tests {
             Columns {
                 a: None,
                 b: Some(vec![("title".into(), 100)]),
+                c: None,
                 custom: Vec::new(),
             }
         );
@@ -860,6 +872,7 @@ mod tests {
         let columns = Columns {
             a: Some(vec![("mark".into(), 20), ("title".into(), 120)]),
             b: Some(Vec::new()),
+            c: None,
             custom: Vec::new(),
         };
         save(&dir, &metas, 1, &columns, &[]).expect("save");
@@ -912,6 +925,7 @@ mod tests {
         let columns = Columns {
             a: Some(names.iter().map(|n| (n.to_string(), -1)).collect()),
             b: None,
+            c: None,
             custom: Vec::new(),
         };
         let text = render_meta(&refs, 0, &columns);
@@ -1152,6 +1166,7 @@ mod tests {
         let columns = Columns {
             a: Some(vec![("title".into(), 120), ("custom:1".into(), 90)]),
             b: None,
+            c: None,
             custom: vec![CustomColumnDef {
                 id: 1,
                 name: "Year".into(),

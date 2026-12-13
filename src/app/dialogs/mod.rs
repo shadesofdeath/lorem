@@ -19,6 +19,7 @@ pub mod autoplaylist;
 pub mod column;
 pub mod equalizer;
 pub mod format;
+pub mod layout;
 pub mod location;
 pub mod lyrics_editor;
 pub mod lyrics_search;
@@ -52,6 +53,8 @@ pub enum Action {
     },
     /// Custom column window › OK: add (`id` `None`) or change a user-defined
     /// column (Faz 19).
+    /// Customize Layout › OK: the custom layout with these panels (Faz 20).
+    ApplyLayout(crate::ui::layout_c::Spec),
     SaveCustomColumn {
         id: Option<u32>,
         name: String,

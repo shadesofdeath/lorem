@@ -3,6 +3,7 @@
 use super::hit::Hit;
 use super::layout_a;
 use super::layout_b;
+use super::layout_c::{self, Panel};
 use super::theme::{self, SystemTheme, ThemeMode};
 use super::tokens::Tokens;
 use super::widgets::listview::{self, ColumnSpec};
@@ -17,6 +18,8 @@ pub enum LayoutKind {
     #[default]
     Classic,
     Advanced,
+    /// Faz 20: the panels picked in View › Layout › Customize… ([`layout_c`]).
+    Custom,
 }
 
 impl LayoutKind {
@@ -24,6 +27,7 @@ impl LayoutKind {
         match self {
             LayoutKind::Classic => "classic",
             LayoutKind::Advanced => "advanced",
+            LayoutKind::Custom => "custom",
         }
     }
 
@@ -31,8 +35,15 @@ impl LayoutKind {
         match s.trim().to_ascii_lowercase().as_str() {
             "classic" | "a" => Some(LayoutKind::Classic),
             "advanced" | "b" => Some(LayoutKind::Advanced),
+            "custom" | "c" => Some(LayoutKind::Custom),
             _ => None,
         }
+    }
+
+    /// Layout B's flat look (tab strip, header, thin scrollbar): layout B and
+    /// the custom layout.
+    pub fn flat(self) -> bool {
+        self != LayoutKind::Classic
     }
 }
 
@@ -63,6 +74,7 @@ pub struct UiState {
     pub scale: f32,
     pub a: layout_a::State,
     pub b: layout_b::State,
+    pub c: layout_c::State,
     pub pane: Pane,
     /// Main window has keyboard focus (snapshots: true).
     pub window_focused: bool,
@@ -94,9 +106,11 @@ pub struct UiState {
     pub props_scroll: i32,
     /// Drag-and-drop insertion mark in the playlist.
     pub insert_mark: Option<usize>,
-    /// Playlist columns of layout A / B (order and 96-DPI widths, §15 "Sütunlar").
+    /// Playlist columns of layout A / B / custom (order and 96-DPI widths, §15
+    /// "Sütunlar").
     pub cols_a: Vec<ColumnSpec>,
     pub cols_b: Vec<ColumnSpec>,
+    pub cols_c: Vec<ColumnSpec>,
     /// User-defined columns the layouts can show (Faz 19).
     pub custom: crate::playlist::columns::CustomColumns,
     /// Column header drag: insertion gap before this column index.
@@ -138,6 +152,7 @@ impl UiState {
             scale: 1.0,
             a: layout_a::State::default(),
             b: layout_b::State::default(),
+            c: layout_c::State::default(),
             pane: Pane::List,
             window_focused: true,
             status_visible: true,
@@ -162,6 +177,7 @@ impl UiState {
             insert_mark: None,
             cols_a: listview::columns_a(),
             cols_b: listview::columns_b(),
+            cols_c: listview::columns_b(),
             custom: Default::default(),
             header_insert: None,
             rename_rect: None,
@@ -183,6 +199,15 @@ impl UiState {
             scale: self.scale,
             status_visible: self.status_visible,
             ..self.b
+        }
+    }
+
+    /// Custom layout state with the current scale and status bar.
+    pub fn c_state(&self) -> layout_c::State {
+        layout_c::State {
+            scale: self.scale,
+            status_visible: self.status_visible,
+            ..self.c
         }
     }
 
@@ -231,6 +256,8 @@ impl UiState {
         self.a.status_visible = self.status_visible;
         self.b.scale = s;
         self.b.status_visible = self.status_visible;
+        self.c.scale = s;
+        self.c.status_visible = self.status_visible;
         // Covers are rendered for a pixel size.
         self.thumbs.clear();
     }
@@ -240,6 +267,7 @@ impl UiState {
         match self.layout {
             LayoutKind::Classic => &self.cols_a,
             LayoutKind::Advanced => &self.cols_b,
+            LayoutKind::Custom => &self.cols_c,
         }
     }
 
@@ -247,6 +275,7 @@ impl UiState {
         match self.layout {
             LayoutKind::Classic => &mut self.cols_a,
             LayoutKind::Advanced => &mut self.cols_b,
+            LayoutKind::Custom => &mut self.cols_c,
         }
     }
 
@@ -256,16 +285,52 @@ impl UiState {
     }
 
     pub fn row_h(&self) -> u32 {
-        match self.layout {
-            LayoutKind::Classic => layout_a::ROW_H as u32,
-            LayoutKind::Advanced => 20,
+        if self.detailed_rows() {
+            layout_b::ROW_H as u32
+        } else {
+            layout_a::ROW_H as u32
         }
     }
 
     pub fn group_h(&self) -> u32 {
+        if self.detailed_rows() {
+            layout_b::GROUP_H as u32
+        } else {
+            layout_a::GROUP_H as u32
+        }
+    }
+
+    /// The playlist has layout B's rows: 20 px, 40 px group headers with covers
+    /// (layout B, and the custom layout's detailed density).
+    pub fn detailed_rows(&self) -> bool {
         match self.layout {
-            LayoutKind::Classic => layout_a::GROUP_H as u32,
-            LayoutKind::Advanced => 40,
+            LayoutKind::Classic => false,
+            LayoutKind::Advanced => true,
+            LayoutKind::Custom => self.c.spec.density == layout_c::Density::Detailed,
+        }
+    }
+
+    /// Panel `p` is on screen in the current layout (layout B's lyrics only
+    /// while View › Lyrics shows them).
+    pub fn shows(&self, p: Panel) -> bool {
+        match self.layout {
+            LayoutKind::Classic => matches!(p, Panel::Art | Panel::Properties),
+            LayoutKind::Advanced => match p {
+                Panel::Library | Panel::Art => true,
+                Panel::Lyrics => self.b.lyrics_visible,
+                Panel::Properties => false,
+            },
+            LayoutKind::Custom => self.c.shows(p),
+        }
+    }
+
+    /// The lyrics are shown in their own window (layout A, and a custom layout
+    /// without a lyrics panel); otherwise in the main window's panel.
+    pub fn lyrics_in_window(&self) -> bool {
+        match self.layout {
+            LayoutKind::Classic => true,
+            LayoutKind::Advanced => false,
+            LayoutKind::Custom => !self.c.spec.contains(Panel::Lyrics),
         }
     }
 

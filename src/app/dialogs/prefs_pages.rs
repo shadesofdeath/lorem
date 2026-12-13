@@ -38,7 +38,11 @@ const OFF: &str = "prefs.playback.off";
 const AUTO: &str = "prefs.general.auto";
 const LANGUAGE_NAMES: [&str; 2] = ["English", "T\u{00FC}rk\u{00E7}e"];
 /// The View › Layout names.
-const LAYOUTS: &[&str] = &["prefs.general.classic", "prefs.general.advanced"];
+const LAYOUTS: &[&str] = &[
+    "prefs.general.classic",
+    "prefs.general.advanced",
+    "prefs.general.custom",
+];
 const THEMES: &[&str] = &[
     "prefs.general.system",
     "prefs.general.light",

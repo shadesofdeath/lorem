@@ -129,6 +129,14 @@ const NAMES: &[(&str, &[&str])] = &[
         &[VIEW, LAYOUT, "menu.view.layout_advanced"],
     ),
     (
+        "view.layout_custom",
+        &[VIEW, LAYOUT, "menu.view.layout_custom"],
+    ),
+    (
+        "view.customize_layout",
+        &[VIEW, LAYOUT, "menu.view.customize_layout"],
+    ),
+    (
         "view.theme_system",
         &[VIEW, THEME, "menu.view.theme_system"],
     ),

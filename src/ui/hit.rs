@@ -26,6 +26,9 @@ pub enum Hit {
     HSplit,
     /// B: splitter between the playlist and the right pane.
     RightSplit,
+    /// Custom layout: splitter between the two panels of the right column (the
+    /// left column's is [`Hit::HSplit`]).
+    HSplitRight,
     Art,
     Props,
     StatusLeft,

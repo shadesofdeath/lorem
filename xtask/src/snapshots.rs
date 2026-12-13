@@ -169,6 +169,42 @@ fn header_menu(c: &mut Controller, g: &Gfx) {
     right_click(c, g, 500, 88);
 }
 
+/// Faz 20: a custom layout with compact rows: art over lyrics on the left,
+/// properties on the right, no library.
+fn custom_compact(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::layout_c::{Density, Panel, Spec};
+    c.apply_custom_layout(
+        g,
+        Spec {
+            left: [Some(Panel::Art), Some(Panel::Lyrics)],
+            right: [Some(Panel::Properties), None],
+            density: Density::Compact,
+        },
+    );
+    c.take_effects();
+}
+
+/// Faz 20: the custom layout with only the library on the right.
+fn custom_library_right(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::layout_c::{Density, Panel, Spec};
+    c.apply_custom_layout(
+        g,
+        Spec {
+            left: [None, None],
+            right: [None, Some(Panel::Library)],
+            density: Density::Detailed,
+        },
+    );
+    c.take_effects();
+}
+
+/// Faz 20: the playlist alone (compact rows).
+fn custom_playlist_only(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::layout_c::{Density, Spec};
+    c.apply_custom_layout(g, Spec::playlist_only(Density::Compact));
+    c.take_effects();
+}
+
 /// Faz 19: a user-defined column (year and disc, right-aligned) at the end.
 fn custom_column(c: &mut Controller, g: &Gfx) {
     c.save_custom_column(
@@ -321,6 +357,18 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
         "b-dark-script-custom-column",
         "b-dark-playing",
         custom_column,
+    ),
+    ("c-light-script-compact", "c-light-playing", custom_compact),
+    ("c-dark-script-compact", "c-dark-playing", custom_compact),
+    (
+        "c-light-script-library-right",
+        "c-light-playing",
+        custom_library_right,
+    ),
+    (
+        "c-dark-script-playlist-only",
+        "c-dark-playing",
+        custom_playlist_only,
     ),
     (
         "a-light-script-custom-header-menu",

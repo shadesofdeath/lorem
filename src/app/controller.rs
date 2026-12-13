@@ -22,6 +22,7 @@ use crate::ui::hittest::{hit_test, scroll_thumb};
 use crate::ui::layout;
 use crate::ui::layout_a;
 use crate::ui::layout_b;
+use crate::ui::layout_c::{self, Panel};
 use crate::ui::menu::{self, Anchor, Menu, Outcome, Stack};
 use crate::ui::paint::button_enabled;
 use crate::ui::state::{LayoutKind, Pane, UiState};
@@ -224,6 +225,10 @@ enum Drag {
         grab: i32,
     },
     HSplit {
+        grab: i32,
+    },
+    /// Custom layout: splitter between the two panels of the right column.
+    HSplitRight {
         grab: i32,
     },
     Thumb {
@@ -430,13 +435,8 @@ impl Controller {
     }
 
     fn dirty_side(&mut self) {
-        if let Some(a) = &self.f.a {
-            let side = a.side;
-            self.dirty(side);
-        }
-        if let Some(b) = &self.f.b {
-            let right = b.right;
-            self.dirty(right);
+        for r in self.f.side_areas() {
+            self.dirty(r);
         }
     }
 
@@ -478,7 +478,7 @@ impl Controller {
             Hit::HeaderCell(_) | Hit::HeaderDivider(_) => Some(self.f.header),
             Hit::Row(i) => self.row_rect(i),
             Hit::ScrollThumb | Hit::ScrollTrack => Some(self.f.scrollbar),
-            Hit::Tree(_) | Hit::TreeArrow(_) => self.f.b.as_ref().map(|b| b.tree),
+            Hit::Tree(_) | Hit::TreeArrow(_) => self.f.tree(),
             Hit::UpdateNotice => self.f.status.as_ref().map(|s| s.notice),
             _ => None,
         }
@@ -572,7 +572,7 @@ impl Controller {
     fn cursor_for(h: Hit) -> CursorKind {
         match h {
             Hit::VSplit | Hit::RightSplit | Hit::HeaderDivider(_) => CursorKind::SizeWE,
-            Hit::HSplit => CursorKind::SizeNS,
+            Hit::HSplit | Hit::HSplitRight => CursorKind::SizeNS,
             Hit::UpdateNotice => CursorKind::Hand,
             _ => CursorKind::Arrow,
         }
@@ -636,14 +636,14 @@ impl Controller {
     /// The whole text of the Properties panel cell at (`x`, `y`) when it is drawn
     /// clipped (with an ellipsis), else `None`.
     fn props_tip_at(&self, gfx: &Gfx, x: i32, y: i32) -> Option<String> {
-        let a = self.f.a.as_ref()?;
-        if !a.props.contains(x, y) {
+        let props_r = self.f.props()?;
+        if !props_r.contains(x, y) {
             return None;
         }
         let s = self.u.scale;
         let measure = |t: &str| gfx.measure(t, font(s, W_REGULAR)).ceil() as i32;
         props::clipped_text_at(
-            a.props,
+            props_r,
             &self.props_rows(),
             self.u.props_scroll,
             s,
@@ -751,12 +751,19 @@ impl Controller {
         match self.drag {
             Drag::VSplit { grab } => {
                 let w = self.f.w;
-                let changed = if self.u.layout == LayoutKind::Advanced {
-                    let v = layout_b::lib_from_drag(w, x - grab, &self.u.b_state());
-                    std::mem::replace(&mut self.u.b.lib_w, v) != v
-                } else {
-                    let v = layout_a::side_from_drag(w, x - grab, &self.u.a_state());
-                    std::mem::replace(&mut self.u.a.side_w, v) != v
+                let changed = match self.u.layout {
+                    LayoutKind::Advanced => {
+                        let v = layout_b::lib_from_drag(w, x - grab, &self.u.b_state());
+                        std::mem::replace(&mut self.u.b.lib_w, v) != v
+                    }
+                    LayoutKind::Custom => {
+                        let v = layout_c::left_from_drag(w, x - grab, &self.u.c_state());
+                        std::mem::replace(&mut self.u.c.left_w, v) != v
+                    }
+                    LayoutKind::Classic => {
+                        let v = layout_a::side_from_drag(w, x - grab, &self.u.a_state());
+                        std::mem::replace(&mut self.u.a.side_w, v) != v
+                    }
                 };
                 if changed {
                     self.relayout(gfx);
@@ -767,8 +774,14 @@ impl Controller {
             }
             Drag::RightSplit { grab } => {
                 let w = self.f.w;
-                let v = layout_b::right_from_drag(w, x - grab, &self.u.b_state());
-                if std::mem::replace(&mut self.u.b.right_w, v) != v {
+                let changed = if self.u.layout == LayoutKind::Custom {
+                    let v = layout_c::right_from_drag(w, x - grab, &self.u.c_state());
+                    std::mem::replace(&mut self.u.c.right_w, v) != v
+                } else {
+                    let v = layout_b::right_from_drag(w, x - grab, &self.u.b_state());
+                    std::mem::replace(&mut self.u.b.right_w, v) != v
+                };
+                if changed {
                     self.relayout(gfx);
                     self.fx.art = true;
                     self.redraw_all();
@@ -777,14 +790,31 @@ impl Controller {
             }
             Drag::HSplit { grab } => {
                 let h = self.f.h;
-                let changed = if self.u.layout == LayoutKind::Advanced {
-                    let v = layout_b::art_from_drag(h, y - grab, &self.u.b_state());
-                    std::mem::replace(&mut self.u.b.art_h, v) != v
-                } else {
-                    let v = layout_a::art_from_drag(h, y - grab, &self.u.a_state());
-                    std::mem::replace(&mut self.u.a.art_h, v) != v
+                let changed = match self.u.layout {
+                    LayoutKind::Advanced => {
+                        let v = layout_b::art_from_drag(h, y - grab, &self.u.b_state());
+                        std::mem::replace(&mut self.u.b.art_h, v) != v
+                    }
+                    LayoutKind::Custom => {
+                        let v = layout_c::top_from_drag(h, y - grab, &self.u.c_state());
+                        std::mem::replace(&mut self.u.c.left_top_h, v) != v
+                    }
+                    LayoutKind::Classic => {
+                        let v = layout_a::art_from_drag(h, y - grab, &self.u.a_state());
+                        std::mem::replace(&mut self.u.a.art_h, v) != v
+                    }
                 };
                 if changed {
+                    self.relayout(gfx);
+                    self.fx.art = true;
+                    self.dirty_side();
+                }
+                return;
+            }
+            Drag::HSplitRight { grab } => {
+                let h = self.f.h;
+                let v = layout_c::top_from_drag(h, y - grab, &self.u.c_state());
+                if std::mem::replace(&mut self.u.c.right_top_h, v) != v {
                     self.relayout(gfx);
                     self.fx.art = true;
                     self.dirty_side();
@@ -930,9 +960,10 @@ impl Controller {
                 self.show_tooltip(Hit::Volume);
             }
             Hit::VSplit => {
-                let split = match (&self.f.a, &self.f.b) {
-                    (Some(a), _) => Some(a.vsplit.x),
-                    (None, Some(b)) => Some(b.vsplit_left.x),
+                let split = match (&self.f.a, &self.f.b, &self.f.c) {
+                    (Some(a), _, _) => Some(a.vsplit.x),
+                    (None, Some(b), _) => Some(b.vsplit_left.x),
+                    (None, None, Some(c)) => Some(c.vsplit_left.x),
                     _ => None,
                 };
                 if let Some(sx) = split {
@@ -942,22 +973,36 @@ impl Controller {
                 }
             }
             Hit::RightSplit => {
-                if let Some(b) = &self.f.b {
-                    self.drag = Drag::RightSplit {
-                        grab: x - b.vsplit_right.x,
-                    };
+                let split = self
+                    .f
+                    .b
+                    .as_ref()
+                    .map(|b| b.vsplit_right.x)
+                    .or_else(|| self.f.c.as_ref().map(|c| c.vsplit_right.x));
+                if let Some(sx) = split {
+                    self.drag = Drag::RightSplit { grab: x - sx };
                     self.fx.capture = Some(true);
                     self.fx.cursor = Some(CursorKind::SizeWE);
                 }
             }
             Hit::HSplit => {
-                let split = match (&self.f.a, &self.f.b) {
-                    (Some(a), _) => Some(a.hsplit.y),
-                    (None, Some(b)) => Some(b.hsplit.y),
+                let split = match (&self.f.a, &self.f.b, &self.f.c) {
+                    (Some(a), _, _) => Some(a.hsplit.y),
+                    (None, Some(b), _) => Some(b.hsplit.y),
+                    (None, None, Some(c)) => Some(c.hsplit_left.y),
                     _ => None,
                 };
                 if let Some(sy) = split {
                     self.drag = Drag::HSplit { grab: y - sy };
+                    self.fx.capture = Some(true);
+                    self.fx.cursor = Some(CursorKind::SizeNS);
+                }
+            }
+            Hit::HSplitRight => {
+                if let Some(c) = &self.f.c {
+                    self.drag = Drag::HSplitRight {
+                        grab: y - c.hsplit_right.y,
+                    };
                     self.fx.capture = Some(true);
                     self.fx.cursor = Some(CursorKind::SizeNS);
                 }
@@ -1172,6 +1217,7 @@ impl Controller {
             Drag::VSplit { .. }
             | Drag::RightSplit { .. }
             | Drag::HSplit { .. }
+            | Drag::HSplitRight { .. }
             | Drag::MenuPress => {}
         }
         self.fx.capture = Some(false);
@@ -1233,12 +1279,12 @@ impl Controller {
     }
 
     fn props_max_scroll(&self) -> i32 {
-        let Some(a) = &self.f.a else {
+        let Some(props_r) = self.f.props() else {
             return 0;
         };
         let s = self.u.scale;
         let n = self.props_rows().len() as i32;
-        let view = a.props.h - 2 - px(props::HEADER_H, s);
+        let view = props_r.h - 2 - px(props::HEADER_H, s);
         (n * px(props::ROW_H, s) - view).max(0)
     }
 
@@ -1385,9 +1431,12 @@ impl Controller {
             device: self.env.device,
             can_undo: self.undo_state().0,
             can_redo: self.undo_state().1,
-            lyrics_visible: match self.u.layout {
-                LayoutKind::Advanced => self.u.b.lyrics_visible,
-                LayoutKind::Classic => self.env.lyrics_visible,
+            lyrics_visible: if self.u.lyrics_in_window() {
+                self.env.lyrics_visible
+            } else if self.u.layout == LayoutKind::Custom {
+                self.u.c.lyrics_visible
+            } else {
+                self.u.b.lyrics_visible
             },
         }
     }
@@ -1514,7 +1563,7 @@ impl Controller {
 
     /// `Shift+F10` / Apps key: the context menu of the focused row.
     fn keyboard_context_menu(&mut self, gfx: &Gfx) {
-        if self.u.pane == Pane::Tree && self.f.b.is_some() {
+        if self.u.pane == Pane::Tree && self.f.tree().is_some() {
             self.tree_keyboard_menu(gfx);
             return;
         }
@@ -1751,7 +1800,7 @@ impl Controller {
             return;
         }
         if self.u.pane == Pane::Tree
-            && self.f.b.is_some()
+            && self.f.tree().is_some()
             && self.u.focused_button.is_none()
             && !self.u.combo_focused
             && self.tree_key(gfx, vk, mods)
@@ -1942,7 +1991,7 @@ impl Controller {
         let mut stops: Vec<Option<usize>> = vec![None];
         stops.extend(buttons.into_iter().map(Some));
         stops.push(Some(COMBO));
-        let b = self.f.b.is_some();
+        let b = self.f.tree().is_some();
         if b {
             stops.extend([Some(SEARCH), Some(TREE)]);
         }
@@ -2182,7 +2231,28 @@ impl Controller {
             return;
         }
         self.u.layout = l;
-        if l == LayoutKind::Classic && self.u.pane == Pane::Tree {
+        self.layout_changed(gfx);
+    }
+
+    /// View › Layout › Customize… → OK: the custom layout with `spec` (Faz 20).
+    pub fn apply_custom_layout(&mut self, gfx: &Gfx, spec: layout_c::Spec) {
+        let spec = spec.normalized();
+        if spec.contains(Panel::Lyrics) && !self.u.c.spec.contains(Panel::Lyrics) {
+            // A lyrics panel just placed is shown.
+            self.u.c.lyrics_visible = true;
+        }
+        self.u.c.spec = spec;
+        if self.u.layout == LayoutKind::Custom {
+            self.layout_changed(gfx);
+        } else {
+            self.set_layout(gfx, LayoutKind::Custom);
+        }
+        self.fx.save_state = true;
+    }
+
+    /// After a layout switch or a new custom layout: focus, caches, geometry.
+    fn layout_changed(&mut self, gfx: &Gfx) {
+        if !self.u.shows(Panel::Library) && self.u.pane == Pane::Tree {
             self.u.pane = Pane::List;
         }
         if self.u.search_focused {
@@ -2509,15 +2579,16 @@ impl Controller {
                 self.u.status_visible = !self.u.status_visible;
                 self.u.a.status_visible = self.u.status_visible;
                 self.u.b.status_visible = self.u.status_visible;
+                self.u.c.status_visible = self.u.status_visible;
                 self.relayout(gfx);
                 self.fx.art = true;
                 self.redraw_all();
             }
-            Cmd::LayoutClassic | Cmd::LayoutAdvanced => {
-                let l = if cmd == Cmd::LayoutAdvanced {
-                    LayoutKind::Advanced
-                } else {
-                    LayoutKind::Classic
+            Cmd::LayoutClassic | Cmd::LayoutAdvanced | Cmd::LayoutCustom => {
+                let l = match cmd {
+                    Cmd::LayoutAdvanced => LayoutKind::Advanced,
+                    Cmd::LayoutCustom => LayoutKind::Custom,
+                    _ => LayoutKind::Classic,
                 };
                 self.set_layout(gfx, l);
             }
@@ -2548,8 +2619,12 @@ impl Controller {
             }
             Cmd::NewPlaylist => self.new_playlist(gfx, t!("controller.new_playlist"), Vec::new()),
             Cmd::Lyrics => {
-                if self.u.layout == LayoutKind::Advanced {
-                    self.u.b.lyrics_visible = !self.u.b.lyrics_visible;
+                if !self.u.lyrics_in_window() {
+                    if self.u.layout == LayoutKind::Custom {
+                        self.u.c.lyrics_visible = !self.u.c.lyrics_visible;
+                    } else {
+                        self.u.b.lyrics_visible = !self.u.b.lyrics_visible;
+                    }
                     self.relayout(gfx);
                     self.fx.art = true;
                     self.fx.save_state = true;

@@ -38,6 +38,10 @@ pub enum Cmd {
     // View
     LayoutClassic,
     LayoutAdvanced,
+    /// Faz 20: the custom layout ([`crate::ui::layout_c`]).
+    LayoutCustom,
+    /// View › Layout › Customize…: the panel picker.
+    CustomizeLayout,
     ThemeSystem,
     ThemeLight,
     ThemeDark,
@@ -187,6 +191,8 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::SortReverse, "edit.sort_reverse"),
     (Cmd::LayoutClassic, "view.layout_classic"),
     (Cmd::LayoutAdvanced, "view.layout_advanced"),
+    (Cmd::LayoutCustom, "view.layout_custom"),
+    (Cmd::CustomizeLayout, "view.customize_layout"),
     (Cmd::ThemeSystem, "view.theme_system"),
     (Cmd::ThemeLight, "view.theme_light"),
     (Cmd::ThemeDark, "view.theme_dark"),

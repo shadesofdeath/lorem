@@ -600,7 +600,7 @@ impl Controller {
         true
     }
 
-    /// Deletes user-defined column `id` from both layouts; a playlist sorted by
+    /// Deletes user-defined column `id` from every layout; a playlist sorted by
     /// it no longer shows a sort mark.
     fn delete_custom_column(&mut self, id: u32) {
         if !self.u.custom.remove(id) {
@@ -609,6 +609,7 @@ impl Controller {
         let col = Col::Custom(id);
         self.u.cols_a.retain(|c| c.col != col);
         self.u.cols_b.retain(|c| c.col != col);
+        self.u.cols_c.retain(|c| c.col != col);
         let key = col.key();
         for p in &mut self.m.playlists {
             if p.sort.as_ref().is_some_and(|(k, _)| *k == key) {
@@ -639,7 +640,9 @@ impl Controller {
     fn reset_columns(&mut self) {
         let cols = match self.u.layout {
             crate::ui::state::LayoutKind::Classic => listview::columns_a(),
-            crate::ui::state::LayoutKind::Advanced => listview::columns_b(),
+            crate::ui::state::LayoutKind::Advanced | crate::ui::state::LayoutKind::Custom => {
+                listview::columns_b()
+            }
         };
         *self.u.columns_mut() = cols;
         self.columns_changed();

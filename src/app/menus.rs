@@ -168,6 +168,10 @@ fn view(e: &MenuEnv) -> Menu {
             .checked(e.u.layout == LayoutKind::Classic),
         e.item(tx("menu.view.layout_advanced"), Cmd::LayoutAdvanced)
             .checked(e.u.layout == LayoutKind::Advanced),
+        e.item(tx("menu.view.layout_custom"), Cmd::LayoutCustom)
+            .checked(e.u.layout == LayoutKind::Custom),
+        Item::sep(),
+        e.item(tx("menu.view.customize_layout"), Cmd::CustomizeLayout),
     ]);
     let theme = Menu::new(vec![
         e.item(tx("menu.view.theme_system"), Cmd::ThemeSystem)

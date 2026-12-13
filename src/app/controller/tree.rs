@@ -67,7 +67,7 @@ pub fn library_order(a: &TrackInfo, b: &TrackInfo) -> std::cmp::Ordering {
 
 impl Controller {
     fn tree_area(&self) -> Option<Rect> {
-        self.f.b.as_ref().map(|b| b.tree)
+        self.f.tree()
     }
 
     pub(super) fn dirty_tree(&mut self) {
@@ -77,7 +77,7 @@ impl Controller {
     }
 
     fn dirty_search(&mut self) {
-        if let Some(r) = self.f.b.as_ref().map(|b| b.search) {
+        if let Some(r) = self.f.search() {
             self.dirty(r);
         }
     }
@@ -275,7 +275,7 @@ impl Controller {
     pub(super) fn refocus_search(&mut self, source: MenuSource) {
         if source == MenuSource::Search
             && std::mem::take(&mut self.search_menu_refocus)
-            && self.f.b.is_some()
+            && self.f.library().is_some()
         {
             self.fx.search_focus = Some(true);
         }

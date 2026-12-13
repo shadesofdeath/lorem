@@ -118,6 +118,9 @@ config_enum! {
         #[default]
         Classic = "classic",
         Advanced = "advanced",
+        /// Faz 20: the panels picked in View › Layout › Customize… (kept in
+        /// `state.toml`'s `[custom_layout]`).
+        Custom = "custom",
     }
 }
 
@@ -1651,6 +1654,9 @@ client_id = ""
         );
         // Lenient like `load`: a bad value falls back with a warning, a missing
         // key takes its default.
+        let r = Settings::parse_edited(b"[general]\nlayout = \"custom\"\n").expect("valid TOML");
+        assert_eq!(r.settings.general.layout, Layout::Custom);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         let r = Settings::parse_edited(b"[general]\ntheme = \"purple\"\nlayout = \"advanced\"\n")
             .expect("valid TOML");
         assert_eq!(r.settings.general.theme, Theme::System);

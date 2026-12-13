@@ -12,7 +12,6 @@ use crate::app::model::PlayStatus;
 use crate::geom::Rect;
 use crate::lyrics::resolve::{Outcome, Query, Resolution};
 use crate::ui::lyrics::{Content, FontSize, LyricsPanel, OFFSET_STEP_MS};
-use crate::ui::state::LayoutKind;
 
 /// Next line / word boundary of synced lyrics.
 pub const TIMER_LYRICS: usize = 9;
@@ -61,14 +60,10 @@ impl Controller {
     /// Where the lyrics are drawn: layout B's panel, or layout A's Lyrics window
     /// ([`Controller::lyrics_window`], in that window's client pixels).
     pub fn lyrics_view(&self) -> Option<Rect> {
-        let r = match self.u.layout {
-            LayoutKind::Advanced => self
-                .f
-                .b
-                .as_ref()
-                .filter(|_| self.u.b.lyrics_visible)
-                .map(|b| b.lyrics_text),
-            LayoutKind::Classic => self.lyrics_window,
+        let r = if self.u.lyrics_in_window() {
+            self.lyrics_window
+        } else {
+            self.f.lyrics().map(|l| l.text)
         }?;
         (r.w > 0 && r.h > 0).then_some(r)
     }
@@ -300,18 +295,15 @@ impl Controller {
 
     /// Repaints the panel (`header`: also the header with the source label).
     fn lyrics_dirty(&mut self, header: bool) {
-        match self.u.layout {
-            LayoutKind::Advanced => {
-                if let Some(b) = self.f.b.as_ref().filter(|_| self.u.b.lyrics_visible) {
-                    let r = if header {
-                        b.lyrics_header.union(&b.lyrics)
-                    } else {
-                        b.lyrics
-                    };
-                    self.dirty(r);
-                }
-            }
-            LayoutKind::Classic => self.fx.lyrics_window = true,
+        if self.u.lyrics_in_window() {
+            self.fx.lyrics_window = true;
+        } else if let Some(l) = self.f.lyrics() {
+            let r = if header {
+                l.header.union(&l.body)
+            } else {
+                l.body
+            };
+            self.dirty(r);
         }
     }
 
