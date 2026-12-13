@@ -1,5 +1,6 @@
 //! Tags: reading/writing (lofty), file-name patterns.
 
+pub mod bulk;
 pub mod chapters;
 pub mod cue;
 mod dsd;

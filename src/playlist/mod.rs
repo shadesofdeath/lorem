@@ -8,5 +8,6 @@ pub mod model;
 pub mod ops;
 pub mod persist;
 pub mod remap;
+pub mod smart_shuffle;
 pub mod titleformat;
 pub mod undo;
