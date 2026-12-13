@@ -24,11 +24,21 @@
 //! With every stage neutral (gain 1, equalizer off, speed 1.00×, no crossfade, fades
 //! idle, volume 0 dB) the samples reach the output untouched.
 //!
+//! DSD (Faz 27): a DSD file is converted to PCM ([`DsdOutput::Pcm`], the default) or,
+//! with [`DsdOutput::Dop`] on an exclusive-mode output whose device takes the DoP rate,
+//! sent as DoP: a [`DopDecoder`] delivers payload samples, the run only copies them (no
+//! ReplayGain, equalizer, speed, resampling or crossfade), the audio thread bypasses
+//! fades and volume (mute sends idle) and the device packs them under DoP markers.
+//! Anything else (DoP off, shared mode, a rate DoP lacks, a device refusing the DoP
+//! format) plays the track as PCM; the reason comes once as `DoP unavailable: <reason>`
+//! in [`Event::Output`] and [`Backend::dsd_path`] tells how each DSD track plays.
+//!
 //! The UI talks to the engine through [`Backend`]; it is woken by the notifier and
 //! then calls [`Backend::poll`].
 
 use super::decoder::stream::{self, Cancel, StreamDecoder, StreamOpener, WinHttpOpener};
 use super::decoder::{self, DecodeError, Decoder, Spec};
+use super::dop::{self, DopDecoder, DsdOutput, DsdPath, DsdProbe};
 use super::dsp::channels::ChannelMap;
 use super::dsp::eq::{Equalizer, BAND_COUNT};
 use super::dsp::gain::{FadeState, Fader, VolumeRamp, MAX_FADE_MS, SKIP_FADE_MS, VOLUME_RAMP_MS};
@@ -38,11 +48,12 @@ use super::output::{DeviceFormat, OutFormat, Output, OutputKind, StreamHint};
 use super::ring::{Marker, MarkerKind, Markers, Ring};
 use crate::sys::com::ComGuard;
 use crate::sys::sync::Event as WakeEvent;
+use std::collections::VecDeque;
 use std::f64::consts::FRAC_PI_2;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -165,6 +176,15 @@ pub trait Backend {
     /// Device, mode and buffer of the output: the open device closes; the next
     /// `play` opens the new one.
     fn set_output(&mut self, _kind: OutputKind) {}
+    /// DSD output (Faz 27): PCM conversion or DoP where the output allows it. Applies
+    /// to the tracks opened from now on (a prepared next track is opened again); replay
+    /// the current track at its position to switch it at once.
+    fn set_dsd_output(&mut self, _mode: DsdOutput) {}
+    /// How DSD track `token` plays (DoP or PCM conversion, and why not DoP), known from
+    /// its `Event::Opened` on; `None` for other tracks and long-gone tokens.
+    fn dsd_path(&self, _token: u64) -> Option<DsdPath> {
+        None
+    }
 }
 
 pub type Notifier = Arc<dyn Fn() + Send + Sync>;
@@ -185,6 +205,8 @@ const PREFETCH_MS: u64 = 5000;
 const FILL_MS: u64 = 300;
 /// Status text when the chosen output device is missing (§8.1).
 pub const DEVICE_MISSING: &str = "Output device not found: using the default device";
+/// DSD paths kept for [`Backend::dsd_path`].
+const DSD_PATHS: usize = 16;
 
 struct Shared {
     paused: AtomicBool,
@@ -199,12 +221,89 @@ struct Shared {
     pending: Arc<Pending>,
     /// Opens radio streams; WinHTTP unless [`Engine::set_stream_opener`] chose another.
     opener: Mutex<Option<Arc<dyn StreamOpener>>>,
+    /// [`DsdOutput::Dop`] chosen (set by the decode thread, in command order).
+    dsd_dop: AtomicBool,
+    /// The configured output tries exclusive mode (DoP needs it).
+    exclusive_kind: AtomicBool,
+    /// DoP streams the device refused since the last play, output or DSD-mode change,
+    /// as (DoP rate, channels, reason): tracks of that format play as PCM meanwhile.
+    refused: Mutex<Vec<(u32, u16, &'static str)>>,
+    /// How the latest DSD tracks play, newest last ([`Backend::dsd_path`]).
+    dsd_paths: Mutex<VecDeque<DsdPath>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Shared {
     fn opener(&self) -> Arc<dyn StreamOpener> {
-        let mut opener = self.opener.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut opener = lock(&self.opener);
         Arc::clone(opener.get_or_insert_with(|| Arc::new(WinHttpOpener::new())))
+    }
+
+    /// DoP or PCM conversion for a DSD file of `p` under the current settings.
+    fn dsd_plan(&self, p: DsdProbe) -> DsdPlan {
+        if !self.dsd_dop.load(Ordering::SeqCst) {
+            return DsdPlan {
+                probe: p,
+                dop: false,
+                fallback: None,
+            };
+        }
+        let fallback = match dop::dop_rate(p.dsd_rate) {
+            None => Some(dop::REASON_RATE),
+            Some(_) if !self.exclusive_kind.load(Ordering::SeqCst) => Some(dop::REASON_SHARED),
+            Some(rate) => lock(&self.refused)
+                .iter()
+                .find(|r| (r.0, r.1) == (rate, p.channels))
+                .map(|r| r.2),
+        };
+        DsdPlan {
+            probe: p,
+            dop: fallback.is_none(),
+            fallback,
+        }
+    }
+
+    /// The device refused DoP at `rate` / `channels`: such tracks play as PCM for now.
+    fn refuse(&self, rate: u32, channels: u16, reason: &'static str) {
+        let mut refused = lock(&self.refused);
+        refused.retain(|r| (r.0, r.1) != (rate, channels));
+        refused.push((rate, channels, reason));
+    }
+
+    fn record_path(&self, path: DsdPath) {
+        let mut paths = lock(&self.dsd_paths);
+        paths.retain(|p| p.token != path.token);
+        if paths.len() >= DSD_PATHS {
+            paths.pop_front();
+        }
+        paths.push_back(path);
+    }
+}
+
+/// How a DSD source plays (Faz 27), decided when it is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DsdPlan {
+    probe: DsdProbe,
+    /// DoP (a [`DopDecoder`]); otherwise PCM conversion.
+    dop: bool,
+    /// Why not DoP although DoP output is on.
+    fallback: Option<&'static str>,
+}
+
+/// A source opened for playback: its decoder, the source frame it starts at and, for a
+/// DSD file, how it plays.
+struct Prepared {
+    dec: Box<dyn Decoder>,
+    frame: u64,
+    dsd: Option<DsdPlan>,
+}
+
+impl Prepared {
+    fn dop(&self) -> bool {
+        self.dsd.is_some_and(|d| d.dop)
     }
 }
 
@@ -257,7 +356,7 @@ enum Cmd {
     Stop,
     Prefetched {
         token: u64,
-        result: Result<(Box<dyn Decoder>, u64), DecodeError>,
+        result: Result<Prepared, DecodeError>,
     },
     Gain {
         token: u64,
@@ -265,18 +364,30 @@ enum Cmd {
     },
     Dsp(Dsp),
     Output(OutputKind),
+    DsdOutput(DsdOutput),
     Shutdown,
 }
 
-/// Engine format of the open device and whether it is in exclusive mode.
-type Opened = Result<(OutFormat, bool), String>;
+/// Why the audio thread did not open the device.
+#[derive(Debug)]
+enum OpenFail {
+    /// The device failed (for `Event::DeviceError`).
+    Device(String),
+    /// The device does not take the DoP stream: the reason (PCM conversion follows).
+    Dop(&'static str),
+}
+
+/// Engine format of the open device and what the device receives.
+type Opened = Result<(OutFormat, DeviceFormat), OpenFail>;
 
 enum ACmd {
     /// Opens the device (exclusive mode: in the format of `hint`, reopening when the
-    /// open one was made for another format; `drain` lets it play out first).
+    /// open one was made for another format; `drain` lets it play out first). `dop`: a
+    /// DoP stream at exactly `hint`'s rate, or nothing.
     Open {
         hint: Option<StreamHint>,
         drain: bool,
+        dop: bool,
         reply: Sender<Opened>,
     },
     /// Another output: the open device closes.
@@ -323,6 +434,10 @@ impl Engine {
             notify,
             pending: Arc::default(),
             opener: Mutex::new(None),
+            dsd_dop: AtomicBool::new(false),
+            exclusive_kind: AtomicBool::new(kind.is_exclusive()),
+            refused: Mutex::new(Vec::new()),
+            dsd_paths: Mutex::new(VecDeque::new()),
         });
         let (tx, rx) = mpsc::channel::<Cmd>();
         let (atx, arx) = mpsc::channel::<ACmd>();
@@ -376,11 +491,7 @@ impl Engine {
     /// Opens radio streams with `opener` from the next play on (tests; the default is
     /// WinHTTP).
     pub fn set_stream_opener(&mut self, opener: Arc<dyn StreamOpener>) {
-        *self
-            .shared
-            .opener
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(opener);
+        *lock(&self.shared.opener) = Some(opener);
     }
 }
 
@@ -468,27 +579,49 @@ impl Backend for Engine {
         self.shared.pending.send();
         let _ = self.tx.send(Cmd::Output(kind));
     }
+
+    fn set_dsd_output(&mut self, mode: DsdOutput) {
+        self.shared.pending.send();
+        let _ = self.tx.send(Cmd::DsdOutput(mode));
+    }
+
+    fn dsd_path(&self, token: u64) -> Option<DsdPath> {
+        lock(&self.shared.dsd_paths)
+            .iter()
+            .rev()
+            .find(|p| p.token == token)
+            .cloned()
+    }
 }
 
 // ---- prefetch thread ----------------------------------------------------------
 
 /// Opens `src` at `start_ms` from the start of the file. A stream starts live (no
 /// position); its waits while opening end once `cancel` fires, later reads once a
-/// command is pending for the decode thread.
+/// command is pending for the decode thread. A DSD file opens for DoP or for PCM
+/// conversion as the settings say ([`Shared::dsd_plan`]).
 fn open_source(
     shared: &Shared,
     src: &Source,
     start_ms: u64,
     cancel: Cancel,
-) -> Result<(Box<dyn Decoder>, u64), DecodeError> {
+) -> Result<Prepared, DecodeError> {
     if let Some(url) = src.path.to_str().filter(|p| stream::is_url(p)) {
         let mut d = StreamDecoder::open(url, shared.opener(), cancel)?;
         d.set_cancel(while_idle(&shared.pending));
-        return Ok((Box::new(d), 0));
+        return Ok(Prepared {
+            dec: Box::new(d),
+            frame: 0,
+            dsd: None,
+        });
     }
-    let mut d = decoder::open(&src.path)?;
-    let frame = if start_ms > 0 { d.seek(start_ms)? } else { 0 };
-    Ok((d, frame))
+    let dsd = dop::probe(&src.path).map(|p| shared.dsd_plan(p));
+    let mut dec: Box<dyn Decoder> = match dsd {
+        Some(plan) if plan.dop => Box::new(DopDecoder::open(&src.path)?),
+        _ => decoder::open(&src.path)?,
+    };
+    let frame = if start_ms > 0 { dec.seek(start_ms)? } else { 0 };
+    Ok(Prepared { dec, frame, dsd })
 }
 
 fn prefetch_main(jobs: Receiver<Job>, back: Sender<Cmd>, shared: Arc<Shared>) {
@@ -518,10 +651,13 @@ struct Stream {
     frame: u64,
     end_frame: Option<u64>,
     eof: bool,
+    /// A DSD file: how it plays.
+    dsd: Option<DsdPlan>,
 }
 
 impl Stream {
-    fn new(token: u64, src: Source, dec: Box<dyn Decoder>, frame: u64) -> Stream {
+    fn new(token: u64, src: Source, p: Prepared) -> Stream {
+        let Prepared { dec, frame, dsd } = p;
         let spec = dec.spec().clone();
         let rate = u64::from(spec.rate.max(1));
         let end_frame = match src.end_ms {
@@ -536,7 +672,26 @@ impl Stream {
             frame,
             end_frame,
             eof: false,
+            dsd,
         }
+    }
+
+    /// Plays as DoP.
+    fn dop(&self) -> bool {
+        self.dsd.is_some_and(|d| d.dop)
+    }
+
+    /// How this DSD track plays, for [`Backend::dsd_path`].
+    fn dsd_path(&self) -> Option<DsdPath> {
+        let d = self.dsd?;
+        Some(DsdPath {
+            token: self.token,
+            dsd_rate: d.probe.dsd_rate,
+            channels: d.probe.channels,
+            dop: d.dop,
+            rate: self.spec.rate,
+            fallback: d.fallback,
+        })
     }
 
     fn remaining_ms(&self) -> Option<u64> {
@@ -565,7 +720,7 @@ enum Next {
     None,
     Wanted(u64, Source),
     Opening(u64, Source),
-    Ready(u64, Source, Box<dyn Decoder>, u64),
+    Ready(u64, Source, Prepared),
     Failed(u64),
 }
 
@@ -596,20 +751,25 @@ struct Run {
     in_frames: u64,
     /// Ring frame index of the run's first output frame.
     base: u64,
+    /// DoP payload samples: copied to the output channels and nothing else (no gain,
+    /// equalizer, speed or resampling).
+    dop: bool,
 }
 
 impl Run {
-    fn new(spec: &Spec, out: OutFormat, base: u64, dsp: &Dsp) -> Result<Run, String> {
+    fn new(spec: &Spec, out: OutFormat, base: u64, dsp: &Dsp, dop: bool) -> Result<Run, String> {
         let map = ChannelMap::new(
             spec.channels as usize,
             spec.mask,
             out.channels as usize,
             out.mask,
         );
-        let res = if spec.rate != out.rate {
-            Some(Resampler::new(spec.rate, out.rate, out.channels as usize)?)
-        } else {
+        let res = if spec.rate == out.rate {
             None
+        } else if dop {
+            return Err("DoP device at another rate".into());
+        } else {
+            Some(Resampler::new(spec.rate, out.rate, out.channels as usize)?)
         };
         let mut run = Run {
             rate: spec.rate,
@@ -622,13 +782,18 @@ impl Run {
             res,
             in_frames: 0,
             base,
+            dop,
         };
         run.configure(dsp);
         Ok(run)
     }
 
-    /// Follows the DSP settings (filter state survives gain changes).
+    /// Follows the DSP settings (filter state survives gain changes); a DoP run has no
+    /// DSP.
     fn configure(&mut self, dsp: &Dsp) {
+        if self.dop {
+            return;
+        }
         let (rate, ch) = (self.rate, self.out_channels);
         if dsp.eq_active() {
             self.eq
@@ -663,8 +828,11 @@ impl Run {
         }
     }
 
-    fn matches(&self, spec: &Spec) -> bool {
-        self.rate == spec.rate && self.channels == spec.channels as usize && self.mask == spec.mask
+    fn matches(&self, spec: &Spec, dop: bool) -> bool {
+        self.rate == spec.rate
+            && self.channels == spec.channels as usize
+            && self.mask == spec.mask
+            && self.dop == dop
     }
 
     /// A stage changes the samples: equalizer, resampling or remixing (a mono source
@@ -705,8 +873,8 @@ struct Bufs {
 }
 
 /// Decodes up to one chunk of `s` through the chain (ReplayGain → channel map →
-/// equalizer → speed → resampler) and appends the output; false at the end (`s.eof`)
-/// or when a stream gave up waiting for data.
+/// equalizer → speed → resampler; a DoP run only maps channels) and appends the
+/// output; false at the end (`s.eof`) or when a stream gave up waiting for data.
 fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> bool {
     let ch = (s.spec.channels as usize).max(1);
     let mut want = CHUNK;
@@ -741,7 +909,7 @@ fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> b
         &mut b.mapped[..]
     };
     let g = s.src.gain;
-    if g != 1.0 && g.is_finite() {
+    if g != 1.0 && g.is_finite() && !run.dop {
         for x in data.iter_mut() {
             *x *= g;
         }
@@ -842,18 +1010,27 @@ struct DecodeThread {
     outbuf: Vec<f32>,
     out_off: usize,
     eof_since: Option<Instant>,
-    /// The open device is in exclusive mode, opened for a source of this
-    /// (rate, channels, bits).
+    /// The open device is in exclusive mode (`dop`: packing DoP), opened for a source
+    /// of this [`open_key`].
     exclusive: bool,
-    open_hint: Option<(u32, u16, u32)>,
+    dop: bool,
+    open_hint: Option<OpenKey>,
+    /// What the open device receives (for DoP fallback notices).
+    device: Option<DeviceFormat>,
     /// Exclusive mode, next track in another format: ring frame where the current
     /// track ends; the device reopens once it has played out.
     draining: Option<u64>,
+    /// The DoP fallback reason announced last (each is announced once until DoP plays
+    /// or the settings change).
+    notice_sent: Option<&'static str>,
 }
 
-/// What exclusive mode compares to decide whether the device must reopen.
-fn hint_key(s: &Spec) -> (u32, u16, u32) {
-    (s.rate, s.channels, u32::from(s.bits))
+/// What exclusive mode compares to decide whether the device must reopen: rate,
+/// channels, bits and DoP.
+type OpenKey = (u32, u16, u32, bool);
+
+fn open_key(s: &Spec, dop: bool) -> OpenKey {
+    (s.rate, s.channels, u32::from(s.bits), dop)
 }
 
 impl DecodeThread {
@@ -883,8 +1060,11 @@ impl DecodeThread {
             out_off: 0,
             eof_since: None,
             exclusive: false,
+            dop: false,
             open_hint: None,
+            device: None,
             draining: None,
+            notice_sent: None,
         }
     }
 
@@ -988,32 +1168,76 @@ impl DecodeThread {
             Cmd::Output(kind) => {
                 self.shared.pending.take();
                 self.exclusive = false;
+                self.dop = false;
                 self.open_hint = None;
+                self.device = None;
+                self.shared
+                    .exclusive_kind
+                    .store(kind.is_exclusive(), Ordering::SeqCst);
+                self.dsd_settings_changed();
                 let _ = self.atx.send(ACmd::Kind(kind));
                 self.shared.wake.set();
+            }
+            Cmd::DsdOutput(mode) => {
+                self.shared.pending.take();
+                self.shared
+                    .dsd_dop
+                    .store(mode == DsdOutput::Dop, Ordering::SeqCst);
+                self.dsd_settings_changed();
             }
             Cmd::Shutdown => return false,
         }
         true
     }
 
-    /// Opens the device for a source of `spec` (exclusive mode uses its format).
-    fn open_output(&mut self, spec: &Spec, drain: bool) -> Result<OutFormat, String> {
+    /// The DSD mode or the output changed: refusals are forgotten, fallbacks are
+    /// announced again and a prepared next DSD track made for the other path reopens.
+    fn dsd_settings_changed(&mut self) {
+        lock(&self.shared.refused).clear();
+        self.notice_sent = None;
+        if matches!(&self.next, Next::Ready(_, _, p) if self.stale(p)) {
+            if let Next::Ready(t, s, _) = std::mem::replace(&mut self.next, Next::None) {
+                self.next = Next::Wanted(t, s);
+            }
+        }
+    }
+
+    /// `p` is a DSD source opened for the path the settings no longer choose.
+    fn stale(&self, p: &Prepared) -> bool {
+        p.dsd
+            .is_some_and(|d| self.shared.dsd_plan(d.probe).dop != d.dop)
+    }
+
+    /// Speed `s` plays at (DoP: always 1.00×).
+    fn speed_of(&self, s: &Stream) -> f32 {
+        if s.dop() {
+            1.0
+        } else {
+            self.dsp.speed()
+        }
+    }
+
+    /// Opens the device for a source of `spec` (exclusive mode uses its format; `dop`:
+    /// a DoP stream at exactly that rate).
+    fn open_output(&mut self, spec: &Spec, drain: bool, dop: bool) -> Result<OutFormat, OpenFail> {
         let (tx, rx) = mpsc::channel();
         let hint = Some(StreamHint::from(spec));
         self.atx
             .send(ACmd::Open {
                 hint,
                 drain,
+                dop,
                 reply: tx,
             })
-            .map_err(|_| "audio thread stopped".to_string())?;
+            .map_err(|_| OpenFail::Device("audio thread stopped".to_string()))?;
         self.shared.wake.set();
-        let (fmt, exclusive) = rx
+        let (fmt, device) = rx
             .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "audio device does not respond".to_string())??;
-        self.exclusive = exclusive;
-        self.open_hint = Some(hint_key(spec));
+            .map_err(|_| OpenFail::Device("audio device does not respond".to_string()))??;
+        self.exclusive = device.exclusive;
+        self.dop = dop;
+        self.device = Some(device);
+        self.open_hint = Some(open_key(spec, dop));
         if self.fmt != Some(fmt) || self.ring.is_none() {
             let ch = fmt.channels as usize;
             let ring = Arc::new(Ring::new(fmt.rate as usize * ch * 2 / 5, ch, fmt.rate));
@@ -1028,6 +1252,68 @@ impl DecodeThread {
             self.run = None;
         }
         Ok(fmt)
+    }
+
+    /// Opens the device for `stream`, which starts at `start_ms` (file time). A DoP
+    /// stream the device refuses is opened again for PCM conversion (the refusal holds
+    /// for its format until the next play, output or DSD-mode change). Err is the event
+    /// to report.
+    fn start_output(
+        &mut self,
+        stream: Stream,
+        start_ms: u64,
+        drain: bool,
+    ) -> Result<(Stream, OutFormat), Event> {
+        let token = stream.token;
+        let reason = match self.open_output(&stream.spec, drain, stream.dop()) {
+            Ok(fmt) => return Ok((stream, fmt)),
+            Err(OpenFail::Device(reason)) => return Err(Event::DeviceError { reason }),
+            Err(OpenFail::Dop(reason)) => reason,
+        };
+        self.shared
+            .refuse(stream.spec.rate, stream.spec.channels, reason);
+        let src = stream.src;
+        drop(stream.dec);
+        let cancel = while_idle(&self.shared.pending);
+        let p = open_source(&self.shared, &src, start_ms, cancel)
+            .map_err(|e| Event::Error { token, reason: e.0 })?;
+        let stream = Stream::new(token, src, p);
+        match self.open_output(&stream.spec, false, stream.dop()) {
+            Ok(fmt) => Ok((stream, fmt)),
+            Err(OpenFail::Device(reason)) => Err(Event::DeviceError { reason }),
+            Err(OpenFail::Dop(reason)) => Err(Event::DeviceError {
+                reason: reason.to_string(),
+            }),
+        }
+    }
+
+    /// Records how the current DSD track plays ([`Backend::dsd_path`]) and announces a
+    /// fallback to PCM conversion (`DoP unavailable: <reason>` with the device format,
+    /// once per reason until DoP plays or the settings change).
+    fn report_dsd(&mut self) {
+        let Some(path) = self.cur.as_ref().and_then(Stream::dsd_path) else {
+            return;
+        };
+        let notice = match path.fallback {
+            Some(r) if self.notice_sent != Some(r) => {
+                self.notice_sent = Some(r);
+                path.notice()
+            }
+            Some(_) => None,
+            None => {
+                if path.dop {
+                    self.notice_sent = None;
+                }
+                None
+            }
+        };
+        self.shared.record_path(path);
+        if let (Some(warning), Some(device)) = (notice, self.device) {
+            self.emit(Event::Output {
+                device,
+                warning: Some(warning),
+            });
+        }
     }
 
     /// Flushes the ring and starts a new run for `cur` at its current frame.
@@ -1046,9 +1332,10 @@ impl DecodeThread {
         self.fading = None;
         let epoch = ring.flush();
         let base = ring.write_pos() / ring.channels() as u64;
+        let dop = cur.dop();
         match self.run.as_mut() {
-            Some(run) if run.matches(&cur.spec) => run.reset(base),
-            _ => self.run = Some(Run::new(&cur.spec, fmt, base, &self.dsp)?),
+            Some(run) if run.matches(&cur.spec, dop) => run.reset(base),
+            _ => self.run = Some(Run::new(&cur.spec, fmt, base, &self.dsp, dop)?),
         }
         markers.push(Marker {
             frame: base,
@@ -1056,7 +1343,7 @@ impl DecodeThread {
             pos_ms: cur.pos_ms(cur.frame),
             kind: MarkerKind::Start,
             epoch,
-            speed: self.dsp.speed(),
+            speed: self.speed_of(cur),
         });
         self.announce_source();
         self.shared.wake.set();
@@ -1069,7 +1356,8 @@ impl DecodeThread {
         let (Some(cur), Some(run)) = (self.cur.as_ref(), self.run.as_ref()) else {
             return;
         };
-        let processed = cur.src.gain != 1.0 || self.dsp.speed() != 1.0 || run.processed();
+        let processed =
+            !run.dop && (cur.src.gain != 1.0 || self.dsp.speed() != 1.0 || run.processed());
         let _ = self.atx.send(ACmd::Source {
             bits: u32::from(cur.spec.bits),
             processed,
@@ -1081,9 +1369,11 @@ impl DecodeThread {
         self.cur = None;
         self.fading = None;
         self.draining = None;
+        // A track started by the user tries DoP again where the device refused it.
+        lock(&self.shared.refused).clear();
         let abs = src.start_ms + start_ms;
         let cancel = while_idle(&self.shared.pending);
-        let (dec, frame) = match open_source(&self.shared, &src, abs, cancel) {
+        let p = match open_source(&self.shared, &src, abs, cancel) {
             Ok(x) => x,
             Err(e) => {
                 if let Some(r) = self.ring.as_ref() {
@@ -1099,18 +1389,21 @@ impl DecodeThread {
             }
         };
         // The device opens once the source is known: exclusive mode takes its format.
-        let stream = Stream::new(token, src, dec, frame);
-        if let Err(reason) = self.open_output(&stream.spec, false) {
-            self.run = None;
-            self.emit(Event::DeviceError { reason });
-            return;
-        }
+        let stream = match self.start_output(Stream::new(token, src, p), abs, false) {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                self.run = None;
+                self.emit(e);
+                return;
+            }
+        };
         self.cur = Some(stream);
         if let Err(reason) = self.restart_output() {
             self.cur = None;
             self.emit(Event::Error { token, reason });
             return;
         }
+        self.report_dsd();
         if let Some(c) = self.cur.as_ref() {
             let e = Event::Opened {
                 token,
@@ -1201,7 +1494,7 @@ impl DecodeThread {
             }
         }
         match &mut self.next {
-            Next::Wanted(t, s) | Next::Opening(t, s) | Next::Ready(t, s, _, _) if *t == token => {
+            Next::Wanted(t, s) | Next::Opening(t, s) | Next::Ready(t, s, _) if *t == token => {
                 s.gain = gain
             }
             _ => {}
@@ -1219,7 +1512,8 @@ impl DecodeThread {
             f.run.configure(&dsp);
         }
         self.announce_source();
-        if !speed_changed {
+        // DoP plays at 1.00× whatever the setting.
+        if !speed_changed || self.cur.as_ref().is_some_and(Stream::dop) {
             return;
         }
         // Positions advance at the new speed from the next produced frame on.
@@ -1247,7 +1541,7 @@ impl DecodeThread {
         ring.write_pos() / ch as u64 + ((self.outbuf.len() - self.out_off) / ch) as u64
     }
 
-    fn prefetched(&mut self, token: u64, result: Result<(Box<dyn Decoder>, u64), DecodeError>) {
+    fn prefetched(&mut self, token: u64, result: Result<Prepared, DecodeError>) {
         let Next::Opening(t, _) = &self.next else {
             return;
         };
@@ -1259,7 +1553,9 @@ impl DecodeThread {
             return;
         };
         match result {
-            Ok((dec, frame)) => self.next = Next::Ready(t, s, dec, frame),
+            // Opened for the DSD path the settings chose before they changed: again.
+            Ok(p) if self.stale(&p) => self.next = Next::Wanted(t, s),
+            Ok(p) => self.next = Next::Ready(t, s, p),
             // A stream open gave up for a command: asked for again later.
             Err(e) if e.is_interrupted() => self.next = Next::Wanted(t, s),
             Err(e) => {
@@ -1326,7 +1622,7 @@ impl DecodeThread {
         if let Next::Wanted(_, s) = &self.next {
             // Remaining playing time; a crossfade needs the next track earlier.
             let lead = PREFETCH_MS.max(u64::from(s.xfade_ms) + 1000);
-            let speed = f64::from(self.dsp.speed());
+            let speed = f64::from(self.speed_of(cur));
             if cur
                 .remaining_ms()
                 .is_some_and(|r| (r as f64 / speed) as u64 <= lead)
@@ -1400,10 +1696,11 @@ impl DecodeThread {
         let (Some(cur), Some(fmt)) = (self.cur.as_ref(), self.fmt) else {
             return None;
         };
-        let Next::Ready(_, s, ..) = &self.next else {
+        let Next::Ready(_, s, p) = &self.next else {
             return None;
         };
-        if s.xfade_ms == 0 || cur.eof {
+        // DSD bits cannot be mixed: a DoP track on either side joins gaplessly.
+        if s.xfade_ms == 0 || cur.eof || cur.dop() || p.dop() {
             return None;
         }
         let want = u64::from(s.xfade_ms) * u64::from(fmt.rate) / 1000;
@@ -1423,12 +1720,12 @@ impl DecodeThread {
         if self.cur.is_none() || self.run.is_none() {
             return;
         }
-        let Next::Ready(t, s, dec, frame) = std::mem::replace(&mut self.next, Next::None) else {
+        let Next::Ready(t, s, p) = std::mem::replace(&mut self.next, Next::None) else {
             return;
         };
         let boundary = self.produced_end();
-        let stream = Stream::new(t, s, dec, frame);
-        let run = match Run::new(&stream.spec, fmt, boundary, &self.dsp) {
+        let stream = Stream::new(t, s, p);
+        let run = match Run::new(&stream.spec, fmt, boundary, &self.dsp, stream.dop()) {
             Ok(r) => r,
             Err(reason) => {
                 self.next = Next::Failed(t);
@@ -1460,7 +1757,7 @@ impl DecodeThread {
                 pos_ms: stream.pos_ms(stream.frame),
                 kind: MarkerKind::Start,
                 epoch: ring.epoch(),
-                speed: self.dsp.speed(),
+                speed: self.speed_of(&stream),
             });
         }
         let e = Event::Opened {
@@ -1470,7 +1767,15 @@ impl DecodeThread {
         };
         self.cur = Some(stream);
         self.announce_source();
+        self.report_dsd();
         self.emit(e);
+    }
+
+    /// The device must reopen before `p` plays: exclusive mode follows each file's
+    /// format, and a DoP stream starts or ends with a device of its own.
+    fn reopens_for(&self, p: &Prepared) -> bool {
+        let dop = p.dop();
+        (self.exclusive || self.dop || dop) && self.open_hint != Some(open_key(p.dec.spec(), dop))
     }
 
     fn at_eof(&mut self) {
@@ -1478,15 +1783,19 @@ impl DecodeThread {
         self.fading = None;
         let next = std::mem::replace(&mut self.next, Next::None);
         match next {
-            Next::Ready(t, s, dec, frame)
-                if self.exclusive && self.open_hint != Some(hint_key(dec.spec())) =>
-            {
-                self.next = Next::Ready(t, s, dec, frame);
+            Next::Ready(t, s, p) if self.stale(&p) => {
+                // The DSD settings changed since it was opened: open it again.
+                self.next = Next::Wanted(t, s);
+                self.request_prefetch();
+                self.eof_since.get_or_insert_with(Instant::now);
+            }
+            Next::Ready(t, s, p) if self.reopens_for(&p) => {
+                self.next = Next::Ready(t, s, p);
                 self.drain_then_reopen();
             }
-            Next::Ready(t, s, dec, frame) => {
+            Next::Ready(t, s, p) => {
                 self.draining = None;
-                self.transition(t, s, dec, frame)
+                self.transition(t, s, p)
             }
             Next::Wanted(t, s) => {
                 self.next = Next::Wanted(t, s);
@@ -1553,15 +1862,15 @@ impl DecodeThread {
         }
         self.draining = None;
         self.eof_since = None;
-        let Next::Ready(t, s, dec, frame) = std::mem::replace(&mut self.next, Next::None) else {
+        let Next::Ready(t, s, p) = std::mem::replace(&mut self.next, Next::None) else {
             return;
         };
-        let stream = Stream::new(t, s, dec, frame);
+        let start_ms = s.start_ms;
         self.cur = None;
-        let fmt = match self.open_output(&stream.spec, true) {
-            Ok(f) => f,
-            Err(reason) => {
-                self.emit(Event::DeviceError { reason });
+        let (stream, fmt) = match self.start_output(Stream::new(t, s, p), start_ms, true) {
+            Ok(x) => x,
+            Err(e) => {
+                self.emit(e);
                 return;
             }
         };
@@ -1569,7 +1878,7 @@ impl DecodeThread {
             return;
         };
         let base = ring.write_pos() / ring.channels() as u64;
-        match Run::new(&stream.spec, fmt, base, &self.dsp) {
+        match Run::new(&stream.spec, fmt, base, &self.dsp, stream.dop()) {
             Ok(r) => self.run = Some(r),
             Err(reason) => {
                 self.emit(Event::Error { token: t, reason });
@@ -1600,13 +1909,17 @@ impl DecodeThread {
         self.shared.wake.set();
     }
 
-    fn transition(&mut self, token: u64, src: Source, dec: Box<dyn Decoder>, frame: u64) {
+    fn transition(&mut self, token: u64, src: Source, p: Prepared) {
         self.eof_since = None;
-        let stream = Stream::new(token, src, dec, frame);
+        let stream = Stream::new(token, src, p);
         let Some(fmt) = self.fmt else {
             return;
         };
-        let continues = self.run.as_ref().is_some_and(|r| r.matches(&stream.spec));
+        let dop = stream.dop();
+        let continues = self
+            .run
+            .as_ref()
+            .is_some_and(|r| r.matches(&stream.spec, dop));
         let boundary = if continues {
             self.run
                 .as_ref()
@@ -1614,7 +1927,7 @@ impl DecodeThread {
                 .unwrap_or(0)
         } else {
             let end = self.end_run();
-            match Run::new(&stream.spec, fmt, end, &self.dsp) {
+            match Run::new(&stream.spec, fmt, end, &self.dsp, dop) {
                 Ok(r) => self.run = Some(r),
                 Err(reason) => {
                     self.run = None;
@@ -1659,9 +1972,14 @@ struct AudioThread {
     epoch: u64,
     current: Option<Marker>,
     /// The open device is in exclusive mode, opened for a source of this
-    /// (rate, channels, bits).
+    /// [`open_key`].
     exclusive: bool,
-    open_hint: Option<(u32, u16, u32)>,
+    open_hint: Option<OpenKey>,
+    /// The open device packs DoP ([`Output::dop`]): rendered by
+    /// [`AudioThread::render_dop`].
+    dop: bool,
+    /// Idle frames a fresh DoP stream still sends before its audio.
+    prime: u64,
     /// Bit depth of the playing source and whether DSP changes its samples; the
     /// volume they were last announced with.
     source: (u32, bool),
@@ -1688,6 +2006,60 @@ fn advance_ms(frames: u64, rate: u64, speed: f32) -> u64 {
     }
 }
 
+/// Drops the markers of flushed ring data (epochs before `epoch`).
+fn drop_stale(markers: &Markers, epoch: u64) {
+    while let Some(m) = markers.peek() {
+        if m.epoch < epoch {
+            markers.pop();
+        } else {
+            break;
+        }
+    }
+}
+
+/// Takes the markers the device has played up to ring frame `heard` and publishes the
+/// audible token and position; true when the last track ended there.
+fn follow_markers(
+    markers: &Markers,
+    current: &mut Option<Marker>,
+    shared: &Shared,
+    heard: u64,
+    rate: u64,
+) -> bool {
+    let mut ended = false;
+    while let Some(m) = markers.peek() {
+        if m.frame > heard {
+            break;
+        }
+        markers.pop();
+        match m.kind {
+            MarkerKind::Start => {
+                *current = Some(m);
+                if shared.audible.swap(m.token, Ordering::AcqRel) != m.token {
+                    (shared.notify)();
+                }
+            }
+            MarkerKind::End => {
+                // The ended track's position is its last frame (published before
+                // `ended`, so whoever sees the end sees it too).
+                if let Some(c) = current.take() {
+                    let ms = c.pos_ms + advance_ms(m.frame.saturating_sub(c.frame), rate, c.speed);
+                    shared.position.store(pack(c.token, ms), Ordering::Release);
+                }
+                shared.ended.store(m.token, Ordering::Release);
+                (shared.notify)();
+                ended = true;
+                break;
+            }
+        }
+    }
+    if let Some(c) = *current {
+        let ms = c.pos_ms + advance_ms(heard.saturating_sub(c.frame), rate, c.speed);
+        shared.position.store(pack(c.token, ms), Ordering::Release);
+    }
+    ended
+}
+
 fn audio_main(kind: OutputKind, shared: Arc<Shared>, rx: Receiver<ACmd>, events: Sender<Event>) {
     let _com = ComGuard::mta();
     let _mmcss = crate::sys::wasapi::pro_audio_thread();
@@ -1712,6 +2084,8 @@ fn audio_main(kind: OutputKind, shared: Arc<Shared>, rx: Receiver<ACmd>, events:
         current: None,
         exclusive: false,
         open_hint: None,
+        dop: false,
+        prime: 0,
         source: (0, true),
         source_vol: f32::NAN.to_bits(),
     };
@@ -1734,26 +2108,41 @@ fn audio_main(kind: OutputKind, shared: Arc<Shared>, rx: Receiver<ACmd>, events:
 impl AudioThread {
     fn command(&mut self, c: ACmd) {
         match c {
-            ACmd::Open { hint, drain, reply } => {
+            ACmd::Open {
+                hint,
+                drain,
+                dop,
+                reply,
+            } => {
                 // A new track during the stop fade: the skip fade takes over.
                 self.closing = false;
-                let key = hint.map(|h| (h.rate, h.channels, h.bits));
+                if dop && !self.kind.is_exclusive() {
+                    let _ = reply.send(Err(OpenFail::Dop(dop::REASON_SHARED)));
+                    return;
+                }
+                let key = hint.map(|h| (h.rate, h.channels, h.bits, dop));
                 if self.out.is_some() && self.kind.is_exclusive() && self.open_hint != key {
-                    // Exclusive mode follows the source format (§8.1).
+                    // Exclusive mode follows the source format (§8.1); DoP streams have
+                    // a device of their own.
                     if drain {
                         self.drain();
                     }
                     self.close();
                 }
                 if self.out.is_none() {
-                    if let Err(e) = self.open_device(hint) {
+                    let opened = if dop {
+                        self.open_dop(hint)
+                    } else {
+                        self.open_device(hint).map_err(OpenFail::Device)
+                    };
+                    if let Err(e) = opened {
                         let _ = reply.send(Err(e));
                         return;
                     }
                     self.open_hint = key;
                 }
                 if let Some(o) = self.out.as_ref() {
-                    let _ = reply.send(Ok((o.format(), self.exclusive)));
+                    let _ = reply.send(Ok((o.format(), o.device_format())));
                 }
             }
             ACmd::Kind(kind) => {
@@ -1780,7 +2169,8 @@ impl AudioThread {
                 self.close();
             }
             ACmd::FadeClose => {
-                let fade = self.shared.fade_ms.load(Ordering::Relaxed) > 0;
+                // DoP cannot fade: it stops at once.
+                let fade = self.shared.fade_ms.load(Ordering::Relaxed) > 0 && !self.dop;
                 let paused = self.shared.paused.load(Ordering::Relaxed);
                 if self.out.is_some() && self.started && fade && !paused {
                     self.closing = true;
@@ -1815,6 +2205,22 @@ impl AudioThread {
                 _ => return Err(e.message),
             },
         };
+        self.install(o, warning);
+        Ok(())
+    }
+
+    /// Opens the device for a DoP stream of `hint` (Faz 27): exactly its rate, in a
+    /// format that carries DoP. Err is why it cannot (the track converts to PCM).
+    fn open_dop(&mut self, hint: Option<StreamHint>) -> Result<(), OpenFail> {
+        let h = hint.ok_or(OpenFail::Dop(dop::REASON_FORMAT))?;
+        let o = self.kind.open_dop(h).map_err(OpenFail::Dop)?;
+        self.install(o, None);
+        Ok(())
+    }
+
+    /// Makes `o` the open device and reports it (`warning`: why it is not the one
+    /// asked for).
+    fn install(&mut self, o: Box<dyn Output>, warning: Option<String>) {
         let f = o.format();
         self.vol.set_format(f.rate, f.channels as usize);
         self.fader.set_format(f.rate, f.channels as usize);
@@ -1822,6 +2228,13 @@ impl AudioThread {
         self.vol_bits = f32::NAN.to_bits();
         let device = o.device_format();
         self.exclusive = device.exclusive;
+        self.dop = o.dop();
+        // A DoP stream starts with idle, so the DAC has locked when the music comes.
+        self.prime = if self.dop {
+            u64::from(f.rate) * dop::PRIME_MS / 1000
+        } else {
+            0
+        };
         self.out = Some(o);
         self.started = false;
         self.real = 0;
@@ -1832,7 +2245,6 @@ impl AudioThread {
         self.apply_source();
         let _ = self.events.send(Event::Output { device, warning });
         (self.shared.notify)();
-        Ok(())
     }
 
     /// Announces the source to the device: unity volume keeps unprocessed audio
@@ -1890,6 +2302,8 @@ impl AudioThread {
         self.current = None;
         self.fader.reset();
         self.drained = 0;
+        self.dop = false;
+        self.prime = 0;
     }
 
     /// End of a stop: the device closes and what the ring still holds is dropped.
@@ -1929,6 +2343,9 @@ impl AudioThread {
     }
 
     fn render(&mut self) -> Result<(), String> {
+        if self.dop {
+            return self.render_dop();
+        }
         let (Some(out), Some(ring), Some(markers)) =
             (self.out.as_mut(), self.ring.as_ref(), self.markers.as_ref())
         else {
@@ -2007,13 +2424,7 @@ impl AudioThread {
             }
         }
         self.epoch = self.epoch.max(ring.consumer_epoch());
-        while let Some(m) = markers.peek() {
-            if m.epoch < self.epoch {
-                markers.pop();
-            } else {
-                break;
-            }
-        }
+        drop_stale(markers, self.epoch);
         let bits = self.shared.volume.load(Ordering::Relaxed);
         if bits != self.vol_bits {
             let db = f32::from_bits(bits);
@@ -2126,43 +2537,101 @@ impl AudioThread {
         let pad = u64::from(out.padding().map_err(|e| e.message)?);
         // Silence queued behind the last real frame is not audio still to come.
         let heard = self.tail - pad.saturating_sub(self.silence).min(self.real);
-        let mut ended = false;
-        while let Some(m) = markers.peek() {
-            if m.frame > heard {
-                break;
+        if follow_markers(markers, &mut self.current, &self.shared, heard, rate) {
+            self.close();
+        }
+        Ok(())
+    }
+
+    /// DoP (Faz 27): the payload samples reach the device untouched — no fader, no
+    /// volume ramp — and every gap is idle (the device packs 0.0 as the idle pattern
+    /// under the running markers), so the DAC stays locked. A fresh stream starts with
+    /// [`dop::PRIME_MS`] of idle; a seek drops the old audio at once while the device
+    /// plays what it holds; a pause keeps the device running on idle (a lossless
+    /// capture stops instead) and never ramps; mute (−∞ dB) sends idle in place of the
+    /// music while it goes on; other volume changes do not apply.
+    fn render_dop(&mut self) -> Result<(), String> {
+        let (Some(out), Some(ring), Some(markers)) =
+            (self.out.as_mut(), self.ring.as_ref(), self.markers.as_ref())
+        else {
+            return Ok(());
+        };
+        let ch = ring.channels() as u64;
+        let rate = u64::from(ring.rate().max(1));
+        let paused = self.shared.paused.load(Ordering::Relaxed);
+        let lossless = out.lossless();
+        if let Some((pos, e)) = ring.take_skip() {
+            self.tail = pos / ch;
+            self.real = 0;
+            self.silence = 0;
+            self.current = None;
+            self.epoch = e;
+        }
+        self.epoch = self.epoch.max(ring.consumer_epoch());
+        drop_stale(markers, self.epoch);
+        if paused && (lossless || !self.started) {
+            // Nothing to keep locked: a capture stops, a device not started waits.
+            if self.started {
+                out.stop().map_err(|e| e.message)?;
+                self.started = false;
             }
-            markers.pop();
-            match m.kind {
-                MarkerKind::Start => {
-                    self.current = Some(m);
-                    if self.shared.audible.swap(m.token, Ordering::AcqRel) != m.token {
-                        (self.shared.notify)();
-                    }
+        } else {
+            let pad = out.padding().map_err(|e| e.message)?;
+            let free = out.buffer_frames().saturating_sub(pad);
+            if free > 0 && (paused || self.prime > 0) {
+                let frames = if paused {
+                    free
+                } else {
+                    free.min(u32::try_from(self.prime).unwrap_or(u32::MAX))
+                };
+                let mut written = 0u64;
+                out.write(frames, &mut |buf| {
+                    buf.fill(0.0);
+                    written = buf.len() as u64 / ch;
+                })
+                .map_err(|e| e.message)?;
+                if !paused {
+                    self.prime = self.prime.saturating_sub(written);
                 }
-                MarkerKind::End => {
-                    // The ended track's position is its last frame (published
-                    // before `ended`, so whoever sees the end sees it too).
-                    if let Some(c) = self.current.take() {
-                        let ms =
-                            c.pos_ms + advance_ms(m.frame.saturating_sub(c.frame), rate, c.speed);
-                        self.shared
-                            .position
-                            .store(pack(c.token, ms), Ordering::Release);
-                    }
-                    self.shared.ended.store(m.token, Ordering::Release);
-                    (self.shared.notify)();
-                    ended = true;
-                    break;
+                wrote(
+                    &mut self.tail,
+                    &mut self.real,
+                    &mut self.silence,
+                    0,
+                    written,
+                );
+            } else if free > 0 {
+                let avail = (ring.available() as u64 / ch) as u32;
+                let frames = if lossless { free.min(avail) } else { free };
+                if frames > 0 {
+                    let volume = f32::from_bits(self.shared.volume.load(Ordering::Relaxed));
+                    let mute = volume == f32::NEG_INFINITY;
+                    let (mut real, mut written) = (0u64, 0u64);
+                    out.write(frames, &mut |buf| {
+                        let n = ring.pop(buf);
+                        real = n as u64 / ch;
+                        written = buf.len() as u64 / ch;
+                        // An underrun is idle, and so is the music while muted.
+                        buf[if mute { 0 } else { n }..].fill(0.0);
+                    })
+                    .map_err(|e| e.message)?;
+                    wrote(
+                        &mut self.tail,
+                        &mut self.real,
+                        &mut self.silence,
+                        real,
+                        written,
+                    );
                 }
+            }
+            if !self.started {
+                out.start().map_err(|e| e.message)?;
+                self.started = true;
             }
         }
-        if let Some(c) = self.current {
-            let ms = c.pos_ms + advance_ms(heard.saturating_sub(c.frame), rate, c.speed);
-            self.shared
-                .position
-                .store(pack(c.token, ms), Ordering::Release);
-        }
-        if ended {
+        let pad = u64::from(out.padding().map_err(|e| e.message)?);
+        let heard = self.tail - pad.saturating_sub(self.silence).min(self.real);
+        if follow_markers(markers, &mut self.current, &self.shared, heard, rate) {
             self.close();
         }
         Ok(())

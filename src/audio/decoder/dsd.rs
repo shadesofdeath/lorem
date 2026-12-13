@@ -12,7 +12,8 @@
 //! 0.34·fs_out (30 kHz at 88.2 kHz) and the last stage fully stops at fs_out/2, where
 //! the shaped DSD noise has already risen steeply.
 //!
-//! [`DsdDecoder`] plays DSF / DSDIFF files through the [`Decoder`] interface.
+//! [`DsdDecoder`] plays DSF / DSDIFF files through the [`Decoder`] interface. Native
+//! DSD output (DoP: the DSD bits themselves in PCM frames) is `audio::dop`.
 
 use super::{DecodeError, Decoder, Spec};
 use std::error::Error;
@@ -212,6 +213,16 @@ fn read_full<R: Read>(r: &mut R, buf: &mut [u8]) -> Result<usize, DsdError> {
 /// True for a positive multiple of 64 × 44.1 kHz or 64 × 48 kHz.
 fn is_dsd_rate(rate: u32) -> bool {
     rate > 0 && (rate.is_multiple_of(DSD64_RATE) || rate.is_multiple_of(3_072_000))
+}
+
+/// Display name of a DSD rate: `DSD64`, `DSD128`, `DSD256` (either rate family).
+pub fn dsd_name(dsd_rate: u32) -> String {
+    let base = if dsd_rate.is_multiple_of(44_100) {
+        44_100
+    } else {
+        48_000
+    };
+    format!("DSD{}", dsd_rate / base)
 }
 
 /// PCM output rate [`DsdToPcm`] uses for `dsd_rate`, or `None` if unsupported:
@@ -919,25 +930,39 @@ pub fn write_dsf_with_id3(
     dsd_rate: u32,
     id3: Option<&[u8]>,
 ) -> Vec<u8> {
-    let ch = channels_pcm_at_dsd_rate.len();
     let samples = channels_pcm_at_dsd_rate
         .iter()
         .map(Vec::len)
         .max()
         .unwrap_or(0);
-    let bytes_per_channel = samples.div_ceil(8);
-    let blocks = bytes_per_channel.div_ceil(DSF_BLOCK_SIZE);
-    let data_len = blocks * DSF_BLOCK_SIZE * ch;
     let streams: Vec<Vec<u8>> = channels_pcm_at_dsd_rate
         .iter()
         .map(|pcm| {
             let mut padded = pcm.clone();
             padded.resize(samples, 0.0);
             sigma_delta_modulate(&padded)
-                .into_iter()
-                .map(u8::reverse_bits)
-                .collect()
         })
+        .collect();
+    write_dsf_bits(&streams, samples as u64, dsd_rate, id3)
+}
+
+/// DSF writer for exact DSD data (test fixtures): each channel's bytes MSB first (bit 7
+/// of byte 0 is the earliest sample), stored LSB first (1 bit per sample) in 4096-byte
+/// blocks with zero padding, `samples_per_channel` in the header, an optional raw
+/// ID3v2 tag at the metadata pointer. Shorter channels are padded with zero bytes.
+pub fn write_dsf_bits(
+    channels_msb: &[Vec<u8>],
+    samples_per_channel: u64,
+    dsd_rate: u32,
+    id3: Option<&[u8]>,
+) -> Vec<u8> {
+    let ch = channels_msb.len();
+    let bytes_per_channel = channels_msb.iter().map(Vec::len).max().unwrap_or(0);
+    let blocks = bytes_per_channel.div_ceil(DSF_BLOCK_SIZE);
+    let data_len = blocks * DSF_BLOCK_SIZE * ch;
+    let streams: Vec<Vec<u8>> = channels_msb
+        .iter()
+        .map(|bytes| bytes.iter().map(|b| b.reverse_bits()).collect())
         .collect();
     let meta = id3.unwrap_or(&[]);
     let header_len = 28 + 52 + 12;
@@ -965,7 +990,7 @@ pub fn write_dsf_with_id3(
     out.extend_from_slice(&(ch as u32).to_le_bytes());
     out.extend_from_slice(&dsd_rate.to_le_bytes());
     out.extend_from_slice(&1u32.to_le_bytes()); // bits per sample: LSB first
-    out.extend_from_slice(&(samples as u64).to_le_bytes());
+    out.extend_from_slice(&samples_per_channel.to_le_bytes());
     out.extend_from_slice(&(DSF_BLOCK_SIZE as u32).to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes()); // reserved
     out.extend_from_slice(b"data");
@@ -1002,6 +1027,23 @@ pub fn write_dff(
     text: DffInfoText<'_>,
     id3: Option<&[u8]>,
 ) -> Vec<u8> {
+    let streams: Vec<Vec<u8>> = channels_pcm_at_dsd_rate
+        .iter()
+        .map(|pcm| sigma_delta_modulate(pcm))
+        .collect();
+    write_dff_bits(&streams, dsd_rate, text, id3)
+}
+
+/// DSDIFF writer for exact DSD data (test fixtures): each channel's bytes MSB first,
+/// written byte-interleaved into an uncompressed (`DSD `) sound chunk, with the same
+/// optional `DIIN` and `ID3 ` chunks as [`write_dff`]. Shorter channels are padded with
+/// the idle pattern.
+pub fn write_dff_bits(
+    channels_msb: &[Vec<u8>],
+    dsd_rate: u32,
+    text: DffInfoText<'_>,
+    id3: Option<&[u8]>,
+) -> Vec<u8> {
     fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
         let mut v = Vec::with_capacity(13 + body.len());
         v.extend_from_slice(id);
@@ -1012,14 +1054,11 @@ pub fn write_dff(
         }
         v
     }
-    let streams: Vec<Vec<u8>> = channels_pcm_at_dsd_rate
-        .iter()
-        .map(|pcm| sigma_delta_modulate(pcm))
-        .collect();
+    let streams = channels_msb;
     let n = streams.iter().map(Vec::len).max().unwrap_or(0);
     let mut audio = Vec::with_capacity(n * streams.len());
     for i in 0..n {
-        for s in &streams {
+        for s in streams {
             audio.push(s.get(i).copied().unwrap_or(IDLE_BYTE));
         }
     }
@@ -1077,7 +1116,8 @@ pub fn is_dsd_file(path: &Path) -> bool {
         && (head.starts_with(b"DSD ") || (head.starts_with(b"FRM8") && &head[12..] == b"DSD "))
 }
 
-fn decode_error(e: DsdError) -> DecodeError {
+/// The short [`DecodeError`] for a DSD parse or read failure.
+pub(crate) fn decode_error(e: DsdError) -> DecodeError {
     match e {
         DsdError::Io(e) => DecodeError::from_io(&e),
         DsdError::Truncated => DecodeError::new("unexpected end of file"),
@@ -1131,17 +1171,12 @@ impl DsdDecoder {
             .samples_per_channel
             .min(info.bytes_per_channel().saturating_mul(8))
             / (8 * per_frame);
-        let base = if info.dsd_rate.is_multiple_of(44_100) {
-            44_100
-        } else {
-            48_000
-        };
         let spec = Spec {
             rate: conv.output_rate(),
             channels: info.channels,
             mask: crate::audio::dsp::channels::default_mask(info.channels.into()),
             bits: 24,
-            codec: format!("DSD{}", info.dsd_rate / base),
+            codec: dsd_name(info.dsd_rate),
             bitrate_kbps: u32::try_from(u64::from(info.dsd_rate) * u64::from(info.channels) / 1000)
                 .unwrap_or(u32::MAX),
             lossless: true,
