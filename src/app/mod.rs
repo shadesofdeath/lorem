@@ -47,6 +47,19 @@ pub fn run() -> i32 {
         }
         return crate::ui::snapshot::run(opts);
     }
+    // Installer switches (§16): no window, never forwarded to a running instance,
+    // and no data folders created: an uninstaller must not leave an empty
+    // %APPDATA%\Lorem behind, so the log is written only when its folder exists.
+    if let Some(action) = parsed.file_types {
+        let paths = Paths::resolve();
+        if paths.logs_dir().is_dir() {
+            log::init(&paths.logs_dir(), Level::Info);
+        }
+        for e in &parsed.errors {
+            log_error!("command line: {e}");
+        }
+        return filetypes::run_switch(action);
+    }
     let paths = Paths::resolve();
     paths.ensure();
     // Preferences › Advanced › Log level (§17.2, kept in state.toml) applies from
@@ -60,10 +73,6 @@ pub fn run() -> i32 {
     log_info!("Lorem {} starting", crate::build_info::VERSION);
     for e in &parsed.errors {
         log_error!("command line: {e}");
-    }
-    // Installer switches (§16): no window, never forwarded to a running instance.
-    if let Some(action) = parsed.file_types {
-        return filetypes::run_switch(action);
     }
     // Relative file arguments mean this process's working directory, which a
     // first instance does not share.

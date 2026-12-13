@@ -30,7 +30,14 @@ fn main() -> ExitCode {
         "package" => package::run(&repo_root(), rest),
         "snapshots" => snapshots::run(&repo_root(), rest),
         _ => {
-            eprintln!("usage: cargo xtask <gen-fixtures|icon|snapshots>");
+            eprintln!(
+                "usage: cargo xtask <command> [args]\n\
+                 \x20 bench-library [TRACKS] [--db FILE] [--folder DIR]... [--no-bench]\n\
+                 \x20 gen-fixtures [--many N | --flac-album] [--out DIR]\n\
+                 \x20 icon\n\
+                 \x20 package [--arch x64,x86,arm64] [--skip-build] [--no-setup] [--out DIR]\n\
+                 \x20 snapshots [DIR] [FILTER | --golden]"
+            );
             Err("unknown command".to_string())
         }
     };

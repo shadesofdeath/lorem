@@ -25,7 +25,7 @@ Windows and an English and Turkish interface.
 - **Lyrics:** from tags, `.lrc`/`.txt` files next to the track, then LRCLIB; synced lines with
   auto-scroll and word highlighting, click a line to seek, ±0.5 s offset, save as `.lrc` or
   embed, a search dialog and an editor.
-- **Playlists:** tabs, drag and drop, undo/redo, sorting by column, custom columns, grouping,
+- **Playlists:** tabs, drag and drop, undo/redo, sorting by column, configurable columns, grouping,
   type-to-find, cut/copy/paste, Show in Explorer, removal of dead and duplicate entries,
   M3U/M3U8/PLS.
 - **Internet radio:** a station browser for radio-browser.info.
