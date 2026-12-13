@@ -539,7 +539,7 @@ mod tests {
         s(&mut r, ".mp3", "Content Type", "audio/mpeg");
         s(&mut r, r".mp3\OpenWithProgids", "WMP11.AssocFile.MP3", "");
         // Other casing than Lorem writes: the same key.
-        s(&mut r, r".FLAC\OpenWithProgids", "foobar2000.FLAC", "");
+        s(&mut r, r".FLAC\OpenWithProgids", "OtherPlayer.FLAC", "");
         s(
             &mut r,
             r"SystemFileAssociations\.flac\shell\Other.Play",
@@ -690,7 +690,7 @@ mod tests {
             Some("WMP11.AssocFile.MP3")
         );
         assert_eq!(
-            reg.get_string(&format!(r"{c}\.flac\OpenWithProgids"), "foobar2000.FLAC")
+            reg.get_string(&format!(r"{c}\.flac\OpenWithProgids"), "OtherPlayer.FLAC")
                 .as_deref(),
             Some("")
         );

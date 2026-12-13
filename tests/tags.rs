@@ -14,7 +14,7 @@ use lofty::mp4::{Atom, AtomData, AtomIdent, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::{OggPictureStorage, OpusFile};
 use lofty::picture::{MimeType, Picture, PictureType};
-use lofty::tag::{Tag, TagExt};
+use lofty::tag::{ItemKey, ItemValue, Tag, TagExt};
 use lofty::TextEncoding;
 use lorem::audio::fixtures::{self, sweep, Pcm};
 use lorem::tags::fields::{self, Fields, STANDARD};
@@ -178,6 +178,28 @@ fn add_picture(path: &Path) {
             .expect("save");
         return;
     }
+    if matches!(ft, FileType::Ape | FileType::WavPack) {
+        // lofty's generic tag drops pictures when it writes APEv2: the binary item, as
+        // other taggers store it.
+        let mut f = File::open(path).expect("open");
+        let o = ParseOptions::new();
+        let mut ape = if ft == FileType::WavPack {
+            let wv = lofty::wavpack::WavPackFile::read_from(&mut f, o).expect("wv");
+            wv.ape().cloned()
+        } else {
+            lofty::ape::ApeFile::read_from(&mut f, o)
+                .expect("ape")
+                .ape()
+                .cloned()
+        }
+        .unwrap_or_default();
+        drop(f);
+        let item = ItemValue::Binary(cover().as_ape_bytes());
+        ape.insert(lofty::ape::ApeItem::new("Cover Art (Front)".into(), item).expect("item"));
+        ape.save_to_path(path, WriteOptions::default())
+            .expect("ape save");
+        return;
+    }
     if file.primary_tag().is_none() {
         file.insert_tag(Tag::new(file.primary_tag_type()));
     }
@@ -187,12 +209,28 @@ fn add_picture(path: &Path) {
         .expect("lofty save");
 }
 
+/// Every picture lofty sees in the file; from an APEv2 tag the binary `Cover Art (…)`
+/// items, which lofty's generic tag keeps as unknown items instead of pictures.
+fn lofty_pictures(path: &Path) -> Vec<Picture> {
+    let file = lofty::read_from_path(path).expect("lofty read");
+    let mut out = Vec::new();
+    for t in file.tags() {
+        out.extend(t.pictures().iter().cloned());
+        for item in t.items() {
+            if let (ItemKey::Unknown(key), ItemValue::Binary(bytes)) = (item.key(), item.value()) {
+                if key.starts_with("Cover Art") {
+                    out.push(Picture::from_ape_bytes(key, bytes).expect("APE picture"));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The cover pictures lofty sees in the file.
 fn pictures(path: &Path) -> Vec<Vec<u8>> {
-    let file = lofty::read_from_path(path).expect("lofty read");
-    file.tags()
+    lofty_pictures(path)
         .iter()
-        .flat_map(|t| t.pictures())
         .map(|p| p.data().to_vec())
         .collect()
 }
@@ -544,6 +582,73 @@ fn aiff_round_trip() {
     round_trip(&path, true);
     let t = read(&path).expect("read");
     assert_eq!((t.codec.as_str(), t.bits, t.duration_ms), ("PCM", 24, 100));
+}
+
+/// Decodes the whole file with Lorem's own decoder (libwavpack / Monkey's Audio SDK).
+fn decode_all(path: &Path) -> Vec<f32> {
+    let mut d = lorem::audio::decoder::open(path).expect("decoder");
+    let ch = usize::from(d.spec().channels.max(1));
+    let mut out = Vec::new();
+    let mut buf = vec![0.0f32; 1024 * ch];
+    loop {
+        let n = d.read(&mut buf).expect("decode");
+        if n == 0 {
+            return out;
+        }
+        out.extend_from_slice(&buf[..n * ch]);
+    }
+}
+
+/// APEv2 at the end of the file: the full round trip (the cover becomes a binary
+/// `Cover Art (Front)` item), the cover panel finds that cover, and the audio still
+/// decodes to the same samples (the tag never touches the stream before it).
+fn ape_tag_round_trip(path: &Path, codec: &str) {
+    let samples = decode_all(path);
+    assert!(!samples.is_empty());
+    round_trip(path, true);
+    let t = read(path).expect("read");
+    assert_eq!(
+        (t.codec.as_str(), t.samplerate, t.channels, t.bits),
+        (codec, 44_100, 2, 16)
+    );
+    assert!(t.lossless && t.has_art, "{codec}");
+    assert_eq!(t.duration_ms, 100);
+    assert_eq!(
+        lorem::art::local::embedded_picture(path),
+        Some(png()),
+        "{codec}"
+    );
+    assert_eq!(decode_all(path), samples, "{codec}: audio changed");
+    let tags = lofty::read_from_path(path).expect("lofty read");
+    assert!(
+        tags.tag(lofty::tag::TagType::Ape).is_some(),
+        "{codec}: no APEv2"
+    );
+}
+
+#[test]
+fn wavpack_round_trip() {
+    let tmp = Temp::new("wavpack");
+    let path = tmp.path("a.wv");
+    let fixture = fixtures::WavPackFixture {
+        rate: 44_100,
+        channels: 2,
+        pcm: Pcm::I16,
+        hybrid_bits: None,
+        correction: false,
+    };
+    fixtures::write_wavpack(&path, &sweep(44_100, 2, 4_410, 0.5), &fixture).expect("wv");
+    ape_tag_round_trip(&path, "WavPack");
+}
+
+#[test]
+fn ape_round_trip() {
+    let tmp = Temp::new("ape");
+    let path = tmp.path("a.ape");
+    let samples = sweep(44_100, 2, 4_410, 0.5);
+    let level = lorem::sys::ape::LEVEL_NORMAL;
+    fixtures::write_ape(&path, 44_100, 2, Pcm::I16, &samples, level).expect("ape");
+    ape_tag_round_trip(&path, "APE");
 }
 
 /// Offset in the `stco` atom of an MP4 file.
@@ -995,12 +1100,10 @@ fn real_png(w: u32, h: u32) -> Vec<u8> {
     lorem::sys::wic::encode_png_bgra(&gfx, w, h, &vec![0x80; (w * h * 4) as usize]).expect("png")
 }
 
-/// Front cover pictures lofty sees (FLAC PICTURE blocks included).
+/// Front cover pictures lofty sees (FLAC PICTURE blocks and APEv2 items included).
 fn front_covers(path: &Path) -> Vec<Vec<u8>> {
-    let file = lofty::read_from_path(path).expect("lofty read");
-    file.tags()
+    lofty_pictures(path)
         .iter()
-        .flat_map(|t| t.pictures())
         .filter(|p| matches!(p.pic_type(), PictureType::CoverFront | PictureType::Other))
         .map(|p| p.data().to_vec())
         .collect()
@@ -1023,7 +1126,27 @@ fn covers_are_embedded_and_replaced() {
     fixtures::write_wav(&wav, 44_100, 2, Pcm::I16, &sweep(44_100, 2, 4_410, 0.5)).expect("wav");
     let m4a = tmp.path("e.m4a");
     fixtures::write_m4a_stub(&m4a, 44_100, 2, 4_096).expect("m4a");
-    for path in [&flac, &mp3, &opus, &wav, &m4a] {
+    let wv = tmp.path("f.wv");
+    let lossless = fixtures::WavPackFixture {
+        rate: 44_100,
+        channels: 2,
+        pcm: Pcm::I16,
+        hybrid_bits: None,
+        correction: false,
+    };
+    fixtures::write_wavpack(&wv, &sweep(44_100, 2, 4_410, 0.5), &lossless).expect("wv");
+    let ape = tmp.path("g.ape");
+    let level = lorem::sys::ape::LEVEL_FAST;
+    fixtures::write_ape(
+        &ape,
+        44_100,
+        2,
+        Pcm::I16,
+        &sweep(44_100, 2, 4_410, 0.5),
+        level,
+    )
+    .expect("ape");
+    for path in [&flac, &mp3, &opus, &wav, &m4a, &wv, &ape] {
         let context = path.display().to_string();
         write::write(path, &[set("Title", &["Kapak Testi"])]).expect("title");
         let audio_before = std::fs::read(path).expect("bytes");

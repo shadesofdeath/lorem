@@ -1,5 +1,8 @@
 //! Local album art (README §12 steps 1–2): the picture embedded in the audio
-//! file's tags, then image files in the same folder.
+//! file's tags, then image files in the same folder. In an APEv2 tag (APE,
+//! WavPack, Musepack) the picture is a binary `Cover Art (…)` item, which lofty's
+//! generic tag keeps as an unknown item instead of a picture: [`embedded_picture`]
+//! reads those items itself.
 //!
 //! Folder files are tried as `cover`, `folder`, `front`, `album`, then the
 //! album name, each with `.jpg`, `.jpeg`, `.png` and — only when WIC has a
@@ -10,16 +13,16 @@
 //! (`< > : " / \ | ? *`, control characters) and `_` — the usual stand-in for
 //! them — are ignored, runs of white space count as one space, and leading or
 //! trailing dots and spaces are ignored. `AC/DC: Live?` thus finds
-//! `AC_DC_ Live_.jpg` ([`safe_name`], the Picard / foobar2000 convention),
+//! `AC_DC_ Live_.jpg` ([`safe_name`], the convention of common taggers),
 //! `ACDC Live.png` and `acdc  live.JPG`.
 
 use std::path::{Path, PathBuf};
 
 use lofty::config::ParseOptions;
-use lofty::picture::PictureType;
+use lofty::picture::{Picture, PictureType};
 use lofty::prelude::*;
 use lofty::probe::Probe;
-use lofty::tag::Tag;
+use lofty::tag::{ItemValue, Tag, TagType};
 
 use super::Source;
 use crate::util::text::fold;
@@ -50,7 +53,37 @@ pub fn embedded_picture(path: &Path) -> Option<Vec<u8>> {
     let pictures = || tags.iter().flat_map(|t| t.pictures());
     let picture = pictures()
         .find(|p| p.pic_type() == PictureType::CoverFront)
-        .or_else(|| pictures().next())?;
+        .or_else(|| pictures().next());
+    match picture {
+        Some(p) => (!p.data().is_empty()).then(|| p.data().to_vec()),
+        None => ape_cover(&tags),
+    }
+}
+
+/// The front cover, else the first cover, among the binary `Cover Art (…)` items of
+/// the APEv2 tags in `tags` (see the module docs).
+fn ape_cover(tags: &[&Tag]) -> Option<Vec<u8>> {
+    let covers: Vec<Picture> = tags
+        .iter()
+        .filter(|t| t.tag_type() == TagType::Ape)
+        .flat_map(|t| t.items())
+        .filter_map(|item| {
+            let ItemKey::Unknown(key) = item.key() else {
+                return None;
+            };
+            let ItemValue::Binary(bytes) = item.value() else {
+                return None;
+            };
+            if !key.to_ascii_lowercase().starts_with("cover art") {
+                return None;
+            }
+            Picture::from_ape_bytes(key, bytes).ok()
+        })
+        .collect();
+    let picture = covers
+        .iter()
+        .find(|p| p.pic_type() == PictureType::CoverFront)
+        .or_else(|| covers.first())?;
     (!picture.data().is_empty()).then(|| picture.data().to_vec())
 }
 
