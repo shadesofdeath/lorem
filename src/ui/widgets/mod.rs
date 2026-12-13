@@ -1,6 +1,7 @@
 //! Self-drawn widgets of the main window.
 
 pub mod controls;
+pub mod linelist;
 pub mod listview;
 pub mod menubar;
 pub mod props;

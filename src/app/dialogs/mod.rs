@@ -20,6 +20,7 @@ pub mod column;
 pub mod convert;
 pub mod equalizer;
 pub mod format;
+pub mod health;
 pub mod layout;
 pub mod location;
 pub mod lyrics_editor;
@@ -46,6 +47,10 @@ pub enum Action {
     },
     /// Library search results to a playlist.
     Send(Vec<TrackInfo>, SendMode),
+    /// Tracks to a new playlist with this name (health center, Faz 23).
+    SendAs(Vec<TrackInfo>, String),
+    /// Show the file selected in Explorer.
+    ShowInExplorer(std::path::PathBuf),
     /// Create an autoplaylist.
     CreateAuto {
         name: String,

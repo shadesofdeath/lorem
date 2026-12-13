@@ -104,6 +104,11 @@ impl Paths {
         self.cache.join("art")
     }
 
+    /// Results of the health center's file checks (Faz 23).
+    pub fn health_cache_file(&self) -> PathBuf {
+        self.cache.join("health.tsv")
+    }
+
     /// Radio browser country and tag lists (README §14.2: 24-hour cache).
     pub fn radio_cache_dir(&self) -> PathBuf {
         self.cache.join("radio")

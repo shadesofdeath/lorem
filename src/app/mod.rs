@@ -10,6 +10,7 @@ pub mod dialogs;
 pub mod filetypes;
 pub mod fixture;
 pub mod gui;
+pub mod health;
 pub mod hotkeys;
 pub mod instance;
 pub mod jumplist;

@@ -197,6 +197,10 @@ const NAMES: &[(&str, &[&str])] = &[
     ("library.rescan", &[LIBRARY, "menu.library.rescan"]),
     ("library.configure", &[LIBRARY, "menu.library.configure"]),
     (
+        "library.health_center",
+        &[LIBRARY, "menu.library.health_center"],
+    ),
+    (
         "library.rg_scan_tracks",
         &[LIBRARY, RG, "menu.replaygain.scan_tracks"],
     ),

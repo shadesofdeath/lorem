@@ -489,6 +489,15 @@ fn render_dialog(
                 .unwrap_or_default();
             crate::app::dialogs::convert::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
         }
+        "health" => {
+            // The whole demo library (the window reads every track).
+            let tracks: Vec<crate::library::track::TrackInfo> = m
+                .store
+                .iter()
+                .map(|t| crate::library::track::TrackInfo::clone(t))
+                .collect();
+            crate::app::dialogs::health::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
+        }
         "customize-layout" => crate::app::dialogs::layout::snapshot(
             gfx,
             &u.t,
@@ -1083,6 +1092,40 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-customize-layout-dark",
         "--theme dark --dialog customize-layout",
+    ),
+    ("dialog-health-light", "--theme light --dialog health"),
+    ("dialog-health-dark", "--theme dark --dialog health"),
+    (
+        "dialog-health-unchecked-light",
+        "--theme light --dialog health:unchecked",
+    ),
+    (
+        "dialog-health-broken-dark",
+        "--theme dark --dialog health:broken",
+    ),
+    (
+        "dialog-health-transcoded-light",
+        "--theme light --dialog health:transcoded",
+    ),
+    (
+        "dialog-health-dr-dark",
+        "--theme dark --dialog health:dynamicrange",
+    ),
+    (
+        "dialog-health-tags-light",
+        "--theme light --dialog health:albumtags",
+    ),
+    (
+        "dialog-health-checking-dark",
+        "--theme dark --dialog health:checking",
+    ),
+    (
+        "dialog-health-tr-light",
+        "--theme light --lang tr --dialog health:missingtags",
+    ),
+    (
+        "dialog-health-scale-1.5",
+        "--theme light --scale 1.5 --dialog health:gaps",
     ),
     ("dialog-convert-light", "--theme light --dialog convert"),
     ("dialog-convert-dark", "--theme dark --dialog convert"),

@@ -395,6 +395,7 @@ fn library(e: &MenuEnv) -> Menu {
         Item::sep(),
         e.item(tx("menu.library.rescan"), Cmd::Rescan),
         e.item(tx("menu.library.configure"), Cmd::ConfigureFolders),
+        e.item(tx("menu.library.health_center"), Cmd::HealthCenter),
         Item::sep(),
         Item::sub(tx("menu.replaygain.title"), rg_menu(e, sel)),
         Item::sub(tx("menu.tagging.title"), tagging_menu(e, sel)),

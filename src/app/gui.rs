@@ -13,6 +13,7 @@ use super::dialogs::column::CustomColumnDialog;
 use super::dialogs::convert::ConvertDialog;
 use super::dialogs::equalizer::{EqState, EqualizerDialog};
 use super::dialogs::format::{self as format_dlg, FormatDialog};
+use super::dialogs::health::HealthDialog;
 use super::dialogs::layout::LayoutDialog;
 use super::dialogs::location::LocationDialog;
 use super::dialogs::lyrics_editor::LyricsEditorDialog;
@@ -23,6 +24,7 @@ use super::dialogs::radio::RadioBrowser;
 use super::dialogs::search::SearchWindow;
 use super::dialogs::speed::SpeedDialog;
 use super::dialogs::{self as dlg, Action};
+use super::health::{APP_HEALTH, HEALTH_SEQ};
 use super::library::{LibEvent, Library, APP_LIBRARY};
 use super::loader::{AddMode, Loader};
 use super::lyricist::{LyricsEvent, LyricsLoader, APP_LYRICS};
@@ -248,6 +250,9 @@ pub struct Gui {
     layout_dlg: Option<LayoutDialog>,
     /// The Convert window (Faz 21).
     convert_dlg: Option<ConvertDialog>,
+    /// The health center (Faz 23) and its library request number.
+    health_dlg: Option<HealthDialog>,
+    health_seq: u64,
     prefs: Option<PrefsWindow>,
     props: Option<PropertiesWindow>,
     format: Option<FormatDialog>,
@@ -327,6 +332,8 @@ enum DialogKind {
     Layout,
     /// The Convert window (Faz 21).
     Convert,
+    /// The health center (Faz 23).
+    Health,
     Prefs,
     /// The Preferences window's combo lists.
     PrefsPopup,
@@ -1017,6 +1024,9 @@ impl Gui {
         if let Some(w) = self.convert_dlg.as_mut() {
             w.retheme(&env);
         }
+        if let Some(w) = self.health_dlg.as_mut() {
+            w.retheme(&env);
+        }
         if let Some(w) = self.prefs.as_mut() {
             w.retheme(&env);
         }
@@ -1439,6 +1449,7 @@ impl Gui {
             }
             Cmd::Properties => self.open_properties(),
             Cmd::Convert => self.open_convert(),
+            Cmd::HealthCenter => self.open_health(),
             Cmd::SaveCover => self.save_cover(),
             Cmd::CopyCover => self.copy_cover(),
             Cmd::EmbedCover => self.embed_cover(),
@@ -1567,6 +1578,35 @@ impl Gui {
 
     /// Properties (Alt+Enter) for the selection. An open window with unapplied
     /// edits comes to the front instead of being replaced.
+    /// Library › Health center… (Faz 23): the window reads every library track
+    /// (the demo's tracks without a library) and checks them.
+    fn open_health(&mut self) {
+        if let Some(w) = &self.health_dlg {
+            w.activate();
+            return;
+        }
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let poster = (!self.closing).then(|| self.main.poster());
+        let cache = self.paths.as_ref().map(Paths::health_cache_file);
+        self.health_dlg = HealthDialog::open(self.main, &env, cache, poster);
+        match &self.library {
+            Some(lib) => {
+                self.health_seq += 1;
+                lib.tree_tracks(self.health_seq, crate::library::tree::Pick::All);
+            }
+            None => {
+                let tracks = self.ctl.m.store.iter().map(|t| (**t).clone()).collect();
+                if let Some(w) = self.health_dlg.as_mut() {
+                    w.set_tracks(tracks);
+                }
+            }
+        }
+    }
+
     /// Playlist context menu › Convert… (Faz 21): the selected local files. A
     /// window that is converting comes to the front; another one is replaced.
     fn open_convert(&mut self) {
@@ -2583,6 +2623,8 @@ impl Gui {
             Some(DialogKind::Layout)
         } else if self.convert_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Convert)
+        } else if self.health_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Health)
         } else if self.prefs.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Prefs)
         } else if self.prefs.as_ref().is_some_and(|w| w.popup() == Some(id)) {
@@ -2683,6 +2725,8 @@ impl Gui {
                 DialogKind::Layout => self.layout_dlg = None,
                 // Dropping the window stops a running conversion.
                 DialogKind::Convert => self.convert_dlg = None,
+                // Dropping the window stops a running file check.
+                DialogKind::Health => self.health_dlg = None,
                 DialogKind::Prefs => self.prefs = None,
                 DialogKind::Props => self.props = None,
                 DialogKind::Format => self.format = None,
@@ -2730,6 +2774,10 @@ impl Gui {
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Convert => self
                 .convert_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Health => self
+                .health_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Prefs => self
@@ -2802,6 +2850,22 @@ impl Gui {
                 }
             }
             Action::Send(tracks, mode) => self.ctl.send_tracks(&self.gfx, tracks, mode),
+            Action::SendAs(tracks, name) => {
+                self.ctl.send_tracks_as(
+                    &self.gfx,
+                    tracks,
+                    crate::app::controller::SendMode::New,
+                    &name,
+                );
+            }
+            Action::ShowInExplorer(path) => {
+                window::defer(Box::new(move || {
+                    if let Err(e) = shell::show_in_explorer(&path) {
+                        log_error!("show in explorer: {e}");
+                    }
+                    None
+                }));
+            }
             Action::CreateAuto { name, query, sort } => {
                 self.ctl
                     .create_autoplaylist(&self.gfx, &name, &query, &sort);
@@ -3003,6 +3067,13 @@ impl Gui {
                         self.ctl.set_tree_entries(view, &entries);
                     }
                 }
+                LibEvent::TreeTracks { seq, tracks } if seq >= HEALTH_SEQ => {
+                    if seq == self.health_seq {
+                        if let Some(w) = self.health_dlg.as_mut() {
+                            w.set_tracks(tracks);
+                        }
+                    }
+                }
                 LibEvent::TreeTracks { seq, tracks } => {
                     self.ctl.tree_tracks_ready(&self.gfx, seq, tracks);
                 }
@@ -3177,6 +3248,19 @@ impl Gui {
                 msg: APP_LYRICS, ..
             } => {
                 self.lyrics_events();
+                Some(0)
+            }
+            Event::App {
+                msg: APP_HEALTH, ..
+            } => {
+                let env = dlg::Env {
+                    gfx: &self.gfx,
+                    t: &self.ctl.u.t,
+                    software: self.software,
+                };
+                if let Some(w) = self.health_dlg.as_mut() {
+                    w.poll(&env);
+                }
                 Some(0)
             }
             Event::App {
@@ -3379,6 +3463,7 @@ impl Gui {
                     self.column_dlg.as_ref().map(|w| w.win()),
                     self.layout_dlg.as_ref().map(|w| w.win()),
                     self.convert_dlg.as_ref().map(|w| w.win()),
+                    self.health_dlg.as_ref().map(|w| w.win()),
                     self.prefs.as_ref().map(|w| w.win()),
                     self.format.as_ref().map(|w| w.win()),
                     self.props.as_ref().map(|w| w.win()),
@@ -3554,6 +3639,8 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         column_dlg: None,
         layout_dlg: None,
         convert_dlg: None,
+        health_dlg: None,
+        health_seq: HEALTH_SEQ,
         prefs: None,
         props: None,
         format: None,

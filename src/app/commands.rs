@@ -74,6 +74,8 @@ pub enum Cmd {
     RadioBrowser,
     Rescan,
     ConfigureFolders,
+    /// Library › Health center… (Faz 23).
+    HealthCenter,
     RgScanTracks,
     RgScanAlbums,
     RgRemove,
@@ -234,6 +236,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::RadioBrowser, "library.radio"),
     (Cmd::Rescan, "library.rescan"),
     (Cmd::ConfigureFolders, "library.configure"),
+    (Cmd::HealthCenter, "library.health_center"),
     (Cmd::RgScanTracks, "library.rg_scan_tracks"),
     (Cmd::RgScanAlbums, "library.rg_scan_albums"),
     (Cmd::RgRemove, "library.rg_remove"),
