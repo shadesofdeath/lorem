@@ -244,6 +244,7 @@ const NAMES: &[(&str, &[&str])] = &[
         "list.show_in_explorer",
         &[PLAYLIST, "menu.context.show_in_explorer"],
     ),
+    ("list.convert", &[PLAYLIST, "menu.context.convert"]),
     ("playlist.rename", &[TAB, "menu.context.rename"]),
     ("playlist.close", &[TAB, "menu.context.close_playlist"]),
     ("playlist.next_tab", &[TAB, "shortcuts.next_tab"]),

@@ -437,7 +437,18 @@ pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
         let Some(opts) = parsed.snapshot else {
             return Err(format!("{name}: no snapshot options"));
         };
+        // `--lang tr` entries: the language is process-wide (one entry at a time here).
+        let tr = opts
+            .lang
+            .as_deref()
+            .is_some_and(|l| l.eq_ignore_ascii_case("tr"));
+        lorem::i18n::set_lang(if tr {
+            lorem::i18n::Lang::Tr
+        } else {
+            lorem::i18n::Lang::En
+        });
         let target = lorem::ui::snapshot::render(&gfx, &opts).map_err(|e| e.to_string())?;
+        lorem::i18n::set_lang(lorem::i18n::Lang::En);
         target.save_png(&gfx, &out).map_err(|e| e.to_string())?;
         n += 1;
     }

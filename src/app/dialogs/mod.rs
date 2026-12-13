@@ -17,6 +17,7 @@ use crate::ui::widgets::controls::{self, ButtonLook};
 pub mod about;
 pub mod autoplaylist;
 pub mod column;
+pub mod convert;
 pub mod equalizer;
 pub mod format;
 pub mod layout;
@@ -51,16 +52,23 @@ pub enum Action {
         query: String,
         sort: String,
     },
-    /// Custom column window › OK: add (`id` `None`) or change a user-defined
-    /// column (Faz 19).
     /// Customize Layout › OK: the custom layout with these panels (Faz 20).
     ApplyLayout(crate::ui::layout_c::Spec),
+    /// Custom column window › OK: add (`id` `None`) or change a user-defined
+    /// column (Faz 19).
     SaveCustomColumn {
         id: Option<u32>,
         name: String,
         template: String,
         align: crate::playlist::columns::ColumnAlign,
     },
+    /// Convert › Browse…: show the folder picker and hand the folder to
+    /// `ConvertDialog::set_folder` (Faz 21).
+    ConvertBrowse,
+    /// Convert › Convert: keep the window's choices (`state.toml` `[converter]`).
+    ConvertSettings(crate::transcode::convert::Settings),
+    /// Convert › Open folder: show the output folder in Explorer.
+    OpenFolder(std::path::PathBuf),
     /// Preferences › Library: show the folder picker and add the folder.
     PickFolder,
     RemoveFolder(String),

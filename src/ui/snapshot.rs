@@ -423,7 +423,7 @@ const DEMO_EQ_FOCUS: usize = 2;
 const DEMO_EQ_NAME: &str = "Late night 2";
 
 /// `--dialog library-search | new-autoplaylist | custom-column | customize-layout |
-/// preferences[:Page[:variant]] |
+/// convert[:opus|running|done] | preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed | add-location |
 /// radio | about[:licenses]`: the dialog's client area at its default size
@@ -474,6 +474,21 @@ fn render_dialog(
             "genre IS jazz AND rating GREATER",
             "year desc",
         ),
+        "convert" => {
+            // The demo playlist's first twelve tracks (the window's selection).
+            let tracks: Vec<crate::library::track::TrackInfo> = m
+                .active_playlist()
+                .map(|p| {
+                    p.items
+                        .iter()
+                        .filter_map(|&id| m.store.get(id))
+                        .take(12)
+                        .map(|t| crate::library::track::TrackInfo::clone(t))
+                        .collect()
+                })
+                .unwrap_or_default();
+            crate::app::dialogs::convert::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
+        }
         "customize-layout" => crate::app::dialogs::layout::snapshot(
             gfx,
             &u.t,
@@ -1068,6 +1083,40 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-customize-layout-dark",
         "--theme dark --dialog customize-layout",
+    ),
+    ("dialog-convert-light", "--theme light --dialog convert"),
+    ("dialog-convert-dark", "--theme dark --dialog convert"),
+    (
+        "dialog-convert-opus-light",
+        "--theme light --dialog convert:opus",
+    ),
+    (
+        "dialog-convert-running-light",
+        "--theme light --dialog convert:running",
+    ),
+    (
+        "dialog-convert-running-dark",
+        "--theme dark --dialog convert:running",
+    ),
+    (
+        "dialog-convert-done-light",
+        "--theme light --dialog convert:done",
+    ),
+    (
+        "dialog-convert-done-dark",
+        "--theme dark --dialog convert:done",
+    ),
+    (
+        "dialog-convert-tr-light",
+        "--theme light --lang tr --dialog convert",
+    ),
+    (
+        "dialog-convert-done-tr-dark",
+        "--theme dark --lang tr --dialog convert:done",
+    ),
+    (
+        "dialog-convert-scale-1.5",
+        "--theme light --scale 1.5 --dialog convert:opus",
     ),
     (
         "dialog-preferences-library-light",

@@ -6,7 +6,7 @@ use super::*;
 use crate::app::reapply::Reapply;
 use crate::app::saver::Saver;
 use crate::config::settings::Settings;
-use crate::config::state::{CustomLayoutState, ResumeState, ResumeStatus, State};
+use crate::config::state::{ConverterState, CustomLayoutState, ResumeState, ResumeStatus, State};
 use crate::config::Paths;
 use crate::library::track::TrackInfo;
 use crate::playlist::model::{Kind, Playlist};
@@ -413,6 +413,7 @@ impl Controller {
             self.u.b.art_h = h.clamp(b::ART_MIN, b::ART_MAX);
         }
         self.apply_custom_layout_state(&st.custom_layout);
+        self.converter = converter_from_state(&st.converter);
         self.u.status_visible = st.view.status_bar;
         self.u.a.status_visible = st.view.status_bar;
         self.u.b.status_visible = st.view.status_bar;
@@ -491,6 +492,7 @@ impl Controller {
                 lyrics: Some(c.lyrics_visible),
             }
         };
+        st.converter = converter_to_state(&self.converter);
         st.view.status_bar = self.u.status_visible;
         st.view.always_on_top = self.env.always_on_top;
         st.view.lyrics_visible = self.env.lyrics_visible;
@@ -548,5 +550,50 @@ impl Controller {
         self.fx.art = true;
         self.redraw_all();
         true
+    }
+}
+
+/// The converter settings of `[converter]` (Faz 21): unknown or missing values
+/// take their defaults.
+pub(crate) fn converter_from_state(cs: &ConverterState) -> crate::transcode::convert::Settings {
+    use crate::transcode::convert::{Codec, Existing, Settings};
+    let mut s = Settings::default();
+    if let Some(c) = cs.format.as_deref().and_then(Codec::parse) {
+        s.codec = c;
+    }
+    if let Some(f) = &cs.folder {
+        s.folder = f.trim().to_string();
+    }
+    if let Some(t) = &cs.template {
+        s.template = t.clone();
+    }
+    if let Some(e) = cs.existing.as_deref().and_then(Existing::parse) {
+        s.existing = e;
+    }
+    for (key, q) in &cs.quality {
+        if let Some(c) = Codec::parse(key) {
+            if let Some(slot) = s.quality.get_mut(c.index()) {
+                *slot = *q;
+            }
+        }
+    }
+    s.sanitized()
+}
+
+/// `[converter]` for the converter settings (every value written).
+pub(crate) fn converter_to_state(s: &crate::transcode::convert::Settings) -> ConverterState {
+    use crate::transcode::convert::Codec;
+    ConverterState {
+        format: Some(s.codec.key().to_string()),
+        folder: Some(s.folder.clone()),
+        template: Some(s.template.clone()),
+        existing: Some(s.existing.key().to_string()),
+        quality: Codec::ALL
+            .iter()
+            .map(|c| {
+                let q = s.quality.get(c.index()).copied().unwrap_or(0);
+                (c.key().to_string(), c.valid_quality(q))
+            })
+            .collect(),
     }
 }

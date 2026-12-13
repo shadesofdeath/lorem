@@ -119,6 +119,8 @@ pub enum Cmd {
     /// Rating 1–5, 0 = clear.
     Rate(u8),
     Properties,
+    /// Convert the selection to another format (Faz 21).
+    Convert,
     // Tabs
     RenamePlaylist,
     ClosePlaylist,
@@ -247,6 +249,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::AddToQueue, "list.add_to_queue"),
     (Cmd::Properties, "list.properties"),
     (Cmd::ShowInExplorer, "list.show_in_explorer"),
+    (Cmd::Convert, "list.convert"),
     (Cmd::RenamePlaylist, "playlist.rename"),
     (Cmd::ClosePlaylist, "playlist.close"),
     (Cmd::NextTab, "playlist.next_tab"),

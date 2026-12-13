@@ -7,6 +7,7 @@
 //! completes what can only be known at the end (lengths, seek tables, checksums).
 //! Tags and pictures are written afterwards by `crate::tags`.
 
+pub mod convert;
 pub mod flac;
 pub mod ogg;
 pub mod opus;

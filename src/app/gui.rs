@@ -6,9 +6,11 @@ use super::artwork::{ArtEvent, ArtLoader, Reach, APP_ART};
 use super::commands::Cmd;
 use super::config_watch::APP_CONFIG;
 use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
+use super::converter::APP_CONVERT;
 use super::dialogs::about::AboutDialog;
 use super::dialogs::autoplaylist::AutoplaylistDialog;
 use super::dialogs::column::CustomColumnDialog;
+use super::dialogs::convert::ConvertDialog;
 use super::dialogs::equalizer::{EqState, EqualizerDialog};
 use super::dialogs::format::{self as format_dlg, FormatDialog};
 use super::dialogs::layout::LayoutDialog;
@@ -88,6 +90,8 @@ enum DialogResult {
     },
     /// Preferences › Library › Add…: a folder for the library.
     LibraryFolder(PathBuf),
+    /// Convert › Browse…: the output folder.
+    ConvertFolder(PathBuf),
     /// Save cover as…: the picture's bytes to `path`.
     SaveCover { path: PathBuf, data: Vec<u8> },
     /// A deferred shell action failed: the status bar message.
@@ -242,6 +246,8 @@ pub struct Gui {
     auto_dlg: Option<AutoplaylistDialog>,
     column_dlg: Option<CustomColumnDialog>,
     layout_dlg: Option<LayoutDialog>,
+    /// The Convert window (Faz 21).
+    convert_dlg: Option<ConvertDialog>,
     prefs: Option<PrefsWindow>,
     props: Option<PropertiesWindow>,
     format: Option<FormatDialog>,
@@ -319,6 +325,8 @@ enum DialogKind {
     Column,
     /// The Customize Layout window (Faz 20).
     Layout,
+    /// The Convert window (Faz 21).
+    Convert,
     Prefs,
     /// The Preferences window's combo lists.
     PrefsPopup,
@@ -1006,6 +1014,9 @@ impl Gui {
         if let Some(w) = self.layout_dlg.as_mut() {
             w.retheme(&env);
         }
+        if let Some(w) = self.convert_dlg.as_mut() {
+            w.retheme(&env);
+        }
         if let Some(w) = self.prefs.as_mut() {
             w.retheme(&env);
         }
@@ -1427,6 +1438,7 @@ impl Gui {
                 }
             }
             Cmd::Properties => self.open_properties(),
+            Cmd::Convert => self.open_convert(),
             Cmd::SaveCover => self.save_cover(),
             Cmd::CopyCover => self.copy_cover(),
             Cmd::EmbedCover => self.embed_cover(),
@@ -1555,6 +1567,39 @@ impl Gui {
 
     /// Properties (Alt+Enter) for the selection. An open window with unapplied
     /// edits comes to the front instead of being replaced.
+    /// Playlist context menu › Convert… (Faz 21): the selected local files. A
+    /// window that is converting comes to the front; another one is replaced.
+    fn open_convert(&mut self) {
+        use super::dialogs::convert::Stage;
+        if let Some(w) = &self.convert_dlg {
+            if w.stage() == Stage::Running {
+                w.activate();
+                return;
+            }
+        }
+        let tracks: Vec<crate::library::track::TrackInfo> = self
+            .ctl
+            .tag_selection()
+            .iter()
+            .filter(|t| !t.is_stream())
+            .map(|t| (**t).clone())
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
+        if let Some(w) = self.convert_dlg.take() {
+            w.win().destroy();
+        }
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let poster = (!self.closing).then(|| self.main.poster());
+        self.convert_dlg =
+            ConvertDialog::open(self.main, &env, tracks, self.ctl.converter.clone(), poster);
+    }
+
     fn open_properties(&mut self) {
         let tracks = self.ctl.tag_selection();
         if tracks.is_empty() {
@@ -1657,6 +1702,11 @@ impl Gui {
                 DialogResult::LibraryFolder(dir) => {
                     if let Some(lib) = &self.library {
                         lib.add_folder(&dir);
+                    }
+                }
+                DialogResult::ConvertFolder(dir) => {
+                    if let Some(w) = self.convert_dlg.as_mut() {
+                        w.set_folder(&dir);
                     }
                 }
                 DialogResult::SaveCover { path, data } => {
@@ -2531,6 +2581,8 @@ impl Gui {
             Some(DialogKind::Column)
         } else if self.layout_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Layout)
+        } else if self.convert_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Convert)
         } else if self.prefs.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Prefs)
         } else if self.prefs.as_ref().is_some_and(|w| w.popup() == Some(id)) {
@@ -2629,6 +2681,8 @@ impl Gui {
                 DialogKind::Auto => self.auto_dlg = None,
                 DialogKind::Column => self.column_dlg = None,
                 DialogKind::Layout => self.layout_dlg = None,
+                // Dropping the window stops a running conversion.
+                DialogKind::Convert => self.convert_dlg = None,
                 DialogKind::Prefs => self.prefs = None,
                 DialogKind::Props => self.props = None,
                 DialogKind::Format => self.format = None,
@@ -2672,6 +2726,10 @@ impl Gui {
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Layout => self
                 .layout_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Convert => self
+                .convert_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Prefs => self
@@ -2757,6 +2815,36 @@ impl Gui {
                 self.ctl.save_custom_column(id, &name, &template, align);
             }
             Action::ApplyLayout(spec) => self.ctl.apply_custom_layout(&self.gfx, spec),
+            Action::ConvertBrowse => {
+                let tx = self.dialog_tx.clone();
+                let main = self.main;
+                let title = t!("dialog.convert.browse_title");
+                window::defer(Box::new(move || {
+                    let dir = dialogs::pick_folder(Some(from), title).ok().flatten()?;
+                    tx.send(DialogResult::ConvertFolder(dir)).ok()?;
+                    Some((
+                        main,
+                        Event::App {
+                            msg: APP_DIALOG,
+                            wparam: 0,
+                            lparam: 0,
+                        },
+                    ))
+                }));
+            }
+            Action::ConvertSettings(settings) => {
+                self.ctl.converter = settings;
+                self.save_state();
+            }
+            Action::OpenFolder(path) => {
+                // From the message loop: Explorer may take a moment to start.
+                window::defer(Box::new(move || {
+                    if let Err(e) = shell::open_folder(&path) {
+                        log_error!("open folder: {e}");
+                    }
+                    None
+                }));
+            }
             Action::PickFolder => {
                 let tx = self.dialog_tx.clone();
                 let main = self.main;
@@ -3092,6 +3180,19 @@ impl Gui {
                 Some(0)
             }
             Event::App {
+                msg: APP_CONVERT, ..
+            } => {
+                let env = dlg::Env {
+                    gfx: &self.gfx,
+                    t: &self.ctl.u.t,
+                    software: self.software,
+                };
+                if let Some(w) = self.convert_dlg.as_mut() {
+                    w.poll(&env);
+                }
+                Some(0)
+            }
+            Event::App {
                 msg: APP_RGSCAN, ..
             } => {
                 self.rg_events();
@@ -3277,6 +3378,7 @@ impl Gui {
                     self.auto_dlg.as_ref().map(|w| w.win()),
                     self.column_dlg.as_ref().map(|w| w.win()),
                     self.layout_dlg.as_ref().map(|w| w.win()),
+                    self.convert_dlg.as_ref().map(|w| w.win()),
                     self.prefs.as_ref().map(|w| w.win()),
                     self.format.as_ref().map(|w| w.win()),
                     self.props.as_ref().map(|w| w.win()),
@@ -3451,6 +3553,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         auto_dlg: None,
         column_dlg: None,
         layout_dlg: None,
+        convert_dlg: None,
         prefs: None,
         props: None,
         format: None,

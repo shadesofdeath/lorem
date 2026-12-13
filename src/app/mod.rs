@@ -5,6 +5,7 @@ pub mod artwork;
 pub mod commands;
 pub mod config_watch;
 pub mod controller;
+pub mod converter;
 pub mod dialogs;
 pub mod filetypes;
 pub mod fixture;

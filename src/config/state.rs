@@ -6,6 +6,7 @@ use super::file;
 use super::settings::config_enum;
 use crate::geom::Rect;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
@@ -34,6 +35,34 @@ pub struct State {
     /// `[custom_layout]`: the custom layout (Faz 20); left out while unset.
     #[serde(skip_serializing_if = "CustomLayoutState::is_empty")]
     pub custom_layout: CustomLayoutState,
+    /// `[converter]`: the converter window's choices (Faz 21); left out while unset.
+    #[serde(skip_serializing_if = "ConverterState::is_empty")]
+    pub converter: ConverterState,
+}
+
+/// `[converter]`: the output format (`flac`, `wav`, `alac`, `wavpack`, `ape`,
+/// `opus`, `aac`, `he_aac`, `mp3`, `wma`), folder, file name template, what to
+/// do with existing files (`skip`, `overwrite`, `keep_both`) and, in
+/// `[converter.quality]`, the quality last chosen for each format (Faz 21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConverterState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub quality: BTreeMap<String, u32>,
+}
+
+impl ConverterState {
+    fn is_empty(&self) -> bool {
+        *self == ConverterState::default()
+    }
 }
 
 /// `[custom_layout]`: the panel of each place of the custom layout (`library`,
@@ -456,6 +485,32 @@ mod tests {
         // Files written before the section existed read as unset.
         std::fs::write(&path, "[view]\nstatus_bar = false\n").expect("write");
         assert!(State::load(&path).custom_layout.is_empty());
+    }
+
+    #[test]
+    fn converter_section_round_trips() {
+        let dir = TempDir::new("state-converter");
+        let path = dir.path("state.toml");
+        State::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("converter"), "{text}");
+        let s = State {
+            converter: ConverterState {
+                format: Some("opus".into()),
+                folder: Some(r"D:\Converted".into()),
+                template: Some(r"%artist%\%title%".into()),
+                existing: Some("keep_both".into()),
+                quality: [("opus".to_string(), 128), ("flac".to_string(), 8)]
+                    .into_iter()
+                    .collect(),
+            },
+            ..State::default()
+        };
+        s.save(&path).expect("save");
+        assert_eq!(State::load(&path), s);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("[converter]"), "{text}");
+        assert!(text.contains("[converter.quality]"), "{text}");
     }
 
     #[test]

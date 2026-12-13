@@ -282,6 +282,8 @@ pub struct Controller {
     /// Area menus must stay inside (client coordinates); `None` = the client area.
     pub menu_bounds: Option<Rect>,
     pub env: Env,
+    /// The converter window's choices (Faz 21, `state.toml` `[converter]`).
+    pub converter: crate::transcode::convert::Settings,
     pub menu_delay_ms: u32,
     /// Wheel lines per notch (`u32::MAX` = page).
     pub wheel_lines: u32,
@@ -349,6 +351,7 @@ impl Controller {
             menu: None,
             menu_bounds: None,
             env: Env::default(),
+            converter: crate::transcode::convert::Settings::default(),
             menu_delay_ms: 400,
             wheel_lines: 3,
             fx: Effects::default(),

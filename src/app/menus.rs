@@ -452,6 +452,8 @@ pub fn row_context(e: &MenuEnv) -> Menu {
             lyrics_menu(e, sel && focus_is_lyrics(e)),
         )
         .enabled(sel),
+        e.item(tx("menu.context.convert"), Cmd::Convert)
+            .enabled(sel),
         Item::sep(),
         e.item(tx("menu.context.properties"), Cmd::Properties)
             .enabled(sel),
