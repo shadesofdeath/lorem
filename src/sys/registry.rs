@@ -8,7 +8,6 @@ use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR,
 };
-use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_HIGHLIGHT};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegGetValueW,
     RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE,
@@ -17,7 +16,6 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 
 use super::{from_wide, wide, SysError, SysResult};
-use crate::geom::Color;
 
 /// Registry access used by the file associations. Key paths are relative to
 /// HKCU and `\`-separated; an empty value name is the key's default value. Like
@@ -354,17 +352,6 @@ pub fn system_uses_light_theme() -> bool {
     )
     .map(|v| v != 0)
     .unwrap_or(false)
-}
-
-/// `GetSysColor(COLOR_HIGHLIGHT)`.
-pub fn highlight_color() -> Color {
-    // SAFETY: no preconditions.
-    let c = unsafe { GetSysColor(COLOR_HIGHLIGHT) };
-    Color::rgb(
-        (c & 0xFF) as u8,
-        ((c >> 8) & 0xFF) as u8,
-        ((c >> 16) & 0xFF) as u8,
-    )
 }
 
 #[cfg(test)]
