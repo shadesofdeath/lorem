@@ -607,25 +607,25 @@ impl ExclusiveStream {
         let probe = activate(&device)?;
         let mix = mix_format(&probe).ok();
         let hint = resolve_hint(hint, mix);
-        let mut default_period = 0i64;
-        let mut min_period = 0i64;
-        // SAFETY: valid client; both out pointers are valid for the call.
-        unsafe { probe.GetDevicePeriod(Some(&mut default_period), Some(&mut min_period))? };
-        let mut unsupported = None;
-        for cand in layouts(&hint, mix).iter().flat_map(candidates) {
-            if !is_supported(&probe, &cand)? {
-                continue;
-            }
-            match init_exclusive(&device, &cand, buffer_ms, default_period, min_period) {
-                Ok(s) => return Ok(s),
-                // Some drivers accept a format in IsFormatSupported but not here.
-                Err(e) if e.code == AUDCLNT_E_UNSUPPORTED_FORMAT.0 => unsupported = Some(e),
-                Err(e) => return Err(e),
-            }
-        }
-        Err(unsupported.unwrap_or_else(|| {
-            SysError::new(AUDCLNT_E_UNSUPPORTED_FORMAT.0, "no supported format")
-        }))
+        let cands = layouts(&hint, mix)
+            .iter()
+            .flat_map(candidates)
+            .collect::<Vec<_>>();
+        open_first(&device, &probe, &cands, buffer_ms)
+    }
+
+    /// Opens render endpoint `device_id` (`None` = default console device) in
+    /// exclusive, event-driven mode in the first of `cands` the device accepts and in no
+    /// other format: nothing is negotiated (DoP needs its exact rate and an integer
+    /// format). Buffers and errors as [`ExclusiveStream::open`].
+    pub fn open_exact(
+        device_id: Option<&str>,
+        cands: &[Candidate],
+        buffer_ms: u32,
+    ) -> SysResult<ExclusiveStream> {
+        let device = mmdevice::open_device(device_id)?;
+        let probe = activate(&device)?;
+        open_first(&device, &probe, cands, buffer_ms)
     }
 
     /// The negotiated device format.
@@ -737,6 +737,34 @@ impl ExclusiveStream {
         self.due = true;
         Ok(())
     }
+}
+
+/// Initialises an exclusive stream on `device` in the first of `cands` that `probe`
+/// (a client of the same device) reports as supported.
+fn open_first(
+    device: &IMMDevice,
+    probe: &IAudioClient,
+    cands: &[Candidate],
+    buffer_ms: u32,
+) -> SysResult<ExclusiveStream> {
+    let mut default_period = 0i64;
+    let mut min_period = 0i64;
+    // SAFETY: valid client; both out pointers are valid for the call.
+    unsafe { probe.GetDevicePeriod(Some(&mut default_period), Some(&mut min_period))? };
+    let mut unsupported = None;
+    for cand in cands {
+        if !is_supported(probe, cand)? {
+            continue;
+        }
+        match init_exclusive(device, cand, buffer_ms, default_period, min_period) {
+            Ok(s) => return Ok(s),
+            // Some drivers accept a format in IsFormatSupported but not here.
+            Err(e) if e.code == AUDCLNT_E_UNSUPPORTED_FORMAT.0 => unsupported = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(unsupported
+        .unwrap_or_else(|| SysError::new(AUDCLNT_E_UNSUPPORTED_FORMAT.0, "no supported format")))
 }
 
 /// Initialises a fresh client per attempt in exclusive, event-driven mode (a client

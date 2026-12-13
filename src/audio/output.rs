@@ -8,8 +8,13 @@
 //! the negotiated device format with [`convert`]; TPDF dither is used only when
 //! [`needs_dither`] says so for the source announced with [`Output::set_source`], so an
 //! untouched 16/24-bit source reaches the device bit-perfect ([`bit_perfect`]).
+//!
+//! A DSD stream sent as DoP (Faz 27) opens with [`OutputKind::open_dop`] at the exact
+//! DoP rate in a 24/32-bit integer format; such an output ([`Output::dop`]) packs the
+//! engine's payload samples under DoP markers instead of converting them.
 
 use super::decoder::Spec;
+use super::dop::{self, DopPacker};
 use super::dsp::convert::{convert, needs_dither, Dither, SampleFormat};
 use crate::config::settings::OutputSettings;
 use crate::sys::sync::Event;
@@ -132,6 +137,12 @@ pub trait Output {
     /// dither only when [`needs_dither`] says so; until this is called they assume
     /// processed floating-point audio (16/24-bit devices dither). No-op in shared mode.
     fn set_source(&mut self, _source_bits: u32, _processed: bool) {}
+    /// A DoP output ([`OutputKind::open_dop`]): every sample written is a DoP payload
+    /// sample ([`dop::payload_sample`]; 0.0 and anything else is the idle pattern),
+    /// packed under alternating markers on the device; nothing is converted.
+    fn dop(&self) -> bool {
+        false
+    }
 }
 
 /// A simulated exclusive-mode device: no hardware, no sound. It negotiates like
@@ -299,6 +310,44 @@ impl OutputKind {
         }
     }
 
+    /// Opens the device for a DoP stream (Faz 27) of `hint`: rate = the DoP rate,
+    /// channels = the DSD file's. Exclusive kinds open in the first of
+    /// [`dop::candidates`] the device takes (exact rate, 24-bit in 32, packed 24 or
+    /// 32-bit integer) and in nothing else; the output packs DoP ([`Output::dop`]).
+    /// Err is why DoP cannot be used, for `DoP unavailable: <reason>`: shared mode, no
+    /// DoP format, or the exclusive-mode failure (device in use, device not found, …).
+    pub fn open_dop(&self, hint: StreamHint) -> Result<Box<dyn Output>, &'static str> {
+        let cands = dop::candidates(&hint);
+        match self {
+            OutputKind::Wasapi {
+                buffer_ms,
+                device,
+                exclusive: true,
+            } => match ExclusiveStream::open_exact(device.as_deref(), &cands, *buffer_ms) {
+                Ok(s) => Ok(Box::new(ExclusiveOutput::dop(s))),
+                Err(e) => Err(wasapi::exclusive_reason(&e)),
+            },
+            OutputKind::Simulated(sim) => {
+                let c = cands
+                    .into_iter()
+                    .find(|c| sim.accepts(c))
+                    .ok_or(dop::REASON_FORMAT)?;
+                let format = OutFormat {
+                    rate: c.rate,
+                    channels: c.channels,
+                    mask: c.mask,
+                };
+                Ok(Box::new(NullOutput::new(
+                    format,
+                    sim.sink(),
+                    Some(Converter::dop(c.format, c.channels)),
+                    true,
+                )))
+            }
+            _ => Err(dop::REASON_SHARED),
+        }
+    }
+
     /// [`OutputKind::open_for`], falling back to shared mode on the same device when
     /// exclusive mode is unavailable; the exclusive error comes back next to the output
     /// so it can be shown in the status bar (README §8.1).
@@ -360,11 +409,14 @@ impl From<&Spec> for StreamHint {
 }
 
 /// `f32` → device samples for exclusive outputs (README §8.1 "Dither + format
-/// dönüşümü"), dithering only when [`needs_dither`] says so.
+/// dönüşümü"), dithering only when [`needs_dither`] says so; DoP outputs pack payload
+/// samples instead (no conversion, no dither).
 struct Converter {
     format: SampleFormat,
     dither: Dither,
     dithering: bool,
+    /// DoP framing (marker phase) of a DoP output.
+    dop: Option<DopPacker>,
 }
 
 impl Converter {
@@ -373,15 +425,30 @@ impl Converter {
             format,
             dither: Dither::new(DITHER_SEED),
             dithering: needs_dither(0, true, format),
+            dop: None,
+        }
+    }
+
+    /// A DoP packer for `channels` channels in device format `format`.
+    fn dop(format: SampleFormat, channels: u16) -> Converter {
+        Converter {
+            dop: Some(DopPacker::new(usize::from(channels))),
+            dithering: false,
+            ..Converter::new(format)
         }
     }
 
     fn set_source(&mut self, source_bits: u32, processed: bool) {
-        self.dithering = needs_dither(source_bits, processed, self.format);
+        if self.dop.is_none() {
+            self.dithering = needs_dither(source_bits, processed, self.format);
+        }
     }
 
     /// Converts `src` into `out`; returns the number of bytes written.
     fn run(&mut self, src: &[f32], out: &mut [u8]) -> usize {
+        if let Some(p) = self.dop.as_mut() {
+            return p.pack_samples(src, self.format, out);
+        }
         let dither = if self.dithering {
             Some(&mut self.dither)
         } else {
@@ -457,10 +524,20 @@ struct ExclusiveOutput {
 
 impl ExclusiveOutput {
     fn new(stream: ExclusiveStream) -> ExclusiveOutput {
+        let conv = Converter::new(stream.format().format);
+        ExclusiveOutput::with(stream, conv)
+    }
+
+    /// A DoP stream: payload samples packed under markers.
+    fn dop(stream: ExclusiveStream) -> ExclusiveOutput {
         let f = stream.format();
-        let n = stream.period_frames() as usize * usize::from(f.channels);
+        ExclusiveOutput::with(stream, Converter::dop(f.format, f.channels))
+    }
+
+    fn with(stream: ExclusiveStream, conv: Converter) -> ExclusiveOutput {
+        let n = stream.period_frames() as usize * usize::from(stream.format().channels);
         ExclusiveOutput {
-            conv: Converter::new(f.format),
+            conv,
             scratch: vec![0.0; n],
             stream,
         }
@@ -536,6 +613,10 @@ impl Output for ExclusiveOutput {
 
     fn set_source(&mut self, source_bits: u32, processed: bool) {
         self.conv.set_source(source_bits, processed);
+    }
+
+    fn dop(&self) -> bool {
+        self.conv.dop.is_some()
     }
 }
 
@@ -687,6 +768,10 @@ impl Output for NullOutput {
         if let Some(c) = self.conv.as_mut() {
             c.set_source(source_bits, processed);
         }
+    }
+
+    fn dop(&self) -> bool {
+        self.conv.as_ref().is_some_and(|c| c.dop.is_some())
     }
 }
 
@@ -1231,5 +1316,69 @@ mod tests {
             vec![0x0201],
             "partial sample ignored"
         );
+    }
+
+    #[test]
+    fn dop_outputs_open_at_the_exact_rate_and_pack_payloads() {
+        let hint = stereo(176_400, 24);
+        // A device that takes 176.4 kHz only as packed 24-bit: that one is used.
+        let (kind, sink) = sim(vec![(176_400, I24Packed), (88_200, I24In32)]);
+        let mut out = kind.open_dop(hint).expect("dop");
+        assert!(out.dop());
+        assert_eq!(
+            out.device_format(),
+            DeviceFormat {
+                rate: 176_400,
+                channels: 2,
+                sample: I24Packed,
+                exclusive: true
+            }
+        );
+        // Dither and processing announcements change nothing; 0.0 is idle.
+        out.set_source(24, true);
+        let payload = [
+            dop::payload_sample(0x1234),
+            dop::payload_sample(0xABCD),
+            0.0,
+            dop::payload_sample(0x0001),
+        ];
+        play(out.as_mut(), &payload);
+        let bytes = sink.lock().expect("sink").clone();
+        assert_eq!(
+            bytes,
+            vec![0x34, 0x12, 0x05, 0xCD, 0xAB, 0x05, 0x69, 0x69, 0xFA, 0x01, 0x00, 0xFA]
+        );
+        // PCM opens of the same device do not pack.
+        let pcm = kind.open_for(Some(stereo(88_200, 24))).expect("pcm");
+        assert!(!pcm.dop());
+        // No DoP format at the DoP rate, or a float-only device: refused, nothing
+        // negotiated (no other rate, no float).
+        let (kind, _) = sim(vec![(88_200, I24In32), (176_400, F32), (176_400, I16)]);
+        assert_eq!(kind.open_dop(hint).err(), Some(dop::REASON_FORMAT));
+        // Shared-mode kinds never carry DoP.
+        let shared = OutputKind::Capture {
+            format: NULL_FORMAT,
+            sink: Arc::new(Mutex::new(Vec::new())),
+        };
+        for kind in [OutputKind::null(), OutputKind::wasapi(100), shared] {
+            assert_eq!(kind.open_dop(hint).err(), Some(dop::REASON_SHARED));
+        }
+        // The preferred 24-in-32 container comes first; a mono file opens mono when the
+        // device takes it (the front pair is only the second choice).
+        let (kind, _) = sim(vec![(352_800, I32), (352_800, I24In32)]);
+        let mono = StreamHint {
+            rate: 352_800,
+            channels: 1,
+            mask: 0x4,
+            bits: 24,
+        };
+        let out = kind.open_dop(mono).expect("mono");
+        assert_eq!(
+            (out.format().channels, out.device_format().sample),
+            (1, I24In32)
+        );
+        let (kind, _) = sim(vec![]);
+        let out = kind.open_dop(hint).expect("any");
+        assert_eq!(out.device_format().sample, I24In32);
     }
 }
