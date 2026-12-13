@@ -54,6 +54,7 @@ use lofty::tag::{Tag, TagType};
 use lofty::TextEncoding;
 
 use super::lrc::{self, LyricLine, Lyrics, Word};
+use crate::t;
 
 /// Lyrics found in a file's tags.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,7 +71,10 @@ const SYLT: &str = "SYLT";
 const USLT: &str = "USLT";
 /// Vorbis / APE field names for unsynchronised lyrics besides `LYRICS`.
 const UNSYNCED_KEYS: [&str; 2] = ["UNSYNCEDLYRICS", "UNSYNCED LYRICS"];
-const UNSUPPORTED: &str = "unsupported format";
+/// `unsupported format` in the interface language (§18).
+fn unsupported() -> &'static str {
+    t!("lyrics_msg.unsupported_format")
+}
 
 /// Reads the embedded lyrics of `path` (README §13.1 order, see the module
 /// docs). `None` when there are none or the file cannot be read.
@@ -168,10 +172,10 @@ fn from_tag(tag: Tag, sample_rate: u32) -> Option<Embedded> {
 pub fn write(path: &Path, lyrics: &Lyrics, synced: bool, plain_text: &str) -> Result<(), String> {
     let meta = std::fs::metadata(path).map_err(|e| io_reason(&e).to_string())?;
     if meta.is_dir() {
-        return Err(UNSUPPORTED.into());
+        return Err(unsupported().into());
     }
     if meta.permissions().readonly() {
-        return Err("file is read-only".into());
+        return Err(t!("lyrics_msg.file_read_only").into());
     }
     let synced = synced && lyrics.synced;
     let raw = if synced {
@@ -193,24 +197,24 @@ pub fn write(path: &Path, lyrics: &Lyrics, synced: bool, plain_text: &str) -> Re
         .map_err(|e| lofty_reason(&e))?
         .guess_file_type()
         .map_err(|e| io_reason(&e).to_string())?;
-    let file_type = probe.file_type().ok_or(UNSUPPORTED)?;
+    let file_type = probe.file_type().ok_or_else(unsupported)?;
     if file_type == FileType::Flac {
         return write_flac(path, text);
     }
-    let tag_type = writable_tag(file_type).ok_or(UNSUPPORTED)?;
+    let tag_type = writable_tag(file_type).ok_or_else(unsupported)?;
     if tag_type == TagType::Id3v2 {
         return write_id3v2(path, file_type, text, synced.then_some(lyrics));
     }
     let mut tagged = probe.read().map_err(|e| lofty_reason(&e))?;
     let existing = tagged.remove(tag_type);
     if tag_type == TagType::Mp4Ilst && existing.is_none() {
-        return Err(UNSUPPORTED.into());
+        return Err(unsupported().into());
     }
     let mut tag = existing.unwrap_or_else(|| Tag::new(tag_type));
     tag.remove_key(&ItemKey::Lyrics);
     tag.retain(|item| !matches!(item.key(), ItemKey::Unknown(k) if is_unsynced_key(k)));
     if !text.is_empty() && !tag.insert_text(ItemKey::Lyrics, text.to_string()) {
-        return Err(UNSUPPORTED.into());
+        return Err(unsupported().into());
     }
     tag.save_to_path(path, WriteOptions::default())
         .map_err(|e| lofty_reason(&e))
@@ -330,7 +334,7 @@ fn read_id3v2(path: &Path, file_type: FileType) -> Result<Option<Id3v2Tag>, Stri
         FileType::Mpeg => MpegFile::read_from(&mut file, options).map(|mut f| f.remove_id3v2()),
         FileType::Wav => WavFile::read_from(&mut file, options).map(|mut f| f.remove_id3v2()),
         FileType::Aiff => AiffFile::read_from(&mut file, options).map(|mut f| f.remove_id3v2()),
-        _ => return Err(UNSUPPORTED.into()),
+        _ => return Err(unsupported().into()),
     };
     tag.map_err(|e| lofty_reason(&e))
 }
@@ -608,29 +612,33 @@ fn push_utf16(out: &mut Vec<u8>, text: &str) {
 
 // -- Errors -----------------------------------------------------------------------------
 
+// The reasons are in the interface language (§18).
+
 fn io_reason(e: &io::Error) -> &'static str {
     match e.raw_os_error() {
-        Some(32 | 33) => return "file in use",
-        Some(39 | 112) => return "disk full",
-        Some(19) => return "file is read-only",
+        Some(32 | 33) => return t!("lyrics_msg.file_in_use"),
+        Some(39 | 112) => return t!("lyrics_msg.disk_full"),
+        Some(19) => return t!("lyrics_msg.file_read_only"),
         _ => {}
     }
     match e.kind() {
-        io::ErrorKind::NotFound => "file not found",
-        io::ErrorKind::PermissionDenied => "access denied",
-        io::ErrorKind::ReadOnlyFilesystem => "file is read-only",
-        io::ErrorKind::StorageFull => "disk full",
-        io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => "unreadable tags",
-        _ => "write error",
+        io::ErrorKind::NotFound => t!("error.file_not_found"),
+        io::ErrorKind::PermissionDenied => t!("lyrics_msg.access_denied"),
+        io::ErrorKind::ReadOnlyFilesystem => t!("lyrics_msg.file_read_only"),
+        io::ErrorKind::StorageFull => t!("lyrics_msg.disk_full"),
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => {
+            t!("lyrics_msg.unreadable_tags")
+        }
+        _ => t!("lyrics_msg.write_error"),
     }
 }
 
 fn lofty_reason(e: &LoftyError) -> String {
     match e.kind() {
-        ErrorKind::UnknownFormat => "unsupported format",
-        ErrorKind::UnsupportedTag => "read-only format",
+        ErrorKind::UnknownFormat => unsupported(),
+        ErrorKind::UnsupportedTag => t!("lyrics_msg.read_only_format"),
         ErrorKind::Io(io) => io_reason(io),
-        _ => "unreadable tags",
+        _ => t!("lyrics_msg.unreadable_tags"),
     }
     .to_string()
 }

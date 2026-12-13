@@ -87,8 +87,8 @@ pub fn run() -> i32 {
             }
         }
     };
-    // Only the instance that shows the window updates the jump list.
-    jumplist::start(parsed.fixture_demo, paths.portable);
+    // Only the instance that shows the window updates the jump list (`gui::run`,
+    // once the interface language is known).
     let code = gui::run(&parsed, &paths);
     log_info!("Lorem exiting ({code})");
     code

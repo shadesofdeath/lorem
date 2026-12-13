@@ -3,6 +3,10 @@
 //! shows the THIRD_PARTY_LICENSES text in a read-only native box, in a
 //! resizable window of its own (owned by About). Enter and Esc close either
 //! window; Tab moves between the controls.
+//!
+//! Texts (§18) are read at layout and paint time; the window titles (native
+//! texts) are set again by `relabel` after a language change. The licenses
+//! themselves are legal texts and stay as they are written (English).
 
 use super::lyrics_editor::to_crlf;
 use super::{style_edit, Action, Buttons, DialogWin, Env};
@@ -12,6 +16,7 @@ use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
 use crate::sys::edit::Edit;
 use crate::sys::window::{self, Event, MouseButton, WindowId};
 use crate::sys::SysResult;
+use crate::t;
 use crate::ui::draw::{font, Ctx, W_REGULAR, W_SEMIBOLD};
 use crate::ui::icons;
 use crate::ui::tokens::Tokens;
@@ -41,18 +46,23 @@ const VK_TAB: u32 = 0x09;
 const VK_RETURN: u32 = 0x0D;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_SPACE: u32 = 0x20;
-const BUTTONS: [&str; 2] = ["Third-party licenses\u{2026}", "OK"];
 const OK: usize = 1;
 /// Snapshot mode: line height of the 12 px EDIT font and the width of the
 /// EDIT's vertical scrollbar.
 const EDIT_LINE_H: i32 = 16;
 const EDIT_SCROLL_W: i32 = 17;
 
-/// The lines next to the logo: name, version, license.
+/// About's buttons: Third-party licenses… and OK (read at layout time, §18).
+fn button_labels() -> [&'static str; 2] {
+    [t!("about.licenses"), t!("common.ok")]
+}
+
+/// The lines next to the logo: name, version, license (the name and the
+/// license identifier are the same in every language).
 pub fn lines() -> [String; 3] {
     [
         build_info::NAME.to_string(),
-        format!("Version {}", build_info::VERSION),
+        t!("about.version", version = build_info::VERSION),
         LICENSE.to_string(),
     ]
 }
@@ -95,17 +105,29 @@ fn compute_layout((w, h): (i32, i32), s: f32, text_w: i32, widths: [i32; 2]) -> 
 }
 
 fn measured_layout(gfx: &Gfx, size: (i32, i32), s: f32) -> Layout {
-    let [name, version, license] = lines();
+    layout_for(gfx, size, s, &lines(), button_labels())
+}
+
+/// The layout for the lines `[name, version, license]` and the button
+/// `labels` as measured with the UI font.
+fn layout_for(
+    gfx: &Gfx,
+    size: (i32, i32),
+    s: f32,
+    lines: &[String; 3],
+    labels: [&str; 2],
+) -> Layout {
+    let [name, version, license] = lines;
     let text_w = [
-        gfx.measure(&name, font(s, W_SEMIBOLD)),
-        gfx.measure(&version, font(s, W_REGULAR)),
-        gfx.measure(&license, font(s, W_REGULAR)),
+        gfx.measure(name, font(s, W_SEMIBOLD)),
+        gfx.measure(version, font(s, W_REGULAR)),
+        gfx.measure(license, font(s, W_REGULAR)),
     ]
     .into_iter()
     .fold(0.0f32, f32::max)
     .ceil() as i32
         + px(2, s);
-    let widths = BUTTONS.map(|b| controls::button_width(gfx, b, s));
+    let widths = labels.map(|b| controls::button_width(gfx, b, s));
     compute_layout(size, s, text_w, widths)
 }
 
@@ -122,10 +144,10 @@ pub struct AboutDialog {
 
 impl AboutDialog {
     pub fn open(owner: WindowId, env: &Env) -> Option<AboutDialog> {
-        let d = DialogWin::create(owner, "About Lorem", CLIENT, CLIENT, false, env.t)?;
+        let d = DialogWin::create(owner, t!("about.title"), CLIENT, CLIENT, false, env.t)?;
         let mut dlg = AboutDialog {
             d,
-            buttons: Buttons::new(&BUTTONS, Some(OK)),
+            buttons: Buttons::new(&button_labels(), Some(OK)),
             focus: OK,
             cues: false,
             l: Layout::default(),
@@ -161,6 +183,18 @@ impl AboutDialog {
             w.retheme(env);
         }
         self.d.retheme(env.t);
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the window titles (native texts,
+    /// set at creation) of About and the licenses window, and the buttons,
+    /// whose widths follow their labels. Also done by [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("about.title"));
+        if let Some(w) = self.licenses.as_mut() {
+            w.relabel(env);
+        }
+        self.layout(env);
     }
 
     /// The licenses window was destroyed.
@@ -170,6 +204,7 @@ impl AboutDialog {
 
     fn layout(&mut self, env: &Env) {
         self.l = measured_layout(env.gfx, (self.d.w, self.d.h), self.d.scale);
+        self.buttons.labels = button_labels().to_vec();
         self.buttons.rects = self.l.buttons.to_vec();
         self.d.win.invalidate();
     }
@@ -318,7 +353,7 @@ fn paint_about(
 pub fn snapshot(gfx: &Gfx, t: &Tokens, scale: f32) -> SysResult<BitmapTarget> {
     let (w, h) = (px(CLIENT.0, scale), px(CLIENT.1, scale));
     let l = measured_layout(gfx, (w, h), scale);
-    let mut buttons = Buttons::new(&BUTTONS, Some(OK));
+    let mut buttons = Buttons::new(&button_labels(), Some(OK));
     buttons.rects = l.buttons.to_vec();
     let target = gfx.bitmap_target(w as u32, h as u32)?;
     target.draw(gfx, |c| {
@@ -359,7 +394,7 @@ impl LicensesWindow {
     fn open(owner: WindowId, env: &Env) -> Option<LicensesWindow> {
         let d = DialogWin::create(
             owner,
-            "Third-Party Licenses",
+            t!("about.licenses_title"),
             LICENSES_SIZE,
             LICENSES_MIN,
             true,
@@ -368,7 +403,7 @@ impl LicensesWindow {
         let mut w = LicensesWindow {
             d,
             edit: None,
-            ok: Buttons::new(&["OK"], Some(0)),
+            ok: Buttons::new(&[t!("common.ok")], Some(0)),
             focus: Focus::Text,
             cues: false,
             frame: Rect::default(),
@@ -408,11 +443,19 @@ impl LicensesWindow {
         self.d.retheme(env.t);
     }
 
+    /// The interface language changed: the title and OK (the licenses stay).
+    fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("about.licenses_title"));
+        self.layout(env);
+    }
+
     fn layout(&mut self, env: &Env) {
         let s = self.d.scale;
-        let ok_w = controls::button_width(env.gfx, "OK", s);
+        let label = t!("common.ok");
+        let ok_w = controls::button_width(env.gfx, label, s);
         let (frame, ok) = licenses_layout((self.d.w, self.d.h), s, ok_w);
         self.frame = frame;
+        self.ok.labels = vec![label];
         self.ok.rects = vec![ok];
         if let Some(e) = &self.edit {
             e.set_rect(controls::edit_inner(frame));
@@ -644,8 +687,9 @@ fn wrap(text: &str, width: i32, measure: impl Fn(&str) -> i32) -> Vec<String> {
 /// default size, the box focused.
 pub fn snapshot_licenses(gfx: &Gfx, t: &Tokens, scale: f32) -> SysResult<BitmapTarget> {
     let (w, h) = (px(LICENSES_SIZE.0, scale), px(LICENSES_SIZE.1, scale));
-    let (frame, ok_r) = licenses_layout((w, h), scale, controls::button_width(gfx, "OK", scale));
-    let mut ok = Buttons::new(&["OK"], Some(0));
+    let label = t!("common.ok");
+    let (frame, ok_r) = licenses_layout((w, h), scale, controls::button_width(gfx, label, scale));
+    let mut ok = Buttons::new(&[label], Some(0));
     ok.rects = vec![ok_r];
     let target = gfx.bitmap_target(w as u32, h as u32)?;
     target.draw(gfx, |c| {
@@ -693,7 +737,57 @@ mod tests {
         // The box gets Windows line ends only.
         let text = to_crlf(LICENSES_TEXT);
         assert_eq!(text.matches('\n').count(), text.matches("\r\n").count());
-        assert_eq!(BUTTONS, ["Third-party licenses\u{2026}", "OK"]);
+        // Unit tests run in English (no test changes the process language).
+        assert_eq!(button_labels(), ["Third-party licenses\u{2026}", "OK"]);
+    }
+
+    /// The texts of About in Turkish (§18): the name and the license
+    /// identifier stay, the rest is translated.
+    #[test]
+    fn turkish_texts() {
+        use crate::i18n::{format, text_in, Lang};
+        let tr = |k| text_in(Lang::Tr, k);
+        assert_eq!(tr("about.title"), "Lorem hakk\u{0131}nda");
+        assert_eq!(
+            format(tr("about.version"), &[("version", &"1.2.3")]),
+            "S\u{00FC}r\u{00FC}m 1.2.3"
+        );
+        assert_eq!(
+            format(text_in(Lang::En, "about.version"), &[("version", &"1.2.3")]),
+            "Version 1.2.3"
+        );
+        for key in ["about.licenses", "about.licenses_title"] {
+            assert_ne!(tr(key), text_in(Lang::En, key), "{key}");
+        }
+    }
+
+    /// Both buttons and the three lines fit the fixed window in either
+    /// language, at every scale, with the real UI font.
+    #[test]
+    fn about_fits_in_both_languages() {
+        use crate::i18n::{format, text_in, Lang};
+        let _com = crate::sys::com::ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        for lang in [Lang::En, Lang::Tr] {
+            let labels = [text_in(lang, "about.licenses"), text_in(lang, "common.ok")];
+            let version = format(
+                text_in(lang, "about.version"),
+                &[("version", &build_info::VERSION)],
+            );
+            let lines = [build_info::NAME.to_string(), version, LICENSE.to_string()];
+            for s in [1.0f32, 1.25, 1.5, 2.0] {
+                let (w, h) = (px(CLIENT.0, s), px(CLIENT.1, s));
+                let l = layout_for(&gfx, (w, h), s, &lines, labels);
+                assert!(buttons_apart(&l, s), "{lang:?} at {s}");
+                assert!(l.buttons[0].x >= px(PAD, s), "{lang:?} at {s}");
+                assert!(l.text[0].right() <= w - px(PAD, s), "{lang:?} at {s}");
+                // The button labels fit their buttons (`button_width`).
+                for (b, label) in l.buttons.iter().zip(labels) {
+                    let need = gfx.measure(label, font(s, W_REGULAR)).ceil() as i32;
+                    assert!(need + px(8, s) <= b.w, "{lang:?} at {s}: {label}");
+                }
+            }
+        }
     }
 
     #[test]

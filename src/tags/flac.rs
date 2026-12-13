@@ -4,6 +4,7 @@
 //! replaces (no trailing PADDING) and cannot write files with a leading ID3v2 tag, so
 //! FLAC comments are written here.
 
+use crate::t;
 use lofty::ogg::{OggPictureStorage, VorbisComments};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -17,6 +18,8 @@ const MAX_BLOCK: usize = 0xFF_FFFF;
 /// Padding left after the metadata when it has to grow.
 const NEW_PADDING: usize = 4096;
 
+/// An `InvalidData` error with a message in the interface language (it ends up
+/// in `Cannot write tags: …`, §18).
 fn invalid(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.to_string())
 }
@@ -24,7 +27,7 @@ fn invalid(what: &str) -> io::Error {
 fn len_u32(n: usize) -> io::Result<[u8; 4]> {
     u32::try_from(n)
         .map(u32::to_le_bytes)
-        .map_err(|_| invalid("comment too large"))
+        .map_err(|_| invalid(t!("tagedit.flac_comment_too_large")))
 }
 
 /// Offset of the `fLaC` marker (after a leading ID3v2 tag, if any).
@@ -49,7 +52,7 @@ fn stream_start(file: &mut File) -> io::Result<u64> {
             return Ok(start);
         }
     }
-    Err(invalid("not a FLAC file"))
+    Err(invalid(t!("tagedit.flac_not_flac")))
 }
 
 /// VORBIS_COMMENT block body: vendor and `KEY=value` items.
@@ -143,15 +146,15 @@ fn rewrite(
     }
     let audio_start = file.stream_position()?;
     if blocks.first().map(|b| b.0) != Some(STREAMINFO) {
-        return Err(invalid("missing STREAMINFO block"));
+        return Err(invalid(t!("tagedit.flac_no_streaminfo")));
     }
     blocks.retain(|(ty, _)| *ty != PADDING);
     let out = edit(blocks);
     if out.first().map(|b| b.0) != Some(STREAMINFO) {
-        return Err(invalid("missing STREAMINFO block"));
+        return Err(invalid(t!("tagedit.flac_no_streaminfo")));
     }
     if out.iter().any(|(_, b)| b.len() > MAX_BLOCK) {
-        return Err(invalid("metadata block too large"));
+        return Err(invalid(t!("tagedit.flac_block_too_large")));
     }
     let old_space = usize::try_from(audio_start - meta_start).unwrap_or(usize::MAX);
     let used: usize = out.iter().map(|(_, b)| 4 + b.len()).sum();

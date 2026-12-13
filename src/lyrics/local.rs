@@ -16,6 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::lrc::{self, Lyrics};
+use crate::t;
 
 /// Larger files are not lyrics and are ignored.
 pub const MAX_FILE_BYTES: u64 = 1 << 20;
@@ -237,12 +238,12 @@ pub fn save_lrc(
         }
     }
     let Some(dir) = usable_dir(global_dir) else {
-        return Err(first_error.unwrap_or_else(|| "no lyrics folder".to_string()));
+        return Err(first_error.unwrap_or_else(|| t!("lyrics_msg.no_lyrics_folder").to_string()));
     };
     // Without a title there is no global file name; then the first failure
     // explains more than "no title".
     let name = global_file_name(artist, title)
-        .ok_or_else(|| first_error.unwrap_or_else(|| "no title".to_string()))?;
+        .ok_or_else(|| first_error.unwrap_or_else(|| t!("lyrics_msg.no_title").to_string()))?;
     std::fs::create_dir_all(dir).map_err(|e| io_reason(&e).to_string())?;
     let path = dir.join(name);
     write_lrc(&path, text).map_err(|e| io_reason(&e).to_string())?;
@@ -273,20 +274,21 @@ fn falls_back(e: &io::Error) -> bool {
         )
 }
 
+/// Why a lyrics file cannot be written, in the interface language (§18).
 fn io_reason(e: &io::Error) -> &'static str {
     match e.raw_os_error() {
-        Some(32 | 33) => return "file in use",
-        Some(39 | 112) => return "disk full",
-        Some(19) => return "read-only drive",
-        Some(3) => return "folder not found",
+        Some(32 | 33) => return t!("lyrics_msg.file_in_use"),
+        Some(39 | 112) => return t!("lyrics_msg.disk_full"),
+        Some(19) => return t!("lyrics_msg.read_only_drive"),
+        Some(3) => return t!("lyrics_msg.folder_not_found"),
         _ => {}
     }
     match e.kind() {
-        io::ErrorKind::PermissionDenied => "access denied",
-        io::ErrorKind::ReadOnlyFilesystem => "read-only drive",
-        io::ErrorKind::NotFound => "folder not found",
-        io::ErrorKind::StorageFull => "disk full",
-        _ => "write error",
+        io::ErrorKind::PermissionDenied => t!("lyrics_msg.access_denied"),
+        io::ErrorKind::ReadOnlyFilesystem => t!("lyrics_msg.read_only_drive"),
+        io::ErrorKind::NotFound => t!("lyrics_msg.folder_not_found"),
+        io::ErrorKind::StorageFull => t!("lyrics_msg.disk_full"),
+        _ => t!("lyrics_msg.write_error"),
     }
 }
 

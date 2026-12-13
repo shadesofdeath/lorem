@@ -3,10 +3,12 @@
 //! track number, Format from file name, Capitalize). Pure logic: the window draws
 //! a [`TagModel`] and the tag writer applies its [`TagModel::edits`].
 
+use crate::i18n::{self, Lang};
+use crate::t;
 use crate::tags::fields::{self, Fields, STANDARD};
 use crate::tags::filename::Pattern;
 use crate::tags::write::Edit;
-use crate::ui::widgets::props::MULTIPLE;
+use crate::ui::widgets::props::{self, MULTIPLE};
 
 /// Fields whose values must be whole numbers.
 const NUMBERS: [&str; 4] = ["Track number", "Total tracks", "Disc number", "Total discs"];
@@ -19,8 +21,6 @@ const CAPITALIZE: [&str; 6] = [
     "Album artist",
     "Composer",
 ];
-/// Words Title Case keeps in lower case (except as first or last word).
-const SMALL_WORDS: [&str; 9] = ["a", "an", "the", "of", "in", "on", "and", "or", "to"];
 
 /// Display name of a file-name pattern field (`tags::filename`).
 pub fn pattern_field_name(field: &str) -> &'static str {
@@ -237,7 +237,7 @@ impl TagModel {
 
     /// Adds a field (or finds the one with that name); returns its visible row.
     pub fn add_field(&mut self, name: &str) -> Result<usize, String> {
-        let name = fields::canonical_name(name).ok_or("Invalid field name")?;
+        let name = fields::canonical_name(name).ok_or_else(|| t!("tagedit.invalid_field_name"))?;
         let i = match self.row_named(&name) {
             Some(i) => {
                 if self.rows[i].change == Change::Removed {
@@ -443,7 +443,10 @@ fn check_numbers(name: &str, values: &[String]) -> Result<(), String> {
             .iter()
             .any(|v| v.is_empty() || !v.chars().all(|c| c.is_ascii_digit()))
     {
-        return Err(format!("{name} must be a number"));
+        return Err(t!(
+            "tagedit.must_be_number",
+            name = props::field_label(name)
+        ));
     }
     Ok(())
 }
@@ -551,50 +554,53 @@ pub fn file_name_edits(paths: &[String], pattern: &Pattern) -> Vec<(String, Vec<
         .collect()
 }
 
-/// Upper-cases the first letter of a word (after any leading punctuation).
-fn cap_first(w: &str) -> String {
-    let mut out = String::with_capacity(w.len());
-    let mut done = false;
-    for c in w.chars() {
-        if !done && c.is_alphabetic() {
-            out.extend(c.to_uppercase());
-            done = true;
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// Title Case with English rules (§11): every word starts with a capital except
 /// a, an, the, of, in, on, and, or, to inside the text. Text in one case is
-/// rewritten word by word; in mixed-case text, words with inner capitals
-/// (McCartney, AC/DC) are kept.
+/// rewritten word by word; in mixed-case text the rest of each word is kept
+/// (McCartney, AC/DC). The capitals follow the interface language (§18: `i` →
+/// `İ` in Turkish), through [`crate::util::text::title_case`].
 pub fn title_case(s: &str) -> String {
+    title_case_in(i18n::lang(), s)
+}
+
+/// [`title_case`] with the case rules of `lang`.
+pub fn title_case_in(lang: Lang, s: &str) -> String {
     let one_case = !s.chars().any(char::is_lowercase) || !s.chars().any(char::is_uppercase);
-    let words: Vec<(usize, &str)> = s
-        .split_whitespace()
-        .map(|w| (w.as_ptr() as usize - s.as_ptr() as usize, w))
-        .collect();
-    let n = words.len();
-    let mut out = String::with_capacity(s.len());
-    let mut last = 0;
-    for (k, (start, w)) in words.iter().enumerate() {
-        out.push_str(s.get(last..*start).unwrap_or_default());
-        let lower = w.to_lowercase();
-        let bare = lower.trim_matches(|c: char| !c.is_alphanumeric());
-        let inner_upper = w.chars().skip(1).any(char::is_uppercase);
-        let word = if k != 0 && k + 1 != n && SMALL_WORDS.contains(&bare) {
-            lower
-        } else if !one_case && inner_upper {
-            (*w).to_string()
-        } else {
-            cap_first(&lower)
-        };
-        out.push_str(&word);
-        last = start + w.len();
+    if one_case {
+        crate::util::text::title_case_in(lang, &lower_words(lang, s))
+    } else {
+        crate::util::text::title_case_in(lang, s)
     }
-    out.push_str(s.get(last..).unwrap_or_default());
+}
+
+/// Words Title Case keeps in lower case inside the text (English, as in
+/// `util::text`).
+const SMALL_WORDS: [&str; 9] = ["a", "an", "the", "of", "in", "on", "and", "or", "to"];
+
+/// `s` in lower case with the rules of `lang`, except that the English small
+/// words keep the English rules ("IN" → "in", not "ın" in Turkish), so Title
+/// Case still recognizes them.
+fn lower_words(lang: Lang, s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        let en = word.to_lowercase();
+        if SMALL_WORDS.contains(&en.as_str()) {
+            out.push_str(&en);
+        } else {
+            out.push_str(&i18n::to_lower_in(lang, word));
+        }
+        word.clear();
+    };
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.extend(c.to_lowercase());
+        }
+    }
+    flush(&mut word, &mut out);
     out
 }
 
@@ -926,5 +932,43 @@ mod tests {
         let (ti, _) = row(&m, "Track number").unwrap();
         m.capitalize(Some(ti));
         assert_eq!(m.edits()[0].1.len(), 1);
+    }
+
+    #[test]
+    fn title_case_follows_the_interface_language() {
+        // Turkish capitals (§18): i → İ, ı → I, also in one-case text.
+        assert_eq!(title_case_in(Lang::Tr, "istanbul ılık"), "İstanbul Ilık");
+        assert_eq!(title_case_in(Lang::Tr, "İSTANBUL ILIK"), "İstanbul Ilık");
+        assert_eq!(
+            title_case_in(Lang::Tr, "istanbul'da bir gece"),
+            "İstanbul'da Bir Gece"
+        );
+        // The English small words stay small in Turkish too.
+        assert_eq!(title_case_in(Lang::Tr, "BACK IN BLACK"), "Back in Black");
+        assert_eq!(
+            title_case_in(Lang::Tr, "Paul McCartney and wings"),
+            "Paul McCartney and Wings"
+        );
+        // English rules in English.
+        assert_eq!(title_case_in(Lang::En, "istanbul ılık"), "Istanbul Ilık");
+        assert_eq!(title_case_in(Lang::En, "BACK IN BLACK"), "Back in Black");
+    }
+
+    #[test]
+    fn errors_in_turkish() {
+        let tr = |key: &'static str| i18n::text_in(Lang::Tr, key);
+        assert_eq!(
+            i18n::format(tr("tagedit.must_be_number"), &[("name", &"Parça no")]),
+            "Parça no bir sayı olmalı"
+        );
+        assert_eq!(tr("tagedit.invalid_field_name"), "Geçersiz alan adı");
+        // English (the interface language of the tests) is unchanged.
+        let mut m = TagModel::new(vec![file("C:\\a.flac", &[], true)]);
+        assert_eq!(m.add_field(" "), Err("Invalid field name".to_string()));
+        let (i, _) = row(&m, "Disc number").unwrap();
+        assert_eq!(
+            m.set_text(i, "x"),
+            Err("Disc number must be a number".to_string())
+        );
     }
 }

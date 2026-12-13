@@ -4,6 +4,7 @@
 
 use super::fields::{self, FieldMap, ALBUM, ARTIST, COMMENT, DATE, GENRE, TITLE, TRACK};
 use super::native::{self, LoadError, Native};
+use crate::t;
 use lofty::file::FileType;
 use lofty::id3::v1::GENRES;
 use lofty::id3::v2::Id3v2Version;
@@ -72,7 +73,7 @@ fn front_cover(data: &[u8]) -> Result<Picture, String> {
         Some("image/gif") => MimeType::Gif,
         Some("image/bmp") => MimeType::Bmp,
         Some(other) => MimeType::Unknown(other.to_string()),
-        None => return Err("Cannot write tags: not a picture".into()),
+        None => return Err(native::write_err(t!("tagedit.not_a_picture"))),
     };
     Ok(Picture::new_unchecked(
         PictureType::CoverFront,
@@ -109,7 +110,7 @@ fn apply_edit(map: &mut FieldMap, edit: &Edit) -> Result<(), String> {
         | Edit::RemoveReplayGain => return Ok(()),
     };
     let Some(name) = fields::canonical_name(raw) else {
-        return Err(format!("Cannot write tags: invalid field name \"{raw}\""));
+        return Err(native::write_err(t!("tagedit.invalid_name", name = raw)));
     };
     if values.is_empty() {
         map.remove(&name);
@@ -117,7 +118,7 @@ fn apply_edit(map: &mut FieldMap, edit: &Edit) -> Result<(), String> {
     }
     let digits = |v: &String| (1..=9).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit());
     if fields::is_number(&name) && !matches!(values.as_slice(), [v] if digits(v)) {
-        return Err(format!("{name} must be a number"));
+        return Err(t!("tagedit.must_be_number", name = name));
     }
     map.insert(name, values);
     Ok(())
@@ -127,17 +128,17 @@ fn apply_edit(map: &mut FieldMap, edit: &Edit) -> Result<(), String> {
 pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
     if super::dsd::is_dsd(path) {
         return match std::fs::metadata(path) {
-            Ok(_) => Err("Read-only format".into()),
-            Err(e) => Err(native::io_message(&e, "Cannot write tags")),
+            Ok(_) => Err(t!("tagedit.read_only_format").into()),
+            Err(e) => Err(native::io_message(&e, native::cannot_write())),
         };
     }
     let loaded = match native::load(path, true) {
         Ok(l) => l,
-        Err(LoadError::Unknown) => return Err("Read-only format".into()),
-        Err(e) => return Err(e.message("Cannot write tags")),
+        Err(LoadError::Unknown) => return Err(t!("tagedit.read_only_format").into()),
+        Err(e) => return Err(e.message(native::cannot_write())),
     };
     if !native::writable(loaded.file_type) {
-        return Err("Read-only format".into());
+        return Err(t!("tagedit.read_only_format").into());
     }
     let (shown, _, from_primary) = loaded.shown();
     let mut target = shown.clone();
@@ -188,7 +189,7 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
             }
             let info = PictureInformation::from_picture(&picture).unwrap_or_default();
             super::flac::set_front_cover(path, picture.as_flac_bytes(info, false))
-                .map_err(|e| native::io_message(&e, "Cannot write tags"))?;
+                .map_err(|e| native::io_message(&e, native::cannot_write()))?;
         }
         Some(picture) => {
             tag.set_front_cover(picture)?;
@@ -202,7 +203,7 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
             FileType::Mpeg | FileType::Aac | FileType::Ape | FileType::WavPack | FileType::Mpc
         )
     {
-        sync_id3v1(path, &target).map_err(|e| native::io_message(&e, "Cannot write tags"))?;
+        sync_id3v1(path, &target).map_err(|e| native::io_message(&e, native::cannot_write()))?;
     }
     match lyrics {
         Some(text) => write_lyrics(path, text),
@@ -211,13 +212,14 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
 }
 
 /// Embedded lyrics through [`crate::lyrics::embedded::write`]; its short
-/// reasons become the sentence-case ones the rest of the writer reports.
+/// reasons become the sentence-case ones the rest of the writer reports (the
+/// capital with the interface language's rules, §18).
 fn write_lyrics(path: &Path, text: &str) -> Result<(), String> {
     let lyrics = crate::lyrics::lrc::parse(text);
     crate::lyrics::embedded::write(path, &lyrics, lyrics.synced, text).map_err(|e| {
         let mut c = e.chars();
         match c.next() {
-            Some(first) => first.to_uppercase().chain(c).collect(),
+            Some(first) => crate::i18n::to_upper(first.encode_utf8(&mut [0; 4])) + c.as_str(),
             None => e,
         }
     })

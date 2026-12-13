@@ -64,10 +64,10 @@ impl Order {
 
     pub fn label(self) -> &'static str {
         match self {
-            Order::Default => "Default",
-            Order::RepeatPlaylist => "Repeat playlist",
-            Order::RepeatTrack => "Repeat track",
-            Order::Shuffle => "Shuffle",
+            Order::Default => crate::t!("controller.order_default"),
+            Order::RepeatPlaylist => crate::t!("controller.order_repeat_playlist"),
+            Order::RepeatTrack => crate::t!("controller.order_repeat_track"),
+            Order::Shuffle => crate::t!("controller.order_shuffle"),
         }
     }
 
@@ -131,7 +131,7 @@ impl Model {
     pub fn new() -> Model {
         Model {
             store: TrackStore::new(),
-            playlists: vec![Playlist::new("Default")],
+            playlists: vec![Playlist::new(crate::t!("playlist.default"))],
             // §17.1 default `volume_db = -2.9`.
             volume_db: -2.9,
             speed: 1.0,
@@ -294,8 +294,11 @@ impl Model {
             }
         };
         match verdict {
-            Ok(()) => "Bit-perfect: yes".to_string(),
-            Err(reason) => format!("Bit-perfect: no ({reason})"),
+            Ok(()) => crate::t!("player.bit_perfect_yes").to_string(),
+            Err(reason) => crate::t!(
+                "player.bit_perfect_no",
+                reason = super::player::reason_text(reason)
+            ),
         }
     }
 

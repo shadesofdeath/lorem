@@ -46,6 +46,7 @@ use crate::sys::edit::Edit;
 use crate::sys::mmdevice::{self, DeviceEvent, DeviceInfo, DeviceWatcher};
 use crate::sys::window::{self, Event, Show, WindowId, WindowKind, WindowSpec};
 use crate::sys::{clipboard, dialogs, shell};
+use crate::t;
 use crate::ui::draw::{font, Ctx, W_REGULAR};
 use crate::ui::menu;
 use crate::ui::state::UiState;
@@ -58,6 +59,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 mod desktop;
+mod language;
 mod prefs_glue;
 mod scrobble;
 mod shortcuts;
@@ -103,19 +105,22 @@ fn open_filters() -> (String, Vec<(&'static str, String)>) {
     (
         all.clone(),
         vec![
-            ("Audio files and playlists", all),
-            ("Audio files", audio.join(";")),
-            ("Playlists", playlists),
-            ("All files", "*.*".to_string()),
+            (t!("main.filter_audio_playlists"), all),
+            (t!("main.filter_audio"), audio.join(";")),
+            (t!("main.filter_playlists"), playlists),
+            (t!("main.filter_all"), "*.*".to_string()),
         ],
     )
 }
 
-const PLAYLIST_FILTERS: &[(&str, &str)] = &[
-    ("M3U8 playlist (UTF-8)", "*.m3u8"),
-    ("M3U playlist", "*.m3u"),
-    ("PLS playlist", "*.pls"),
-];
+/// Save playlist: the formats, in `DialogResult::Export` filter order.
+fn playlist_filters() -> [(&'static str, &'static str); 3] {
+    [
+        (t!("main.filter_m3u8"), "*.m3u8"),
+        (t!("main.filter_m3u"), "*.m3u"),
+        (t!("main.filter_pls"), "*.pls"),
+    ]
+}
 
 /// A file name for `name` (characters Windows forbids replaced).
 fn safe_file_name(name: &str) -> String {
@@ -131,7 +136,7 @@ fn safe_file_name(name: &str) -> String {
         .collect();
     let s = s.trim().trim_end_matches('.').to_string();
     if s.is_empty() {
-        "Playlist".to_string()
+        t!("main.playlist_file").to_string()
     } else {
         s
     }
@@ -546,17 +551,18 @@ impl Gui {
             return;
         };
         let (ext, kind) = match crate::art::musicbrainz::sniff_image(&data) {
-            Some("image/png") => ("png", "PNG image"),
-            Some("image/gif") => ("gif", "GIF image"),
-            Some("image/webp") => ("webp", "WebP image"),
-            Some("image/bmp") => ("bmp", "Bitmap image"),
-            _ => ("jpg", "JPEG image"),
+            Some("image/png") => ("png", t!("main.filter_png")),
+            Some("image/gif") => ("gif", t!("main.filter_gif")),
+            Some("image/webp") => ("webp", t!("main.filter_webp")),
+            Some("image/bmp") => ("bmp", t!("main.filter_bmp")),
+            _ => ("jpg", t!("main.filter_jpeg")),
         };
+        let (title, all) = (t!("main.save_cover_title"), t!("main.filter_all"));
         self.run_dialog(move |owner| {
             let spec = format!("*.{ext}");
-            let filters = [(kind, spec.as_str()), ("All files", "*.*")];
+            let filters = [(kind, spec.as_str()), (all, "*.*")];
             let name = format!("cover.{ext}");
-            match dialogs::save_file(Some(owner), "Save cover as", &filters, &name, ext) {
+            match dialogs::save_file(Some(owner), title, &filters, &name, ext) {
                 Ok(Some((path, _))) => Some(DialogResult::SaveCover { path, data }),
                 Ok(None) => None,
                 Err(e) => {
@@ -577,7 +583,7 @@ impl Gui {
                 clipboard::set_image(self.main, img.w, img.h, &img.data).map_err(|e| e.to_string())
             });
         if let Err(e) = copied {
-            self.ctl.message(format!("Could not copy cover: {e}"));
+            self.ctl.message(t!("main.copy_cover_failed", error = e));
         }
     }
 
@@ -600,8 +606,7 @@ impl Gui {
             })
             .collect();
         if batch.is_empty() {
-            self.ctl
-                .message("Cannot embed the cover: no taggable file selected".to_string());
+            self.ctl.message(t!("main.embed_cover_none"));
             return;
         }
         self.ctl.write_tags(batch);
@@ -801,8 +806,7 @@ impl Gui {
                 self.settings.output.device = OutputSettings::DEFAULT_DEVICE.to_owned();
                 self.save_settings_now();
                 self.sync_output_env();
-                self.ctl
-                    .message("Output device removed: using the default device");
+                self.ctl.message(t!("main.device_removed"));
                 reopen = true;
             }
         }
@@ -834,7 +838,7 @@ impl Gui {
                     self.sync_output_env();
                 }
             }
-            self.ctl.message(format!("Audio device error: {reason}"));
+            self.ctl.message(t!("main.device_error", reason = reason));
             let resume = self.ctl.player.lost_while_playing();
             self.ctl
                 .set_output(OutputKind::configured(&self.settings.output), resume);
@@ -842,9 +846,14 @@ impl Gui {
             return;
         }
         let owner = self.main;
-        let text = format!("Audio device error: {reason}");
+        let text = t!("main.device_error", reason = reason);
         window::defer(Box::new(move || {
-            window::message_box(Some(owner), "Lorem", &text, window::MessageKind::Error);
+            window::message_box(
+                Some(owner),
+                t!("app.name"),
+                &text,
+                window::MessageKind::Error,
+            );
             None
         }));
     }
@@ -859,7 +868,7 @@ impl Gui {
     /// Library › ReplayGain › Scan as tracks / as albums for the selection (§8.1).
     fn start_rg_scan(&mut self, albums: bool) {
         if self.rgscan.as_ref().is_some_and(|s| !s.finished()) {
-            self.ctl.message("ReplayGain: a scan is already running");
+            self.ctl.message(t!("main.rg_running"));
             self.apply();
             return;
         }
@@ -915,12 +924,12 @@ impl Gui {
                     }
                     if let Some((path, reason)) = skipped.first() {
                         let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
-                        let more = match skipped.len() {
-                            1 => String::new(),
-                            n => format!(" and {} more", n - 1),
+                        let text = t!("main.rg_skipped", name = name, reason = reason);
+                        let text = match skipped.len() {
+                            1 => text,
+                            n => t!("tags.and_more", text = text, count = n - 1),
                         };
-                        self.ctl
-                            .message(format!("ReplayGain: skipped {name} ({reason}){more}"));
+                        self.ctl.message(text);
                     }
                     self.ctl.write_tags(batch);
                 }
@@ -1221,9 +1230,9 @@ impl Gui {
                     AddMode::Add
                 };
                 let title = if cmd == Cmd::Open {
-                    "Open"
+                    t!("main.open_title")
                 } else {
-                    "Add files"
+                    t!("main.add_files_title")
                 };
                 self.run_dialog(move |owner| {
                     let (_, filters) = open_filters();
@@ -1240,8 +1249,9 @@ impl Gui {
                 });
             }
             Cmd::AddFolder => {
+                let title = t!("main.add_folder_title");
                 self.run_dialog(
-                    |owner| match dialogs::pick_folder(Some(owner), "Add folder") {
+                    move |owner| match dialogs::pick_folder(Some(owner), title) {
                         Ok(Some(dir)) => Some(DialogResult::Load(vec![dir], AddMode::Add)),
                         Ok(None) => None,
                         Err(e) => {
@@ -1252,8 +1262,11 @@ impl Gui {
                 )
             }
             Cmd::LoadPlaylist => self.run_dialog(|owner| {
-                let f = [("Playlists", "*.m3u8;*.m3u;*.pls"), ("All files", "*.*")];
-                match dialogs::open_files(Some(owner), "Load playlist", &f, true) {
+                let f = [
+                    (t!("main.filter_playlists"), "*.m3u8;*.m3u;*.pls"),
+                    (t!("main.filter_all"), "*.*"),
+                ];
+                match dialogs::open_files(Some(owner), t!("main.load_playlist_title"), &f, true) {
                     Ok(paths) if !paths.is_empty() => Some(DialogResult::Playlists(paths)),
                     Ok(_) => None,
                     Err(e) => {
@@ -1273,14 +1286,9 @@ impl Gui {
                 };
                 let id = p.file_id;
                 let name = safe_file_name(&p.name);
+                let (title, filters) = (t!("main.save_playlist_title"), playlist_filters());
                 self.run_dialog(move |owner| {
-                    match dialogs::save_file(
-                        Some(owner),
-                        "Save playlist",
-                        PLAYLIST_FILTERS,
-                        &name,
-                        "m3u8",
-                    ) {
+                    match dialogs::save_file(Some(owner), title, &filters, &name, "m3u8") {
                         Ok(Some((path, filter))) => Some(DialogResult::Export { id, path, filter }),
                         Ok(None) => None,
                         Err(e) => {
@@ -1464,7 +1472,7 @@ impl Gui {
             Cmd::CheckUpdates => {
                 if let Some(u) = &mut self.updater {
                     u.check_now();
-                    self.ctl.message("Checking for updates\u{2026}");
+                    self.ctl.message(t!("main.checking_updates"));
                     self.apply();
                 }
             }
@@ -1591,7 +1599,7 @@ impl Gui {
                 }
                 DialogResult::Export { id, path, filter } => {
                     if let Err(e) = self.ctl.export_playlist(id, &path, filter) {
-                        self.ctl.message(format!("Could not save playlist: {e}"));
+                        self.ctl.message(t!("main.save_playlist_failed", error = e));
                     }
                 }
                 DialogResult::LibraryFolder(dir) => {
@@ -1601,7 +1609,7 @@ impl Gui {
                 }
                 DialogResult::SaveCover { path, data } => {
                     if let Err(e) = std::fs::write(&path, &data) {
-                        self.ctl.message(format!("Could not save cover: {e}"));
+                        self.ctl.message(t!("main.save_cover_failed", error = e));
                     }
                 }
                 DialogResult::Failed(text) => self.ctl.message(text),
@@ -1759,7 +1767,12 @@ impl Gui {
         if let Some(text) = fx.alert {
             let owner = self.main;
             window::defer(Box::new(move || {
-                window::message_box(Some(owner), "Lorem", &text, window::MessageKind::Error);
+                window::message_box(
+                    Some(owner),
+                    t!("app.name"),
+                    &text,
+                    window::MessageKind::Error,
+                );
                 None
             }));
         }
@@ -1863,7 +1876,7 @@ impl Gui {
                 LyricsEvent::Searched { seq, result } => self.lyrics_searched(seq, result),
                 LyricsEvent::Remembered { key, outcome, .. } => match outcome {
                     Ok(o) => self.ctl.lyrics_remembered(&key, &o),
-                    Err(e) => self.ctl.message(format!("Cannot store the lyrics: {e}")),
+                    Err(e) => self.ctl.message(t!("main.store_lyrics_failed", error = e)),
                 },
             }
         }
@@ -1929,7 +1942,7 @@ impl Gui {
                 }
                 if let Some(problem) = loaded.problems.first() {
                     self.ctl
-                        .message(format!("Equalizer preset skipped: {problem}"));
+                        .message(t!("main.eq_preset_skipped", problem = problem));
                 }
                 loaded.presets
             }
@@ -2022,13 +2035,13 @@ impl Gui {
                     let url = url.trim();
                     let e = crate::sys::shell::open_url(url).err()?;
                     log_error!("open homepage {url}: {e}");
-                    Some(DialogResult::Failed("Cannot open the homepage".into()))
+                    Some(DialogResult::Failed(t!("main.homepage_failed").into()))
                 });
             }
             Action::RadioCopyUrl(url) => {
                 if let Err(e) = clipboard::set(self.main, &[], &url, None) {
                     log_error!("clipboard: {e}");
-                    self.ctl.message("Cannot copy to the clipboard");
+                    self.ctl.message(t!("main.clipboard_failed"));
                 }
             }
             _ => {}
@@ -2038,7 +2051,7 @@ impl Gui {
     /// No radio service (it failed to start): the window shows why.
     fn radio_failed(&mut self, seq: u64) {
         if let Some(w) = self.radio.as_mut() {
-            w.set_results(seq, Err("No connection".to_string()));
+            w.set_results(seq, Err(t!("radio.no_connection").to_string()));
         }
     }
 
@@ -2061,7 +2074,9 @@ impl Gui {
                     }
                 }
             }
-            Err(reason) => self.ctl.message(format!("Cannot save preset: {reason}")),
+            Err(reason) => self
+                .ctl
+                .message(t!("main.save_preset_failed", reason = reason)),
         }
     }
 
@@ -2157,9 +2172,9 @@ impl Gui {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 self.ctl.lyrics_edited(&key, &text, source, Some(path));
-                self.ctl.message(format!("Lyrics saved: {name}"));
+                self.ctl.message(t!("main.lyrics_saved", name = name));
             }
-            Err(e) => self.ctl.message(format!("Cannot save lyrics: {e}")),
+            Err(e) => self.ctl.message(t!("main.save_lyrics_failed", error = e)),
         }
     }
 
@@ -2321,9 +2336,9 @@ impl Gui {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.ctl.message(format!("Lyrics saved: {name}"));
+                self.ctl.message(t!("main.lyrics_saved", name = name));
             }
-            Err(e) => self.ctl.message(format!("Cannot save lyrics: {e}")),
+            Err(e) => self.ctl.message(t!("main.save_lyrics_failed", error = e)),
         }
     }
 
@@ -2669,10 +2684,9 @@ impl Gui {
             Action::PickFolder => {
                 let tx = self.dialog_tx.clone();
                 let main = self.main;
+                let title = t!("main.library_folder_title");
                 window::defer(Box::new(move || {
-                    let dir = dialogs::pick_folder(Some(from), "Add library folder")
-                        .ok()
-                        .flatten()?;
+                    let dir = dialogs::pick_folder(Some(from), title).ok().flatten()?;
                     tx.send(DialogResult::LibraryFolder(dir)).ok()?;
                     Some((
                         main,
@@ -2723,7 +2737,7 @@ impl Gui {
             }
             Action::LyricsSearch { seq, query } => match &self.lyrics {
                 Some(l) => l.search(seq, query),
-                None => self.lyrics_searched(seq, Err("LRCLIB: no connection".to_string())),
+                None => self.lyrics_searched(seq, Err(t!("main.lrclib_offline").to_string())),
             },
             Action::LyricsUse(record) => {
                 if let (Some(l), Some(q)) = (&self.lyrics, self.search_target.clone()) {
@@ -2778,10 +2792,10 @@ impl Gui {
             match e {
                 LibEvent::Progress(p) => {
                     let text = (p.done < p.total).then(|| {
-                        format!(
-                            "Scanning library\u{2026} {} / {}",
-                            format_thousands(p.done as u64),
-                            format_thousands(p.total as u64)
+                        t!(
+                            "main.scanning",
+                            done = format_thousands(p.done as u64),
+                            total = format_thousands(p.total as u64)
                         )
                     });
                     self.ctl.set_progress(text);
@@ -2817,7 +2831,7 @@ impl Gui {
                 }
                 LibEvent::Auto { playlist, result } => match result {
                     Ok(tracks) => self.ctl.set_auto_contents(playlist, tracks),
-                    Err(e) => self.ctl.message(format!("Autoplaylist: {e}")),
+                    Err(e) => self.ctl.message(t!("main.autoplaylist_failed", error = e)),
                 },
                 LibEvent::Stats(m) => self.ctl.apply_stats(&m),
                 LibEvent::Tree { view, entries } => {
@@ -3239,7 +3253,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     };
     let main = match window::create(&WindowSpec {
         kind: WindowKind::Main,
-        title: "Lorem",
+        title: t!("app.name"),
         owner: None,
         client_size: (1280, 769),
         min_client: (800, 469),
@@ -3270,6 +3284,8 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     } else {
         crate::i18n::Lang::En
     });
+    // The jump list's titles are in that language.
+    super::jumplist::start(args.fixture_demo, paths.portable);
     let state = if saving {
         State::load(&paths.state_file())
     } else {

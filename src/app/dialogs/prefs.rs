@@ -14,6 +14,11 @@
 //! own save, then one `Action::PrefsSave` with the working copy, which has
 //! taken over the Integrations values (so it never undoes them) and the
 //! Keyboard Shortcuts page's `[shortcuts]`.
+//!
+//! Texts (§18) are read when the window lays out and paints; a language change
+//! reaches it through [`PrefsWindow::retheme`] ([`PrefsWindow::relabel`]):
+//! the title, the text boxes' cue banners and every label, then a new layout
+//! of every page (label columns and buttons follow their texts).
 
 use super::prefs_form::{self as form, AppInfo, Effect, FormPage, FormPaint, Row, Target, Working};
 use super::prefs_integrations::{self as integ, IntegrationsPage, Item};
@@ -22,10 +27,12 @@ use super::prefs_shortcuts::{KeyItem, ShortcutsPage};
 use super::{Action, Buttons, DialogMenu, DialogWin, Env, PrefsValues};
 use crate::app::commands::{Chord, Cmd};
 use crate::geom::{px, Rect};
+use crate::i18n::{self, Lang};
 use crate::library::db::Folder;
 use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
 use crate::sys::mmdevice::DeviceInfo;
 use crate::sys::window::{self, Event, Mods, MouseButton, WindowId};
+use crate::t;
 use crate::ui::draw::{font, Ctx, W_SEMIBOLD};
 use crate::ui::menu::Outcome;
 use crate::ui::tokens::Tokens;
@@ -53,7 +60,8 @@ const VK_DELETE: u32 = 0x2E;
 const VK_LWIN: u32 = 0x5B;
 const VK_RWIN: u32 = 0x5C;
 
-/// The pages in README order (§17.2).
+/// The pages in README order (§17.2), by their English names (the names
+/// `--dialog preferences:<page>` takes; shown translated, [`page_title`]).
 pub const PAGES: [&str; 12] = [
     "General",
     "Display",
@@ -68,6 +76,27 @@ pub const PAGES: [&str; 12] = [
     "Keyboard Shortcuts",
     "Advanced",
 ];
+/// Locale keys of the page names, in the order of [`PAGES`].
+const PAGE_KEYS: [&str; 12] = [
+    "prefs.page.general",
+    "prefs.page.display",
+    "prefs.page.playback",
+    "prefs.page.output",
+    "prefs.page.dsp",
+    "prefs.page.library",
+    "prefs.page.lyrics",
+    "prefs.page.album_art",
+    "prefs.page.radio",
+    "prefs.page.integrations",
+    "prefs.page.shortcuts",
+    "prefs.page.advanced",
+];
+
+/// The name of page `page` in the page list, in `lang`.
+pub fn page_title(lang: Lang, page: usize) -> &'static str {
+    PAGE_KEYS.get(page).map_or("", |k| i18n::text_in(lang, k))
+}
+
 pub const GENERAL: usize = 0;
 pub const DISPLAY: usize = 1;
 pub const PLAYBACK: usize = 2;
@@ -81,10 +110,20 @@ pub const INTEGRATIONS: usize = 9;
 /// A component of its own (`prefs_shortcuts`), plugged in like Integrations.
 pub const SHORTCUTS: usize = 10;
 pub const ADVANCED: usize = 11;
-/// Bottom row: OK · Cancel · Apply.
-const BOTTOM: [&str; 3] = ["OK", "Cancel", "Apply"];
+
+/// Bottom row: OK · Cancel · Apply (read at layout time, §18).
+fn bottom_labels() -> [&'static str; 3] {
+    [t!("common.ok"), t!("common.cancel"), t!("common.apply")]
+}
+
 /// Library page: Add… · Remove · Rescan.
-const FOLDER_BUTTONS: [&str; 3] = ["Add\u{2026}", "Remove", "Rescan"];
+fn folder_labels() -> [&'static str; 3] {
+    [
+        t!("prefs.library.add"),
+        t!("prefs.library.remove"),
+        t!("prefs.library.rescan"),
+    ]
+}
 
 /// The rows of a settings page (`None`: Library, Integrations, Keyboard
 /// Shortcuts).
@@ -178,7 +217,14 @@ struct Layout {
 
 impl PrefsWindow {
     pub fn open(owner: WindowId, env: &Env) -> Option<PrefsWindow> {
-        let d = DialogWin::create(owner, "Preferences", (720, 520), (640, 480), true, env.t)?;
+        let d = DialogWin::create(
+            owner,
+            t!("prefs.title"),
+            (720, 520),
+            (640, 480),
+            true,
+            env.t,
+        )?;
         let integ = IntegrationsPage::new(d.win, env, d.scale);
         let work = Working::new(form::default_values());
         let forms = (0..PAGES.len())
@@ -197,8 +243,8 @@ impl PrefsWindow {
             watch: true,
             watch_saved: true,
             counts: None,
-            bottom: Buttons::new(&BOTTOM, Some(0)),
-            folder_buttons: Buttons::new(&FOLDER_BUTTONS, None),
+            bottom: Buttons::new(&bottom_labels(), Some(0)),
+            folder_buttons: Buttons::new(&folder_labels(), None),
             focus: Focus::Bottom(0),
             cues: false,
             watch_hover: false,
@@ -230,8 +276,11 @@ impl PrefsWindow {
         self.d.win.bring_to_front();
     }
 
+    /// The theme or the interface language changed (`Gui::retheme_dialogs`):
+    /// colours of the text boxes and the title bar, then [`Self::relabel`].
     pub fn retheme(&mut self, env: &Env) {
         let (win, s) = (self.d.win, self.d.scale);
+        // Also relabels the page (cue banners, button labels).
         self.integ.retheme(win, env, s);
         for f in self.forms.iter_mut().flatten() {
             f.retheme(win, env, s);
@@ -240,6 +289,24 @@ impl PrefsWindow {
             m.win().invalidate();
         }
         self.d.retheme(env.t);
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the window title (a native text,
+    /// set at creation), the text boxes' cue banners and the labels of every
+    /// page in the new language, then a new layout — the label columns and
+    /// the buttons follow their texts (the Integrations and Keyboard Shortcuts
+    /// pages are laid out again with the others). Also done by
+    /// [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("prefs.title"));
+        self.integ.relabel();
+        let lang = i18n::lang();
+        for f in self.forms.iter_mut().flatten() {
+            f.relabel(lang);
+        }
+        self.layout(env);
+        self.d.win.invalidate();
     }
 
     /// The values of the settings pages as the application has them (when the
@@ -552,7 +619,7 @@ impl PrefsWindow {
             SHORTCUTS => order.extend(self.keys.focus_order().into_iter().map(Focus::Keys)),
             LIBRARY => {
                 order.push(Focus::Folders);
-                for i in 0..FOLDER_BUTTONS.len() {
+                for i in 0..self.folder_buttons.labels.len() {
                     if !self
                         .folder_buttons
                         .disabled
@@ -575,7 +642,7 @@ impl PrefsWindow {
                 }
             }
         }
-        for i in 0..BOTTOM.len() {
+        for i in 0..self.bottom.labels.len() {
             if !self.bottom.disabled.get(i).copied().unwrap_or(false) {
                 order.push(Focus::Bottom(i));
             }
@@ -1131,6 +1198,25 @@ impl PrefsWindow {
     }
 }
 
+/// The page list of a client area of `w`×`h` at scale `s` (§7.7: 180 px wide,
+/// 12 px from the edges, above the bottom buttons).
+fn pages_rect((_, h): (i32, i32), s: f32) -> Rect {
+    let pad = px(PAD, s);
+    let row_y = h - pad - px(BUTTON_H, s);
+    Rect::new(pad, pad, px(LIST_W, s), (row_y - 2 * pad).max(0))
+}
+
+/// The area of the page shown: right of the page list, above the bottom
+/// buttons.
+pub(super) fn content_rect((w, h): (i32, i32), s: f32) -> Rect {
+    let pad = px(PAD, s);
+    let pages = pages_rect((w, h), s);
+    let x = pages.right() + pad;
+    Rect::new(x, pad, (w - x - pad).max(0), pages.h)
+}
+
+/// The layout for a client area of `w`×`h`; the buttons get their labels in
+/// the interface language first (§18).
 fn compute_layout(
     gfx: &Gfx,
     (w, h): (i32, i32),
@@ -1141,18 +1227,20 @@ fn compute_layout(
     let pad = px(PAD, s);
     let bh = px(BUTTON_H, s);
     let row_y = h - pad - bh;
+    bottom.labels = bottom_labels().to_vec();
+    folder_buttons.labels = folder_labels().to_vec();
     bottom.layout(gfx, Rect::new(pad, row_y, (w - 2 * pad).max(0), bh), s);
-    let pages = Rect::new(pad, pad, px(LIST_W, s), (row_y - 2 * pad).max(0));
-    let x = pages.right() + pad;
-    let cw = (w - x - pad).max(0);
-    let content = Rect::new(x, pad, cw, pages.h);
+    let pages = pages_rect((w, h), s);
+    let content = content_rect((w, h), s);
+    let (x, cw) = (content.x, content.w);
     let gap = px(GAP, s);
     let title = Rect::new(x, pad, cw, px(ROW, s));
     let list = Rect::new(x, title.bottom() + gap, cw, px(ROW, s) * 10 + 2);
     let by = list.bottom() + gap;
     // Add… · Remove · Rescan, left-aligned under the list.
     let mut bx = x;
-    folder_buttons.rects = FOLDER_BUTTONS
+    folder_buttons.rects = folder_buttons
+        .labels
         .iter()
         .map(|label| {
             let bw = controls::button_width(gfx, label, s);
@@ -1211,7 +1299,9 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     c.fill(l.pages, t.surface);
     c.frame(l.pages, t.line, 1);
     let row = px(ROW, s);
-    for (i, name) in PAGES.iter().enumerate() {
+    let lang = i18n::lang();
+    for i in 0..PAGES.len() {
+        let name = page_title(lang, i);
         let r = Rect::new(
             l.pages.x + 1,
             l.pages.y + 1 + i as i32 * row,
@@ -1284,7 +1374,11 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
 fn paint_library(cx: &Ctx, p: &Paint) {
     let (c, t, s, l) = (cx.c, cx.t, cx.s, p.l);
     let row = px(ROW, s);
-    cx.c.text("Folders", l.title, &cx.style_w(t.text, W_SEMIBOLD));
+    cx.c.text(
+        t!("prefs.library.folders"),
+        l.title,
+        &cx.style_w(t.text, W_SEMIBOLD),
+    );
     c.fill(l.list, t.surface);
     c.frame(l.list, t.line, 1);
     let inner = l.list.inset(1, 1, 1, 1);
@@ -1322,7 +1416,7 @@ fn paint_library(cx: &Ctx, p: &Paint) {
     controls::draw_checkbox(
         cx,
         l.watch,
-        "Watch for changes",
+        t!("prefs.library.watch"),
         CheckLook {
             checked: p.watch,
             hover: p.watch_hover,
@@ -1331,10 +1425,10 @@ fn paint_library(cx: &Ctx, p: &Paint) {
         },
     );
     if let Some((tracks, albums)) = p.counts {
-        let stats = format!(
-            "{} tracks \u{00B7} {} albums",
-            format_thousands(tracks),
-            format_thousands(albums)
+        let stats = t!(
+            "prefs.library.stats",
+            tracks = format_thousands(tracks),
+            albums = format_thousands(albums)
         );
         cx.text(&stats, l.stats, t.text_secondary);
     }
@@ -1367,8 +1461,8 @@ pub fn snapshot(
         }
     };
     let (w, h) = (px(720, scale), px(520, scale));
-    let mut bottom = Buttons::new(&BOTTOM, Some(0));
-    let mut folder_buttons = Buttons::new(&FOLDER_BUTTONS, None);
+    let mut bottom = Buttons::new(&bottom_labels(), Some(0));
+    let mut folder_buttons = Buttons::new(&folder_labels(), None);
     let l = compute_layout(gfx, (w, h), scale, &mut bottom, &mut folder_buttons);
     let selected = (!folders.is_empty()).then_some(0);
     folder_buttons.disabled = vec![false, selected.is_none(), folders.is_empty()];
@@ -1448,8 +1542,18 @@ fn demo_values() -> PrefsValues {
 }
 
 /// Snapshot data from the application: two devices (placeholders), shared
-/// mode, file types not registered.
+/// mode (the application's own text for it, in the interface language), file
+/// types not registered.
 fn demo_info() -> AppInfo {
+    use crate::audio::output::{DeviceFormat, OutFormat};
+    let shared = crate::app::model::Model {
+        device: Some(DeviceFormat::shared(OutFormat {
+            rate: 44_100,
+            channels: 2,
+            mask: 0,
+        })),
+        ..Default::default()
+    };
     AppInfo {
         devices: vec![
             DeviceInfo {
@@ -1461,7 +1565,7 @@ fn demo_info() -> AppInfo {
                 name: "Headphones (USB Audio Device)".into(),
             },
         ],
-        bit_perfect: "Bit-perfect: no (shared mode)".into(),
+        bit_perfect: shared.bit_perfect_text(false),
         file_types: Some(false),
     }
 }
@@ -1512,7 +1616,7 @@ fn demo_shortcuts(page: &mut ShortcutsPage, variant: &str) -> Result<(), String>
                 false,
             );
             if let Some(stop) = Chord::parse("Ctrl+Alt+S") {
-                page.set_failures(vec![(stop, "already in use by another program".into())]);
+                page.set_failures(vec![(stop, crate::app::hotkeys::IN_USE.into())]);
             }
         }
         other => return Err(format!("unknown keyboard shortcuts state {other:?}")),
@@ -1546,6 +1650,7 @@ fn demo_integrations(no_key: bool) -> (integ::Values, integ::Status) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::draw::W_REGULAR;
 
     #[test]
     fn pages_are_in_readme_order() {
@@ -1579,5 +1684,68 @@ mod tests {
         let v = demo_values();
         let info = demo_info();
         assert_eq!(pages::device_index(&v, &info), 1);
+        // The application's text for shared mode (unit tests run in English).
+        assert_eq!(info.bit_perfect, "Bit-perfect: no (shared mode)");
+    }
+
+    /// The page list shows the English names in English (the names the
+    /// command line takes) and a translation of each in Turkish.
+    #[test]
+    fn page_titles_are_translated() {
+        for (i, name) in PAGES.iter().enumerate() {
+            assert_eq!(page_title(Lang::En, i), *name);
+            let tr = page_title(Lang::Tr, i);
+            assert!(!tr.is_empty() && !tr.starts_with("prefs."), "{name}");
+        }
+        assert_eq!(page_title(Lang::Tr, GENERAL), "Genel");
+        assert_eq!(
+            page_title(Lang::Tr, SHORTCUTS),
+            "Klavye k\u{0131}sayollar\u{0131}"
+        );
+        assert_eq!(page_title(Lang::En, PAGES.len()), "");
+    }
+
+    /// Every page name fits the page list, and the Library page's buttons and
+    /// texts fit the smallest window, in both languages (real UI font).
+    #[test]
+    fn page_list_and_library_fit_in_both_languages() {
+        use crate::i18n::{format, text_in};
+        let _com = crate::sys::com::ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        for lang in [Lang::En, Lang::Tr] {
+            for s in [1.0f32, 1.25, 1.5, 2.0] {
+                let m = |t: &str, w: u16| gfx.measure(t, font(s, w)).ceil() as i32;
+                let size = (px(640, s), px(480, s));
+                // Page list rows as painted: inside the frame, 6 px each side.
+                let room = px(LIST_W, s) - 2 - 2 * px(6, s);
+                for i in 0..PAGES.len() {
+                    let name = page_title(lang, i);
+                    assert!(m(name, W_REGULAR) <= room, "{lang:?} at {s}: {name}");
+                }
+                let content = content_rect(size, s);
+                let labels = [
+                    "prefs.library.add",
+                    "prefs.library.remove",
+                    "prefs.library.rescan",
+                ]
+                .map(|k| text_in(lang, k));
+                let gap = px(GAP, s);
+                let total: i32 = labels
+                    .iter()
+                    .map(|l| controls::button_width(&gfx, l, s) + gap)
+                    .sum();
+                assert!(total - gap <= content.w, "{lang:?} at {s}");
+                let watch = text_in(lang, "prefs.library.watch");
+                let check = px(controls::CHECK_BOX, s) + px(6, s);
+                assert!(check + m(watch, W_REGULAR) <= content.w, "{lang:?} at {s}");
+                let stats = format(
+                    text_in(lang, "prefs.library.stats"),
+                    &[("tracks", &"123,456"), ("albums", &"12,345")],
+                );
+                assert!(m(&stats, W_REGULAR) <= content.w, "{lang:?} at {s}");
+                let title = text_in(lang, "prefs.library.folders");
+                assert!(m(title, W_SEMIBOLD) <= content.w, "{lang:?} at {s}");
+            }
+        }
     }
 }

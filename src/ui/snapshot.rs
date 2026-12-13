@@ -244,9 +244,7 @@ fn render_with_menu(
     ctl.take_effects();
     match spec {
         MenuSpec::MenuBar(name) => {
-            let i = super::widgets::menubar::MENUS
-                .iter()
-                .position(|(l, _)| l.eq_ignore_ascii_case(name.trim()))
+            let i = super::widgets::menubar::index(name)
                 .or_else(|| name.trim().parse::<usize>().ok())
                 .unwrap_or(0);
             ctl.open_menubar(gfx, i, o.alt);

@@ -14,7 +14,8 @@ use crate::geom::{px, Rect};
 use crate::playlist::groups::RowAt;
 use crate::sys::d2d::Gfx;
 use crate::sys::window::{CursorKind, Mods, MouseButton};
-use crate::ui::draw::font;
+use crate::t;
+use crate::ui::draw::{font, W_REGULAR};
 use crate::ui::frame::{self, Frame};
 use crate::ui::hit::{Button, Hit, BUTTONS};
 use crate::ui::hittest::{hit_test, scroll_thumb};
@@ -290,6 +291,9 @@ pub struct Controller {
     context_tab: Option<usize>,
     rng: Rng,
     tooltip_on: bool,
+    /// Whole text of the clipped Properties panel cell under the mouse: its
+    /// tooltip (§18 "fixed-width fields: ellipsis + tooltip").
+    props_tip: Option<String>,
     /// Audio engine bridge (no backend in snapshots and window-logic tests).
     pub player: Player,
     /// The position timer runs (playing).
@@ -353,6 +357,7 @@ impl Controller {
             context_tab: None,
             rng: Rng::new(seed),
             tooltip_on: false,
+            props_tip: None,
             player: Player::new(None),
             position_timer: false,
             renaming: None,
@@ -595,20 +600,76 @@ impl Controller {
 
     fn tooltip_text(&self, h: Hit) -> Option<String> {
         match h {
-            Hit::Volume | Hit::VolumeIcon => Some(gain::format_volume_tooltip(self.m.volume_db)),
+            Hit::Volume | Hit::VolumeIcon => Some(volume_tooltip(self.m.volume_db)),
             Hit::Button(i) => BUTTONS.get(i).map(|b| {
                 match b {
-                    Button::Stop => "Stop",
-                    Button::Play => "Play",
-                    Button::Pause => "Pause",
-                    Button::Previous => "Previous",
-                    Button::Next => "Next",
-                    Button::Random => "Random",
+                    Button::Stop => t!("controller.tip_stop"),
+                    Button::Play => t!("controller.tip_play"),
+                    Button::Pause => t!("controller.tip_pause"),
+                    Button::Previous => t!("controller.tip_previous"),
+                    Button::Next => t!("controller.tip_next"),
+                    Button::Random => t!("controller.tip_random"),
                 }
                 .to_string()
             }),
+            Hit::Props => self.props_tip.clone(),
             _ => None,
         }
+    }
+
+    /// The Properties panel rows of the selection (layout A, as painted).
+    fn props_rows(&self) -> Vec<props::PropRow> {
+        self.m
+            .active_playlist()
+            .map(|p| {
+                let tracks: Vec<&crate::library::track::TrackInfo> = p
+                    .selected()
+                    .into_iter()
+                    .filter_map(|i| p.items.get(i))
+                    .filter_map(|id| self.m.track(*id).map(|t| t.as_ref()))
+                    .collect();
+                props::rows(&tracks)
+            })
+            .unwrap_or_default()
+    }
+
+    /// The whole text of the Properties panel cell at (`x`, `y`) when it is drawn
+    /// clipped (with an ellipsis), else `None`.
+    fn props_tip_at(&self, gfx: &Gfx, x: i32, y: i32) -> Option<String> {
+        let a = self.f.a.as_ref()?;
+        if !a.props.contains(x, y) {
+            return None;
+        }
+        let s = self.u.scale;
+        let measure = |t: &str| gfx.measure(t, font(s, W_REGULAR)).ceil() as i32;
+        props::clipped_text_at(
+            a.props,
+            &self.props_rows(),
+            self.u.props_scroll,
+            s,
+            (x, y),
+            &measure,
+        )
+    }
+
+    /// Hover at (`x`, `y`). Inside the Properties panel the tooltip follows the
+    /// cell: another clipped cell starts the delay over, an unclipped one hides it.
+    fn hover_at(&mut self, gfx: &Gfx, x: i32, y: i32) {
+        let h = hit_test(&self.m, &self.u, &self.f, x, y);
+        let tip = if h == Hit::Props {
+            self.props_tip_at(gfx, x, y)
+        } else {
+            None
+        };
+        if tip != self.props_tip {
+            self.props_tip = tip;
+            if h == Hit::Props && self.u.hover == Hit::Props {
+                self.hide_tooltip();
+                let delay = self.props_tip.as_ref().map(|_| TOOLTIP_DELAY_MS);
+                self.fx.timers.push((TIMER_TOOLTIP, delay));
+            }
+        }
+        self.set_hover(h);
     }
 
     fn show_tooltip(&mut self, h: Hit) {
@@ -770,14 +831,14 @@ impl Controller {
             Drag::MenuPress => return,
             Drag::None => {}
         }
-        let h = hit_test(&self.m, &self.u, &self.f, x, y);
-        self.set_hover(h);
+        self.hover_at(gfx, x, y);
     }
 
     pub fn mouse_leave(&mut self) {
         if self.drag == Drag::None && self.menu.is_none() {
             self.set_hover(Hit::None);
         }
+        self.props_tip = None;
         self.hide_tooltip();
         self.fx.timers.push((TIMER_TOOLTIP, None));
     }
@@ -1119,7 +1180,7 @@ impl Controller {
         self.fx.cursor = Some(Self::cursor_for(h));
     }
 
-    pub fn wheel(&mut self, _gfx: &Gfx, delta: i32, x: i32, y: i32, _mods: Mods) {
+    pub fn wheel(&mut self, gfx: &Gfx, delta: i32, x: i32, y: i32, _mods: Mods) {
         if self.menu.is_some() {
             return;
         }
@@ -1168,8 +1229,7 @@ impl Controller {
             _ => {}
         }
         // Rows moved under the cursor.
-        let h = hit_test(&self.m, &self.u, &self.f, x, y);
-        self.set_hover(h);
+        self.hover_at(gfx, x, y);
     }
 
     fn props_max_scroll(&self) -> i32 {
@@ -1177,19 +1237,7 @@ impl Controller {
             return 0;
         };
         let s = self.u.scale;
-        let n = self
-            .m
-            .active_playlist()
-            .map(|p| {
-                let tracks: Vec<&crate::library::track::TrackInfo> = p
-                    .selected()
-                    .into_iter()
-                    .filter_map(|i| p.items.get(i))
-                    .filter_map(|id| self.m.track(*id).map(|t| t.as_ref()))
-                    .collect();
-                props::rows(&tracks).len()
-            })
-            .unwrap_or(0) as i32;
+        let n = self.props_rows().len() as i32;
         let view = a.props.h - 2 - px(props::HEADER_H, s);
         (n * px(props::ROW_H, s) - view).max(0)
     }
@@ -1209,6 +1257,11 @@ impl Controller {
                 self.fx.timers.push((TIMER_TOOLTIP, None));
                 if self.menu.is_none() && self.drag == Drag::None {
                     let h = self.u.hover;
+                    if h == Hit::Props {
+                        // The selection or the scroll position may have changed.
+                        let (x, y) = self.mouse;
+                        self.props_tip = self.props_tip_at(gfx, x, y);
+                    }
                     self.show_tooltip(h);
                 }
             }
@@ -2293,7 +2346,7 @@ impl Controller {
                     .as_deref()
                     .and_then(|p| p.file_stem())
                     .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Playlist".to_string());
+                    .unwrap_or_else(|| t!("controller.playlist").to_string());
                 self.new_playlist(gfx, &name, ids);
             }
             AddMode::Add | AddMode::Enqueue | AddMode::Open => {
@@ -2482,7 +2535,7 @@ impl Controller {
                     self.set_active_tab(gfx, i);
                 }
             }
-            Cmd::NewPlaylist => self.new_playlist(gfx, "New Playlist", Vec::new()),
+            Cmd::NewPlaylist => self.new_playlist(gfx, t!("controller.new_playlist"), Vec::new()),
             Cmd::Lyrics => {
                 if self.u.layout == LayoutKind::Advanced {
                     self.u.b.lyrics_visible = !self.u.b.lyrics_visible;
@@ -2526,6 +2579,18 @@ pub fn menubar_mnemonic(c: char) -> Option<usize> {
     })
 }
 
+/// Tooltip of the volume slider (§7.3) in the interface language: `Volume:
+/// -2.9 dB` (one decimal, never `-0.0`, like `gain::format_volume_tooltip`) or
+/// `Volume: muted`.
+fn volume_tooltip(db: f32) -> String {
+    if db.is_nan() || db == f32::NEG_INFINITY {
+        return t!("controller.volume_muted").to_string();
+    }
+    let rounded = (db * 10.0).round() / 10.0;
+    let shown = if rounded == 0.0 { 0.0 } else { rounded };
+    t!("controller.volume", db = format!("{shown:.1}"))
+}
+
 /// "New Playlist", "New Playlist (2)", …
 fn unique_name(m: &Model, base: &str) -> String {
     let taken = |n: &str| m.playlists.iter().any(|p| p.name == n);
@@ -2552,6 +2617,130 @@ pub fn paint_menus(c: &crate::sys::d2d::Canvas, ctl: &Controller) {
             &l.layout,
             l.hot,
             om.stack.keyboard || ctl.u.mnemonics,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{self, Lang};
+    use crate::sys::com::ComGuard;
+    use crate::ui::theme::SystemTheme;
+
+    fn controller(gfx: &Gfx) -> Controller {
+        let m = Model::demo(PlayStatus::Playing);
+        let u = UiState::new(ThemeMode::Light, SystemTheme::default());
+        let mut c = Controller::new(m, u);
+        c.layout(gfx, 1280, 769);
+        c.take_effects();
+        c
+    }
+
+    fn shown_tooltip(fx: &Effects) -> Option<&str> {
+        match &fx.tooltip {
+            Some(Some(t)) => Some(t.text.as_str()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn clipped_property_cells_get_a_tooltip() {
+        let _com = ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        let mut c = controller(&gfx);
+        // One selected track whose title is wider than the value column.
+        let long = "A title far too long for the value column of the Properties panel";
+        let pl = c.m.active;
+        let id = {
+            let p = &mut c.m.playlists[pl];
+            p.clear_selection();
+            p.set_selected(0, true);
+            p.items[0]
+        };
+        let mut t = (**c.m.track(id).expect("track")).clone();
+        t.title = long.to_string();
+        c.m.store.upsert(t);
+        let r = c.f.a.as_ref().expect("layout A").props;
+        let i = c
+            .props_rows()
+            .iter()
+            .position(|row| matches!(row, props::PropRow::Field(_, v) if v == long))
+            .expect("title row") as i32;
+        let y = r.y + 1 + props::HEADER_H + i * props::ROW_H + props::ROW_H / 2;
+        let value_x = r.x + 1 + props::NAME_COL + 10;
+
+        // On the clipped value: the tooltip shows the whole text after the delay.
+        c.mouse_move(&gfx, value_x, y, Mods::NONE);
+        assert_eq!(c.u.hover, Hit::Props);
+        let fx = c.take_effects();
+        assert!(fx.timers.contains(&(TIMER_TOOLTIP, Some(TOOLTIP_DELAY_MS))));
+        c.timer(&gfx, TIMER_TOOLTIP);
+        assert_eq!(shown_tooltip(&c.take_effects()), Some(long));
+        // Moving inside the same cell keeps it.
+        c.mouse_move(&gfx, value_x + 4, y, Mods::NONE);
+        assert_eq!(c.take_effects().tooltip, None);
+
+        // The name of the row fits: the tooltip hides and its timer stops.
+        c.mouse_move(&gfx, r.x + 8, y, Mods::NONE);
+        let fx = c.take_effects();
+        assert_eq!(fx.tooltip, Some(None));
+        assert!(fx.timers.contains(&(TIMER_TOOLTIP, None)));
+        assert!(!fx.timers.contains(&(TIMER_TOOLTIP, Some(TOOLTIP_DELAY_MS))));
+
+        // Back on the value: the delay starts over.
+        c.mouse_move(&gfx, value_x, y, Mods::NONE);
+        let fx = c.take_effects();
+        assert!(fx.timers.contains(&(TIMER_TOOLTIP, Some(TOOLTIP_DELAY_MS))));
+        c.timer(&gfx, TIMER_TOOLTIP);
+        assert_eq!(shown_tooltip(&c.take_effects()), Some(long));
+
+        // Leaving the window hides it.
+        c.mouse_leave();
+        assert_eq!(c.take_effects().tooltip, Some(None));
+        assert_eq!(c.props_tip, None);
+    }
+
+    #[test]
+    fn volume_tooltip_keeps_the_english_format() {
+        for db in [
+            f32::NEG_INFINITY,
+            f32::NAN,
+            -60.0,
+            -12.5,
+            -2.94,
+            -2.95,
+            -0.04,
+            -0.0,
+            0.0,
+        ] {
+            assert_eq!(volume_tooltip(db), gain::format_volume_tooltip(db), "{db}");
+        }
+    }
+
+    #[test]
+    fn texts_in_turkish() {
+        let tr = |key: &'static str| i18n::text_in(Lang::Tr, key);
+        assert_eq!(
+            i18n::format(tr("controller.volume"), &[("db", &"-2.9")]),
+            "Ses düzeyi: -2.9 dB"
+        );
+        assert_eq!(tr("controller.volume_muted"), "Ses düzeyi: sessiz");
+        assert_eq!(tr("controller.library_search"), "Kitaplık araması");
+        assert_eq!(tr("controller.new_playlist"), "Yeni çalma listesi");
+        assert_eq!(
+            i18n::format(
+                tr("player.cannot_play"),
+                &[("name", &"a.flac"), ("reason", &tr("player.corrupt_data"))]
+            ),
+            "Çalınamıyor: a.flac (bozuk veri)"
+        );
+        assert_eq!(
+            i18n::format(
+                tr("player.bit_perfect_no"),
+                &[("reason", &tr("player.shared_mode"))]
+            ),
+            "Bit-perfect: hayır (paylaşılan mod)"
         );
     }
 }

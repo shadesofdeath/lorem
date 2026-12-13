@@ -18,6 +18,14 @@
 //! list; on a slider Left / Down and Right / Up move one step, Page Down / Up
 //! one page, Home / End to the ends. The wheel moves the slider under the mouse
 //! (else the focused one) one step a notch.
+//!
+//! Texts (§18): the rows hold locale keys (labels, titles, lines, button
+//! labels, cue banners, fixed combo entries); the texts built from the values
+//! get the language as an argument. A page reads every text in its language
+//! ([`FormPage::relabel`], the interface language when it is made) when it lays
+//! out and paints, so a language change is a relabel and a new layout — and the
+//! layout of either language can be computed without switching the process
+//! language (the tests do).
 
 use std::collections::BTreeSet;
 
@@ -25,6 +33,7 @@ use super::{style_edit, Env, PrefsCmd, PrefsValues};
 use crate::app::commands::Cmd;
 use crate::config::Settings;
 use crate::geom::{px, Rect};
+use crate::i18n::{self, Lang};
 use crate::sys::edit::Edit;
 use crate::sys::mmdevice::DeviceInfo;
 use crate::sys::window::{Mods, WindowId};
@@ -98,22 +107,34 @@ pub fn default_values() -> PrefsValues {
 
 pub type Getter<T> = fn(&PrefsValues) -> T;
 pub type Setter<T> = fn(&mut PrefsValues, T);
-/// Text built from the values and what the application reported.
-pub type TextFn = fn(&PrefsValues, &AppInfo) -> String;
+/// Text in a language, built from the values and what the application
+/// reported.
+pub type TextFn = fn(Lang, &PrefsValues, &AppInfo) -> String;
+
+/// The text of locale key `key` in `lang` ("" stays "").
+pub fn text(lang: Lang, key: &'static str) -> &'static str {
+    if key.is_empty() {
+        ""
+    } else {
+        i18n::text_in(lang, key)
+    }
+}
 
 /// The entries of a combo.
 #[derive(Clone, Copy)]
 pub enum Choices {
+    /// Locale keys.
     Fixed(&'static [&'static str]),
-    /// Built from the values and the application's data (devices).
-    Dynamic(fn(&PrefsValues, &AppInfo) -> Vec<String>),
+    /// Built from the values and the application's data (devices), in a
+    /// language.
+    Dynamic(fn(Lang, &PrefsValues, &AppInfo) -> Vec<String>),
 }
 
 impl Choices {
-    pub fn labels(&self, v: &PrefsValues, info: &AppInfo) -> Vec<String> {
+    pub fn labels(&self, lang: Lang, v: &PrefsValues, info: &AppInfo) -> Vec<String> {
         match self {
-            Choices::Fixed(l) => l.iter().map(|s| s.to_string()).collect(),
-            Choices::Dynamic(f) => f(v, info),
+            Choices::Fixed(keys) => keys.iter().map(|k| text(lang, k).to_string()).collect(),
+            Choices::Dynamic(f) => f(lang, v, info),
         }
     }
 }
@@ -137,8 +158,8 @@ pub struct Slider {
     pub page: i32,
     pub get: Getter<i32>,
     pub set: Setter<i32>,
-    /// The value label (`+1.5 dB`).
-    pub text: fn(i32) -> String,
+    /// The value label in a language (`+1.5 dB`, `Off`).
+    pub text: fn(Lang, i32) -> String,
 }
 
 impl Slider {
@@ -198,14 +219,14 @@ impl Slider {
 pub struct TextBox {
     /// Control id (`Event::Command` notifications).
     pub id: u16,
-    /// Grey text while empty.
+    /// Grey text while empty (locale key, "" for none).
     pub cue: &'static str,
     pub limit: usize,
     /// Width (96 DPI); 0 fills the row up to [`TEXT_W`].
     pub width: i32,
-    /// Text after the box (`MB`).
+    /// Text after the box: a unit (`MB`), shown as it is in every language.
     pub unit: &'static str,
-    /// A push button after the box (Browse…).
+    /// A push button after the box (Browse…): its label's locale key.
     pub button: Option<(&'static str, PrefsCmd)>,
     pub get: fn(&PrefsValues) -> String,
     /// The text was edited (a text that is not valid keeps the old value).
@@ -225,17 +246,22 @@ pub enum Kind {
     Combo(Combo),
     Slider(Slider),
     Text(TextBox),
-    /// Push buttons that act at once.
+    /// Push buttons that act at once (label locale keys).
     Buttons(&'static [(&'static str, PrefsCmd)]),
     /// A read-only value.
     Info(TextFn),
-    /// A playlist group header drawn from the values (Display › Grouping).
-    Preview(Getter<String>),
+    /// A playlist group header drawn from the values (Display › Grouping);
+    /// `empty`: the locale key of the text shown for an empty title.
+    Preview {
+        title: Getter<String>,
+        empty: &'static str,
+    },
 }
 
 pub struct Row {
-    /// The label column text (combos, sliders, text boxes, previews; info and
-    /// button rows when not empty), a checkbox's text, a title or a line.
+    /// Locale key of the label column text (combos, sliders, text boxes,
+    /// previews; info and button rows when not empty), a checkbox's text, a
+    /// title or a line ("" for none).
     pub label: &'static str,
     pub kind: Kind,
     /// Enabled while this returns true (`None`: always).
@@ -315,8 +341,9 @@ impl Row {
         Row::new(label, Kind::Info(text))
     }
 
-    pub fn preview(label: &'static str, text: Getter<String>) -> Row {
-        Row::new(label, Kind::Preview(text))
+    /// A group header preview; `empty` is shown (secondary) for no title.
+    pub fn preview(label: &'static str, empty: &'static str, title: Getter<String>) -> Row {
+        Row::new(label, Kind::Preview { title, empty })
     }
 
     pub fn enabled_if(mut self, f: Getter<bool>) -> Row {
@@ -351,10 +378,15 @@ impl Row {
         self.enabled.is_none_or(|f| f(v))
     }
 
+    /// The label (title, line, checkbox text) in `lang`.
+    pub fn label_in(&self, lang: Lang) -> &'static str {
+        text(lang, self.label)
+    }
+
     /// The label goes in the label column.
     fn uses_column(&self) -> bool {
         match self.kind {
-            Kind::Combo(_) | Kind::Slider(_) | Kind::Text(_) | Kind::Preview(_) => true,
+            Kind::Combo(_) | Kind::Slider(_) | Kind::Text(_) | Kind::Preview { .. } => true,
             Kind::Info(_) | Kind::Buttons(_) => !self.label.is_empty(),
             Kind::Title | Kind::Line | Kind::Check { .. } => false,
         }
@@ -365,7 +397,7 @@ impl Row {
         match &self.kind {
             Kind::Title | Kind::Line | Kind::Info(_) => LINE_H,
             Kind::Check { .. } => CHECK_ROW,
-            Kind::Combo(_) | Kind::Slider(_) | Kind::Preview(_) => CONTROL_H,
+            Kind::Combo(_) | Kind::Slider(_) | Kind::Preview { .. } => CONTROL_H,
             Kind::Text(b) if b.button.is_some() => BUTTON_H,
             Kind::Text(_) => EDIT_H,
             Kind::Buttons(_) => BUTTON_H,
@@ -431,6 +463,8 @@ struct RowLayout {
 /// A page of rows: layout, text boxes and mouse state.
 pub struct FormPage {
     rows: Vec<Row>,
+    /// The language the texts are read in (§18).
+    lang: Lang,
     l: Vec<RowLayout>,
     edits: Vec<Option<Edit>>,
     hover: Option<Target>,
@@ -445,11 +479,13 @@ pub struct FormPage {
 }
 
 impl FormPage {
-    /// The page without text boxes (snapshot mode, tests).
+    /// The page without text boxes (snapshot mode, tests), in the interface
+    /// language.
     pub fn new(rows: Vec<Row>) -> FormPage {
         let n = rows.len();
         FormPage {
             rows,
+            lang: i18n::lang(),
             l: vec![RowLayout::default(); n],
             edits: (0..n).map(|_| None).collect(),
             hover: None,
@@ -464,8 +500,14 @@ impl FormPage {
         &self.rows
     }
 
+    /// The language the page reads its texts in.
+    pub fn lang(&self) -> Lang {
+        self.lang
+    }
+
     /// Creates the page's text boxes in `win` (hidden), filled from `v`.
     pub fn attach(&mut self, win: WindowId, env: &Env, scale: f32, v: &PrefsValues) {
+        let lang = self.lang;
         for (row, slot) in self.rows.iter().zip(self.edits.iter_mut()) {
             let Kind::Text(b) = &row.kind else {
                 continue;
@@ -475,7 +517,7 @@ impl FormPage {
                     style_edit(&mut e, win, env.t, scale, env.t.control_bg);
                     e.set_limit(b.limit);
                     if !b.cue.is_empty() {
-                        e.set_cue(b.cue);
+                        e.set_cue(text(lang, b.cue));
                     }
                     e.set_text(&(b.get)(v));
                     e.show(false);
@@ -499,8 +541,25 @@ impl FormPage {
         }
     }
 
-    /// Lays the rows out in `area`; `measure` gives a text's width in pixels.
+    /// The interface language changed (§18): the texts are read in `lang` from
+    /// now on and the text boxes get their cue banners (native texts set at
+    /// creation) anew. Lay the page out again afterwards: the label column
+    /// and the buttons follow their texts.
+    pub fn relabel(&mut self, lang: Lang) {
+        self.lang = lang;
+        for (row, e) in self.rows.iter().zip(&self.edits) {
+            if let (Kind::Text(b), Some(e)) = (&row.kind, e) {
+                if !b.cue.is_empty() {
+                    e.set_cue(text(lang, b.cue));
+                }
+            }
+        }
+    }
+
+    /// Lays the rows out in `area` with the texts of the page's language;
+    /// `measure` gives a text's width in pixels.
     pub fn layout(&mut self, measure: &dyn Fn(&str, u16) -> i32, area: Rect, s: f32) {
+        let lang = self.lang;
         let gap = px(GAP, s);
         let group_gap = px(GROUP_GAP, s);
         let bgap = px(BUTTON_GAP, s);
@@ -509,12 +568,12 @@ impl FormPage {
             .rows
             .iter()
             .filter(|r| r.uses_column() && !r.label.is_empty())
-            .map(|r| measure(r.label, W_REGULAR))
+            .map(|r| measure(r.label_in(lang), W_REGULAR))
             .max()
             .map_or(0, |w| w + px(LABEL_GAP, s));
         let col_x = area.x + col;
-        let button_w = |label: &str| {
-            (measure(label, W_REGULAR) + 2 * px(BUTTON_PAD, s)).max(px(BUTTON_MIN_W, s))
+        let button_w = |key: &'static str| {
+            (measure(text(lang, key), W_REGULAR) + 2 * px(BUTTON_PAD, s)).max(px(BUTTON_MIN_W, s))
         };
         let mut y = area.y;
         for (i, row) in self.rows.iter().enumerate() {
@@ -541,7 +600,10 @@ impl FormPage {
                     right
                 }
                 Kind::Check { .. } => {
-                    let w = px(CHECK_BOX, s) + px(6, s) + measure(row.label, W_REGULAR) + px(2, s);
+                    let w = px(CHECK_BOX, s)
+                        + px(6, s)
+                        + measure(row.label_in(lang), W_REGULAR)
+                        + px(2, s);
                     rl.ctrl = Rect::new(x, y, w.min(right - x).max(0), h);
                     rl.ctrl.right()
                 }
@@ -552,7 +614,7 @@ impl FormPage {
                 Kind::Slider(sl) => {
                     let vw = [sl.min, sl.min + sl.step, sl.max]
                         .iter()
-                        .map(|&v| measure(&(sl.text)(v), W_REGULAR))
+                        .map(|&v| measure(&(sl.text)(lang, v), W_REGULAR))
                         .max()
                         .unwrap_or(0)
                         + px(4, s);
@@ -563,7 +625,7 @@ impl FormPage {
                     rl.value.right()
                 }
                 Kind::Text(b) => {
-                    let bw = b.button.as_ref().map_or(0, |(l, _)| button_w(l) + bgap);
+                    let bw = b.button.as_ref().map_or(0, |&(l, _)| button_w(l) + bgap);
                     let uw = if b.unit.is_empty() {
                         0
                     } else {
@@ -578,7 +640,7 @@ impl FormPage {
                         rl.value = Rect::new(e + bgap, y, uw - bgap, h);
                         e = rl.value.right();
                     }
-                    if let Some((l, _)) = &b.button {
+                    if let Some(&(l, _)) = b.button.as_ref() {
                         let r = Rect::new(e + bgap, y, button_w(l), h);
                         rl.buttons.push(r);
                         e = r.right();
@@ -587,14 +649,14 @@ impl FormPage {
                 }
                 Kind::Buttons(list) => {
                     let mut bx = cx;
-                    for (l, _) in list.iter() {
+                    for &(l, _) in list.iter() {
                         let w = button_w(l);
                         rl.buttons.push(Rect::new(bx, y, w, h));
                         bx += w + bgap;
                     }
                     rl.buttons.last().map_or(cx, |r| r.right())
                 }
-                Kind::Preview(_) => {
+                Kind::Preview { .. } => {
                     rl.ctrl = Rect::new(cx, y, px(TEXT_W, s).min(right - cx).max(0), h);
                     rl.ctrl.right()
                 }
@@ -650,7 +712,7 @@ impl FormPage {
                     }
                 }
                 Kind::Buttons(list) => out.extend((0..list.len()).map(|part| Target { row, part })),
-                Kind::Title | Kind::Line | Kind::Info(_) | Kind::Preview(_) => {}
+                Kind::Title | Kind::Line | Kind::Info(_) | Kind::Preview { .. } => {}
             }
         }
         out
@@ -817,9 +879,9 @@ impl FormPage {
                 if mods.any() {
                     return None;
                 }
-                let n = c.choices.labels(v, info).len();
+                let n = c.choices.labels(self.lang, v, info).len();
                 let next = combo_step((c.get)(v, info), n, vk)?;
-                Some(choose(r, next, v, info))
+                Some(choose(r, self.lang, next, v, info))
             }
             Kind::Slider(sl) if !mods.ctrl && !mods.alt => {
                 let next = sl.key((sl.get)(v), vk)?;
@@ -837,10 +899,10 @@ impl FormPage {
         let Kind::Combo(cb) = &r.kind else {
             return Effect::None;
         };
-        let labels = cb.choices.labels(v, info);
+        let labels = cb.choices.labels(self.lang, v, info);
         let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
         match type_ahead(&refs, Some((cb.get)(v, info)), c) {
-            Some(i) => choose(r, i, v, info),
+            Some(i) => choose(r, self.lang, i, v, info),
             None => Effect::None,
         }
     }
@@ -848,7 +910,7 @@ impl FormPage {
     /// Entry `i` of the combo in `row` was picked from its list.
     pub fn choose(&mut self, row: usize, i: usize, v: &mut PrefsValues, info: &AppInfo) -> Effect {
         match self.rows.get(row) {
-            Some(r) if r.is_enabled(v) => choose(r, i, v, info),
+            Some(r) if r.is_enabled(v) => choose(r, self.lang, i, v, info),
             _ => Effect::None,
         }
     }
@@ -861,7 +923,7 @@ impl FormPage {
         let cur = (c.get)(v, info);
         let items = c
             .choices
-            .labels(v, info)
+            .labels(self.lang, v, info)
             .iter()
             .enumerate()
             .filter_map(|(i, label)| {
@@ -908,7 +970,7 @@ impl FormPage {
                 .iter()
                 .position(|b| b.contains(x, y))
                 .map(|part| Target { row, part }),
-            Kind::Title | Kind::Line | Kind::Info(_) | Kind::Preview(_) => None,
+            Kind::Title | Kind::Line | Kind::Info(_) | Kind::Preview { .. } => None,
         }
     }
 
@@ -976,7 +1038,7 @@ impl FormPage {
                 *hover = Some(t);
                 (t, Effect::Redraw, true)
             }
-            Kind::Title | Kind::Line | Kind::Info(_) | Kind::Preview(_) => return None,
+            Kind::Title | Kind::Line | Kind::Info(_) | Kind::Preview { .. } => return None,
         })
     }
 
@@ -1063,16 +1125,18 @@ impl FormPage {
         set_slider(sl, val, v)
     }
 
-    /// Draws the page.
+    /// Draws the page (texts in the page's language).
     pub fn paint(&self, cx: &Ctx, p: &FormPaint) {
         let t = cx.t;
+        let lang = self.lang;
         for (i, (r, rl)) in self.rows.iter().zip(&self.l).enumerate() {
             let enabled = r.is_enabled(p.values);
             let fg = if enabled { t.text } else { t.text_disabled };
             let target = Target::row(i);
             let focused = p.focus == Some(target);
-            if r.uses_column() && !r.label.is_empty() {
-                cx.text(r.label, rl.label, fg);
+            let label = r.label_in(lang);
+            if r.uses_column() && !label.is_empty() {
+                cx.text(label, rl.label, fg);
             }
             let line_color = if r.secondary && enabled {
                 t.text_secondary
@@ -1080,13 +1144,13 @@ impl FormPage {
                 fg
             };
             match &r.kind {
-                Kind::Title => cx.c.text(r.label, rl.ctrl, &cx.style_w(t.text, W_SEMIBOLD)),
-                Kind::Line => cx.text(r.label, rl.ctrl, line_color),
+                Kind::Title => cx.c.text(label, rl.ctrl, &cx.style_w(t.text, W_SEMIBOLD)),
+                Kind::Line => cx.text(label, rl.ctrl, line_color),
                 Kind::Check { get, .. } => {
                     controls::draw_checkbox(
                         cx,
                         rl.ctrl,
-                        r.label,
+                        label,
                         CheckLook {
                             checked: get(p.values),
                             hover: self.hover == Some(target),
@@ -1096,7 +1160,7 @@ impl FormPage {
                     );
                 }
                 Kind::Combo(c) => {
-                    let labels = c.choices.labels(p.values, p.info);
+                    let labels = c.choices.labels(lang, p.values, p.info);
                     let text = labels
                         .get((c.get)(p.values, p.info))
                         .map_or("", String::as_str);
@@ -1115,7 +1179,7 @@ impl FormPage {
                 Kind::Slider(sl) => {
                     let val = (sl.get)(p.values);
                     self.paint_slider(cx, rl.ctrl, sl.frac(val), i, enabled, p.cues && focused);
-                    cx.c.text(&(sl.text)(val), rl.value, &cx.style(fg).tnum(true));
+                    cx.c.text(&(sl.text)(lang, val), rl.value, &cx.style(fg).tnum(true));
                 }
                 Kind::Text(b) => {
                     let edit = self.edits.get(i).and_then(Option::as_ref);
@@ -1123,27 +1187,31 @@ impl FormPage {
                     controls::draw_edit_frame(cx, rl.ctrl, has_focus);
                     if p.texts {
                         let er = controls::edit_child_rect(rl.ctrl, cx.s).inset(0, 0, 0, cx.px(3));
-                        let text = (b.get)(p.values);
-                        if text.is_empty() {
-                            cx.text(b.cue, er, t.text_secondary);
+                        let value = (b.get)(p.values);
+                        if value.is_empty() {
+                            cx.text(text(lang, b.cue), er, t.text_secondary);
                         } else {
-                            cx.text(&text, er, fg);
+                            cx.text(&value, er, fg);
                         }
                     }
                     if !b.unit.is_empty() {
                         cx.text(b.unit, rl.value, fg);
                     }
-                    if let (Some((label, _)), Some(br)) = (&b.button, rl.buttons.first()) {
-                        self.paint_button(cx, *br, label, Target { row: i, part: 1 }, p, enabled);
+                    if let (Some(&(key, _)), Some(br)) = (b.button.as_ref(), rl.buttons.first()) {
+                        let bt = Target { row: i, part: 1 };
+                        self.paint_button(cx, *br, text(lang, key), bt, p, enabled);
                     }
                 }
                 Kind::Buttons(list) => {
-                    for (k, ((label, _), br)) in list.iter().zip(&rl.buttons).enumerate() {
-                        self.paint_button(cx, *br, label, Target { row: i, part: k }, p, enabled);
+                    for (k, (&(key, _), br)) in list.iter().zip(&rl.buttons).enumerate() {
+                        let bt = Target { row: i, part: k };
+                        self.paint_button(cx, *br, text(lang, key), bt, p, enabled);
                     }
                 }
-                Kind::Info(f) => cx.text(&f(p.values, p.info), rl.ctrl, line_color),
-                Kind::Preview(f) => paint_preview(cx, rl.ctrl, &f(p.values)),
+                Kind::Info(f) => cx.text(&f(lang, p.values, p.info), rl.ctrl, line_color),
+                Kind::Preview { title, empty } => {
+                    paint_preview(cx, rl.ctrl, &title(p.values), text(lang, empty))
+                }
             }
             if let Some(note) = r.note {
                 let color = if enabled {
@@ -1151,7 +1219,7 @@ impl FormPage {
                 } else {
                     t.text_disabled
                 };
-                cx.text(&note(p.values, p.info), rl.note, color);
+                cx.text(&note(lang, p.values, p.info), rl.note, color);
             }
         }
     }
@@ -1216,6 +1284,93 @@ impl FormPage {
     }
 }
 
+#[cfg(test)]
+impl FormPage {
+    /// After [`FormPage::layout`] in `area` with `measure`: every text of the
+    /// page (in its language) that would not fit where it is drawn — cut off
+    /// with an ellipsis, or overlapping the control after it — described for
+    /// a test failure. Values and application data come from `v` and `info`.
+    pub fn cut_texts(
+        &self,
+        measure: &dyn Fn(&str, u16) -> i32,
+        area: Rect,
+        s: f32,
+        v: &PrefsValues,
+        info: &AppInfo,
+    ) -> Vec<String> {
+        let lang = self.lang;
+        let right = area.right();
+        let mut out = Vec::new();
+        let cut = |what: &str, text: &str, weight: u16, room: i32| {
+            let w = measure(text, weight);
+            (w > room).then(|| format!("{what} {text:?}: {w} > {room}"))
+        };
+        for (r, rl) in self.rows.iter().zip(&self.l) {
+            let label = r.label_in(lang);
+            if r.uses_column() && !label.is_empty() {
+                out.extend(cut("label", label, W_REGULAR, rl.label.w));
+            }
+            match &r.kind {
+                Kind::Title => out.extend(cut("title", label, W_SEMIBOLD, rl.ctrl.w)),
+                Kind::Line => out.extend(cut("line", label, W_REGULAR, rl.ctrl.w)),
+                Kind::Info(f) => out.extend(cut("info", &f(lang, v, info), W_REGULAR, rl.ctrl.w)),
+                Kind::Check { .. } => {
+                    let room = rl.ctrl.w - px(CHECK_BOX, s) - px(6, s);
+                    out.extend(cut("checkbox", label, W_REGULAR, room));
+                }
+                Kind::Combo(c) => {
+                    // As `controls::draw_combo` places its text.
+                    let room = rl.ctrl.w - px(6, s) - px(3, s) - px(16, s);
+                    for entry in c.choices.labels(lang, v, info) {
+                        out.extend(cut("combo entry", &entry, W_REGULAR, room));
+                    }
+                }
+                Kind::Slider(sl) => {
+                    if rl.ctrl.w < px(60, s) || rl.value.right() > right {
+                        out.push(format!("slider {label:?} squeezed"));
+                    }
+                    for x in [sl.min, sl.min + sl.step, sl.max, (sl.get)(v)] {
+                        let value = (sl.text)(lang, x);
+                        out.extend(cut("slider value", &value, W_REGULAR, rl.value.w));
+                    }
+                }
+                Kind::Text(b) => {
+                    if rl.ctrl.w < px(40, s) {
+                        out.push(format!("text box {label:?} squeezed"));
+                    }
+                    let room = controls::edit_child_rect(rl.ctrl, s).w - px(3, s);
+                    out.extend(cut("cue", text(lang, b.cue), W_REGULAR, room));
+                    if !b.unit.is_empty() {
+                        out.extend(cut("unit", b.unit, W_REGULAR, rl.value.w));
+                    }
+                }
+                Kind::Buttons(_) => {}
+                Kind::Preview { empty, .. } => {
+                    // As `paint_preview` places its text.
+                    let room = rl.ctrl.w - 2 - px(13, s);
+                    out.extend(cut("preview", text(lang, empty), W_REGULAR, room));
+                }
+            }
+            let last_button = match &r.kind {
+                Kind::Buttons(list) => list.last().map(|&(k, _)| k),
+                Kind::Text(b) => b.button.as_ref().map(|&(k, _)| k),
+                _ => None,
+            };
+            if let (Some(key), Some(b)) = (last_button, rl.buttons.last()) {
+                if b.right() > right {
+                    let label = text(lang, key);
+                    out.push(format!("button {label:?}: {} > {right}", b.right()));
+                }
+            }
+            if let Some(note) = r.note {
+                let note = note(lang, v, info);
+                out.extend(cut("note", &note, W_REGULAR, rl.note.w));
+            }
+        }
+        out
+    }
+}
+
 /// How a page is drawn.
 pub struct FormPaint<'a> {
     pub values: &'a PrefsValues,
@@ -1233,8 +1388,9 @@ pub struct FormPaint<'a> {
 }
 
 /// A group header as the playlist draws it in layout A (Semibold title, then
-/// a `line` to the right edge) inside a `surface` box.
-fn paint_preview(cx: &Ctx, r: Rect, title: &str) {
+/// a `line` to the right edge) inside a `surface` box; `empty` (secondary)
+/// when there is no title.
+fn paint_preview(cx: &Ctx, r: Rect, title: &str, empty: &str) {
     let t = cx.t;
     cx.c.fill(r, t.surface);
     cx.c.frame(r, t.line, 1);
@@ -1247,7 +1403,7 @@ fn paint_preview(cx: &Ctx, r: Rect, title: &str) {
         inner.h,
     );
     if title.trim().is_empty() {
-        cx.text("No grouping", text_r, t.text_secondary);
+        cx.text(empty, text_r, t.text_secondary);
         return;
     }
     cx.c.text(title, text_r, &cx.style_w(t.text, W_SEMIBOLD));
@@ -1257,11 +1413,11 @@ fn paint_preview(cx: &Ctx, r: Rect, title: &str) {
     }
 }
 
-fn choose(r: &Row, i: usize, v: &mut PrefsValues, info: &AppInfo) -> Effect {
+fn choose(r: &Row, lang: Lang, i: usize, v: &mut PrefsValues, info: &AppInfo) -> Effect {
     let Kind::Combo(c) = &r.kind else {
         return Effect::None;
     };
-    if i >= c.choices.labels(v, info).len() {
+    if i >= c.choices.labels(lang, v, info).len() {
         return Effect::None;
     }
     let mut next = v.clone();
@@ -1466,7 +1622,7 @@ mod tests {
                     page: 30,
                     get: |v| (v.settings.playback.rg_preamp_db * 10.0).round() as i32,
                     set: |v, x| v.settings.playback.rg_preamp_db = x as f32 / 10.0,
-                    text: |x| format!("{x}"),
+                    text: |_, x| format!("{x}"),
                 },
             )
             .enabled_if(|v| v.settings.playback.replaygain != ReplayGainMode::Off),
@@ -1488,7 +1644,7 @@ mod tests {
                     set: |v, s| v.settings.lyrics.global_folder = s.trim().to_string(),
                 },
             ),
-            Row::info("", |_, i| i.bit_perfect.clone()),
+            Row::info("", |_, _, i| i.bit_perfect.clone()),
         ]
     }
 
@@ -1555,7 +1711,7 @@ mod tests {
             page: 30,
             get: |_| 0,
             set: |_, _| {},
-            text: |x| x.to_string(),
+            text: |_, x| x.to_string(),
         }
     }
 

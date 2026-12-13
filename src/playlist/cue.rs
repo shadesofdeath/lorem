@@ -74,11 +74,12 @@ pub enum CueError {
     NoTrack,
 }
 
+/// The message in the interface language (§18).
 impl fmt::Display for CueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            CueError::NoFile => "the CUE sheet has no FILE entry",
-            CueError::NoTrack => "the CUE sheet has no TRACK entry",
+            CueError::NoFile => crate::t!("playlist_io.cue_no_file"),
+            CueError::NoTrack => crate::t!("playlist_io.cue_no_track"),
         })
     }
 }

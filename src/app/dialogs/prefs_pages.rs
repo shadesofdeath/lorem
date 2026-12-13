@@ -3,13 +3,18 @@
 //! Album Art, Radio and Advanced. Every row reads and writes the §17.1 keys of
 //! [`crate::config::Settings`] (or the two `state.toml` values of
 //! [`PrefsValues`]); buttons that act at once send a [`PrefsCmd`].
+//!
+//! Labels, titles, buttons and fixed combo entries are locale keys of the
+//! `[prefs.*]` sections (§18), read by the page in its language; the texts
+//! built from the values take the language as an argument.
 
-use super::prefs_form::{AppInfo, Choices, Row, Slider, TextBox, CHECK_INDENT};
+use super::prefs_form::{text, AppInfo, Choices, Row, Slider, TextBox, CHECK_INDENT};
 use super::{PrefsCmd, PrefsValues};
 use crate::config::settings::{
     limits, Language, Layout, LyricsAlign, LyricsFont, OutputSettings, Render, ReplayGainMode,
     Theme, TreeView,
 };
+use crate::i18n::Lang;
 use crate::library::track::TrackInfo;
 use crate::util::log::Level;
 
@@ -19,28 +24,58 @@ pub const LYRICS_FOLDER_ID: u16 = 281;
 pub const ART_CACHE_ID: u16 = 282;
 
 /// General › Rendering: the renderer is chosen when the program starts.
-pub const RESTART_NOTE: &str = "Applies after restart";
+pub const RESTART_NOTE: &str = "prefs.general.restart_note";
 /// Output › Device: a stored device that is not connected now.
-pub const UNAVAILABLE_DEVICE: &str = "Unavailable device";
+pub const UNAVAILABLE_DEVICE: &str = "prefs.output.unavailable";
+/// Output › Device: the default device, followed when it changes.
+const FOLLOW_DEFAULT: &str = "prefs.output.follow_default";
+/// A crossfade or fade of zero.
+const OFF: &str = "prefs.playback.off";
 
-const LANGUAGES: &[&str] = &["Auto", "English", "T\u{00FC}rk\u{00E7}e"];
+/// General › Language: Auto (translated), then every language by its own name
+/// in every interface language (as Windows lists them), in the order of
+/// [`Language::ALL`].
+const AUTO: &str = "prefs.general.auto";
+const LANGUAGE_NAMES: [&str; 2] = ["English", "T\u{00FC}rk\u{00E7}e"];
 /// The View › Layout names.
-const LAYOUTS: &[&str] = &["Classic", "Advanced"];
-const THEMES: &[&str] = &["System", "Light", "Dark"];
-const RENDERS: &[&str] = &["Auto", "Hardware", "Software"];
-const FONT_SIZES: &[&str] = &["Small", "Medium", "Large"];
+const LAYOUTS: &[&str] = &["prefs.general.classic", "prefs.general.advanced"];
+const THEMES: &[&str] = &[
+    "prefs.general.system",
+    "prefs.general.light",
+    "prefs.general.dark",
+];
+const RENDERS: &[&str] = &[
+    "prefs.general.auto",
+    "prefs.general.hardware",
+    "prefs.general.software",
+];
+const FONT_SIZES: &[&str] = &[
+    "prefs.display.small",
+    "prefs.display.medium",
+    "prefs.display.large",
+];
 /// The lyrics panel aligns left or centred (§13.4).
-const ALIGNS: &[&str] = &["Left", "Center"];
+const ALIGNS: &[&str] = &["prefs.display.left", "prefs.display.center"];
 /// The library tree's grouping names (`library::tree::View::label`, in the
 /// order of [`TreeView::ALL`]).
 const TREE_VIEWS: &[&str] = &[
-    "Artist \u{203A} Album",
-    "Genre \u{203A} Artist \u{203A} Album",
-    "Year \u{203A} Album",
-    "Folder",
+    "prefs.display.view_artist_album",
+    "prefs.display.view_genre_artist_album",
+    "prefs.display.view_year_album",
+    "prefs.display.view_folder",
 ];
-const RG_MODES: &[&str] = &["Off", "Track", "Album", "Smart"];
-const LOG_LEVELS: &[&str] = &["Error", "Warn", "Info", "Debug"];
+const RG_MODES: &[&str] = &[
+    "prefs.playback.off",
+    "prefs.playback.track",
+    "prefs.playback.album",
+    "prefs.playback.smart",
+];
+const LOG_LEVELS: &[&str] = &[
+    "prefs.advanced.error",
+    "prefs.advanced.warn",
+    "prefs.advanced.info",
+    "prefs.advanced.debug",
+];
 const LEVELS: [Level; 4] = [Level::Error, Level::Warn, Level::Info, Level::Debug];
 
 /// Index of `v` in `all` (0 when missing).
@@ -67,18 +102,18 @@ pub fn db_text(t: i32) -> String {
 }
 
 /// `Off`, `2.5 s`.
-pub fn crossfade_text(t: i32) -> String {
+pub fn crossfade_text(lang: Lang, t: i32) -> String {
     if t <= 0 {
-        "Off".into()
+        text(lang, OFF).into()
     } else {
         format!("{:.1} s", t as f32 / 10.0)
     }
 }
 
 /// `Off`, `150 ms`.
-pub fn fade_text(ms: i32) -> String {
+pub fn fade_text(lang: Lang, ms: i32) -> String {
     if ms <= 0 {
-        "Off".into()
+        text(lang, OFF).into()
     } else {
         format!("{ms} ms")
     }
@@ -97,57 +132,64 @@ fn rg_on(v: &PrefsValues) -> bool {
     v.settings.playback.replaygain != ReplayGainMode::Off
 }
 
+/// General › Language entries (see [`LANGUAGE_NAMES`]).
+pub fn language_names(lang: Lang, _: &PrefsValues, _: &AppInfo) -> Vec<String> {
+    let mut names = vec![text(lang, AUTO).to_string()];
+    names.extend(LANGUAGE_NAMES.iter().map(|n| n.to_string()));
+    names
+}
+
 /// General: language, layout, theme, renderer; tray; file types; updates.
 pub fn general() -> Vec<Row> {
     vec![
-        Row::title("Interface"),
-        Row::combo(
-            "Language:",
-            LANGUAGES,
+        Row::title("prefs.general.interface"),
+        Row::combo_with(
+            "prefs.general.language",
+            Choices::Dynamic(language_names),
             |v, _| index_of(Language::ALL, &v.settings.general.language),
             |v, _, i| {
                 v.settings.general.language = pick(Language::ALL, i, v.settings.general.language)
             },
         ),
         Row::combo(
-            "Layout:",
+            "prefs.general.layout",
             LAYOUTS,
             |v, _| index_of(Layout::ALL, &v.settings.general.layout),
             |v, _, i| v.settings.general.layout = pick(Layout::ALL, i, v.settings.general.layout),
         ),
         Row::combo(
-            "Theme:",
+            "prefs.general.theme",
             THEMES,
             |v, _| index_of(Theme::ALL, &v.settings.general.theme),
             |v, _, i| v.settings.general.theme = pick(Theme::ALL, i, v.settings.general.theme),
         ),
         Row::combo(
-            "Rendering:",
+            "prefs.general.rendering",
             RENDERS,
             |v, _| index_of(Render::ALL, &v.settings.general.render),
             |v, _, i| v.settings.general.render = pick(Render::ALL, i, v.settings.general.render),
         )
-        .note(|_, _| RESTART_NOTE.into()),
-        Row::title("System tray"),
+        .note(|lang, _, _| text(lang, RESTART_NOTE).into()),
+        Row::title("prefs.general.tray"),
         Row::check(
-            "Minimize to tray",
+            "prefs.general.minimize_to_tray",
             |v| v.settings.general.minimize_to_tray,
             |v, on| v.settings.general.minimize_to_tray = on,
         ),
         Row::check(
-            "Close to tray",
+            "prefs.general.close_to_tray",
             |v| v.settings.general.close_to_tray,
             |v, on| v.settings.general.close_to_tray = on,
         ),
-        Row::title("File types"),
+        Row::title("prefs.general.file_types"),
         Row::buttons(&[
-            ("Register file types", PrefsCmd::RegisterFileTypes),
-            ("Unregister", PrefsCmd::UnregisterFileTypes),
+            ("prefs.general.register", PrefsCmd::RegisterFileTypes),
+            ("prefs.general.unregister", PrefsCmd::UnregisterFileTypes),
         ])
-        .note(|_, info| file_types_text(info.file_types).into()),
-        Row::title("Updates"),
+        .note(|lang, _, info| file_types_text(lang, info.file_types).into()),
+        Row::title("prefs.general.updates"),
         Row::check(
-            "Check for updates",
+            "prefs.general.check_updates",
             |v| v.settings.general.check_updates,
             |v, on| v.settings.general.check_updates = on,
         ),
@@ -155,10 +197,10 @@ pub fn general() -> Vec<Row> {
 }
 
 /// General › File types state.
-pub fn file_types_text(registered: Option<bool>) -> &'static str {
+pub fn file_types_text(lang: Lang, registered: Option<bool>) -> &'static str {
     match registered {
-        Some(true) => "Registered",
-        Some(false) => "Not registered",
+        Some(true) => text(lang, "prefs.general.registered"),
+        Some(false) => text(lang, "prefs.general.not_registered"),
         None => "",
     }
 }
@@ -200,12 +242,12 @@ pub fn group_preview(format: &str) -> String {
 /// Display: grouping (with preview), cursor; lyrics font and alignment; tree.
 pub fn display() -> Vec<Row> {
     vec![
-        Row::title("Playlist"),
+        Row::title("prefs.display.playlist"),
         Row::text(
-            "Grouping:",
+            "prefs.display.grouping",
             TextBox {
                 id: GROUPING_ID,
-                cue: "No grouping",
+                cue: "prefs.display.no_grouping",
                 limit: 512,
                 width: 0,
                 unit: "",
@@ -214,17 +256,17 @@ pub fn display() -> Vec<Row> {
                 set: |v, s| v.settings.display.group_format = s.to_string(),
             },
         ),
-        Row::preview("Preview:", |v| {
+        Row::preview("prefs.display.preview", "prefs.display.no_grouping", |v| {
             group_preview(&v.settings.display.group_format)
         }),
         Row::check(
-            "Cursor follows playback",
+            "prefs.display.cursor_follows",
             |v| v.settings.display.cursor_follows_playback,
             |v, on| v.settings.display.cursor_follows_playback = on,
         ),
-        Row::title("Lyrics"),
+        Row::title("prefs.display.lyrics"),
         Row::combo(
-            "Font size:",
+            "prefs.display.font_size",
             FONT_SIZES,
             |v, _| index_of(LyricsFont::ALL, &v.settings.display.lyrics_font),
             |v, _, i| {
@@ -233,7 +275,7 @@ pub fn display() -> Vec<Row> {
             },
         ),
         Row::combo(
-            "Alignment:",
+            "prefs.display.alignment",
             ALIGNS,
             |v, _| usize::from(v.settings.display.lyrics_align == LyricsAlign::Center),
             |v, _, i| {
@@ -244,9 +286,9 @@ pub fn display() -> Vec<Row> {
                 }
             },
         ),
-        Row::title("Library"),
+        Row::title("prefs.display.library"),
         Row::combo(
-            "Tree view:",
+            "prefs.display.tree_view",
             TREE_VIEWS,
             |v, _| index_of(TreeView::ALL, &v.settings.display.tree_view),
             |v, _, i| {
@@ -264,16 +306,16 @@ fn preamp(get: fn(&PrefsValues) -> i32, set: fn(&mut PrefsValues, i32)) -> Slide
         page: 30,
         get,
         set,
-        text: db_text,
+        text: |_, t| db_text(t),
     }
 }
 
 /// Playback: ReplayGain; crossfade and fades; resume and Stop after current.
 pub fn playback() -> Vec<Row> {
     vec![
-        Row::title("ReplayGain"),
+        Row::title("prefs.playback.replaygain"),
         Row::combo(
-            "Mode:",
+            "prefs.playback.mode",
             RG_MODES,
             |v, _| index_of(ReplayGainMode::ALL, &v.settings.playback.replaygain),
             |v, _, i| {
@@ -282,7 +324,7 @@ pub fn playback() -> Vec<Row> {
             },
         ),
         Row::slider(
-            "Preamp with RG info:",
+            "prefs.playback.preamp_rg",
             preamp(
                 |v| tenths(v.settings.playback.rg_preamp_db),
                 |v, x| v.settings.playback.rg_preamp_db = x as f32 / 10.0,
@@ -290,7 +332,7 @@ pub fn playback() -> Vec<Row> {
         )
         .enabled_if(rg_on),
         Row::slider(
-            "Preamp without RG info:",
+            "prefs.playback.preamp_no_rg",
             preamp(
                 |v| tenths(v.settings.playback.rg_preamp_untagged_db),
                 |v, x| v.settings.playback.rg_preamp_untagged_db = x as f32 / 10.0,
@@ -298,14 +340,14 @@ pub fn playback() -> Vec<Row> {
         )
         .enabled_if(rg_on),
         Row::check(
-            "Prevent clipping",
+            "prefs.playback.prevent_clipping",
             |v| v.settings.playback.rg_prevent_clipping,
             |v, on| v.settings.playback.rg_prevent_clipping = on,
         )
         .enabled_if(rg_on),
-        Row::title("Transitions"),
+        Row::title("prefs.playback.transitions"),
         Row::slider(
-            "Crossfade:",
+            "prefs.playback.crossfade",
             Slider {
                 min: tenths(limits::CROSSFADE_S.0),
                 max: tenths(limits::CROSSFADE_S.1),
@@ -318,13 +360,13 @@ pub fn playback() -> Vec<Row> {
         ),
         // `crossfade_same_album` off: consecutive tracks of one album stay gapless.
         Row::check(
-            "Crossfade between tracks of the same album",
+            "prefs.playback.same_album",
             |v| v.settings.playback.crossfade_same_album,
             |v, on| v.settings.playback.crossfade_same_album = on,
         )
         .enabled_if(|v| v.settings.playback.crossfade_s > 0.0),
         Row::slider(
-            "Pause and stop fade:",
+            "prefs.playback.fade",
             Slider {
                 min: limits::FADE_MS.0 as i32,
                 max: limits::FADE_MS.1 as i32,
@@ -335,14 +377,14 @@ pub fn playback() -> Vec<Row> {
                 text: fade_text,
             },
         ),
-        Row::title("Behavior"),
+        Row::title("prefs.playback.behavior"),
         Row::check(
-            "Resume playback on startup",
+            "prefs.playback.resume",
             |v| v.settings.playback.resume,
             |v, on| v.settings.playback.resume = on,
         ),
         Row::check(
-            "Keep \u{201C}Stop after current\u{201D} on after it stops",
+            "prefs.playback.keep_stop_after_current",
             |v| v.keep_stop_after_current,
             |v, on| v.keep_stop_after_current = on,
         ),
@@ -351,11 +393,11 @@ pub fn playback() -> Vec<Row> {
 
 /// Output › Device entries: Follow default, the devices, and the stored
 /// device when it is not connected.
-pub fn device_names(v: &PrefsValues, info: &AppInfo) -> Vec<String> {
-    let mut names = vec!["Follow default".to_string()];
+pub fn device_names(lang: Lang, v: &PrefsValues, info: &AppInfo) -> Vec<String> {
+    let mut names = vec![text(lang, FOLLOW_DEFAULT).to_string()];
     names.extend(info.devices.iter().map(|d| d.name.clone()));
     if device_missing(v, info) {
-        names.push(UNAVAILABLE_DEVICE.into());
+        names.push(text(lang, UNAVAILABLE_DEVICE).into());
     }
     names
 }
@@ -387,10 +429,11 @@ pub fn set_device(v: &mut PrefsValues, info: &AppInfo, i: usize) {
     }
 }
 
-/// Output › the bit-perfect line.
-pub fn bit_perfect_text(info: &AppInfo) -> String {
+/// Output › the bit-perfect line (the application's text,
+/// `Model::bit_perfect_text`, once it has sent one).
+pub fn bit_perfect_text(lang: Lang, info: &AppInfo) -> String {
     if info.bit_perfect.is_empty() {
-        "Bit-perfect: unknown".into()
+        text(lang, "prefs.output.bit_perfect_unknown").into()
     } else {
         info.bit_perfect.clone()
     }
@@ -399,21 +442,21 @@ pub fn bit_perfect_text(info: &AppInfo) -> String {
 /// Output: device, exclusive mode, buffer; the bit-perfect status.
 pub fn output() -> Vec<Row> {
     vec![
-        Row::title("Device"),
+        Row::title("prefs.output.device_group"),
         Row::combo_with(
-            "Device:",
+            "prefs.output.device",
             Choices::Dynamic(device_names),
             device_index,
             set_device,
         )
         .wide(),
         Row::check(
-            "Exclusive mode",
+            "prefs.output.exclusive",
             |v| v.settings.output.exclusive,
             |v, on| v.settings.output.exclusive = on,
         ),
         Row::slider(
-            "Buffer:",
+            "prefs.output.buffer",
             Slider {
                 min: limits::BUFFER_MS.0 as i32,
                 max: limits::BUFFER_MS.1 as i32,
@@ -421,27 +464,27 @@ pub fn output() -> Vec<Row> {
                 page: 50,
                 get: |v| v.settings.output.buffer_ms as i32,
                 set: |v, x| v.settings.output.buffer_ms = x.max(0) as u32,
-                text: ms_text,
+                text: |_, ms| ms_text(ms),
             },
         ),
-        Row::title("Signal path"),
-        Row::info("", |_, info| bit_perfect_text(info)),
+        Row::title("prefs.output.signal_path"),
+        Row::info("", |lang, _, info| bit_perfect_text(lang, info)),
     ]
 }
 
 /// DSP: equalizer on / off and its window; speed.
 pub fn dsp() -> Vec<Row> {
     vec![
-        Row::title("Equalizer"),
+        Row::title("prefs.dsp.equalizer"),
         Row::check(
-            "Enable equalizer",
+            "prefs.dsp.enable_equalizer",
             |v| v.settings.dsp.eq_enabled,
             |v, on| v.settings.dsp.eq_enabled = on,
         ),
-        Row::buttons(&[("Open equalizer\u{2026}", PrefsCmd::OpenEqualizer)]),
-        Row::title("Speed"),
+        Row::buttons(&[("prefs.dsp.open_equalizer", PrefsCmd::OpenEqualizer)]),
+        Row::title("prefs.dsp.speed_group"),
         Row::slider(
-            "Speed:",
+            "prefs.dsp.speed",
             Slider {
                 min: (limits::SPEED.0 * 100.0).round() as i32,
                 max: (limits::SPEED.1 * 100.0).round() as i32,
@@ -449,7 +492,7 @@ pub fn dsp() -> Vec<Row> {
                 page: 25,
                 get: |v| (v.settings.playback.speed * 100.0).round() as i32,
                 set: |v, x| v.settings.playback.speed = x as f32 / 100.0,
-                text: speed_text,
+                text: |_, p| speed_text(p),
             },
         ),
     ]
@@ -460,40 +503,39 @@ pub fn dsp() -> Vec<Row> {
 /// lyrics folder; the cache.
 pub fn lyrics() -> Vec<Row> {
     vec![
-        Row::title("Sources"),
-        Row::line("Lyrics are looked up in this order:").secondary(),
-        Row::line("1. Tags of the audio file").indent(CHECK_INDENT),
-        Row::line("2. A .lrc or .txt file next to it, then the global lyrics folder")
-            .indent(CHECK_INDENT),
-        Row::line("3. Lyrics cache").indent(CHECK_INDENT),
+        Row::title("prefs.lyrics.sources"),
+        Row::line("prefs.lyrics.order").secondary(),
+        Row::line("prefs.lyrics.source_tags").indent(CHECK_INDENT),
+        Row::line("prefs.lyrics.source_files").indent(CHECK_INDENT),
+        Row::line("prefs.lyrics.source_cache").indent(CHECK_INDENT),
         Row::check(
-            "4. LRCLIB (lrclib.net)",
+            "prefs.lyrics.lrclib",
             |v| v.settings.lyrics.lrclib,
             |v, on| v.settings.lyrics.lrclib = on,
         ),
         Row::check(
-            "Fetch the next track\u{2019}s lyrics in advance",
+            "prefs.lyrics.prefetch",
             |v| v.settings.lyrics.prefetch_next,
             |v, on| v.settings.lyrics.prefetch_next = on,
         )
         .indent(CHECK_INDENT)
         .enabled_if(|v| v.settings.lyrics.lrclib),
-        Row::title("Global lyrics folder"),
+        Row::title("prefs.lyrics.global_folder"),
         Row::text(
-            "Folder:",
+            "prefs.lyrics.folder",
             TextBox {
                 id: LYRICS_FOLDER_ID,
-                cue: "None",
+                cue: "prefs.lyrics.no_folder",
                 limit: 1024,
                 width: 0,
                 unit: "",
-                button: Some(("Browse\u{2026}", PrefsCmd::PickLyricsFolder)),
+                button: Some(("prefs.browse", PrefsCmd::PickLyricsFolder)),
                 get: |v| v.settings.lyrics.global_folder.clone(),
                 set: |v, s| v.settings.lyrics.global_folder = s.trim().to_string(),
             },
         ),
-        Row::title("Cache"),
-        Row::buttons(&[("Clear cache", PrefsCmd::ClearLyricsCache)]),
+        Row::title("prefs.cache"),
+        Row::buttons(&[("prefs.clear_cache", PrefsCmd::ClearLyricsCache)]),
     ]
 }
 
@@ -507,15 +549,15 @@ fn set_cache_mb(v: &mut PrefsValues, s: &str) {
 /// Album Art: online search; cache size and Clear cache.
 pub fn album_art() -> Vec<Row> {
     vec![
-        Row::title("Online"),
+        Row::title("prefs.art.online"),
         Row::check(
-            "Search for album art online",
+            "prefs.art.search_online",
             |v| v.settings.art.online,
             |v, on| v.settings.art.online = on,
         ),
-        Row::title("Cache"),
+        Row::title("prefs.cache"),
         Row::text(
-            "Cache size:",
+            "prefs.art.cache_size",
             TextBox {
                 id: ART_CACHE_ID,
                 cue: "",
@@ -527,36 +569,36 @@ pub fn album_art() -> Vec<Row> {
                 set: set_cache_mb,
             },
         )
-        .note(|_, _| "0 turns the cache off".into()),
-        Row::buttons(&[("Clear cache", PrefsCmd::ClearArtCache)]),
+        .note(|lang, _, _| text(lang, "prefs.art.cache_off_note").into()),
+        Row::buttons(&[("prefs.clear_cache", PrefsCmd::ClearArtCache)]),
     ]
 }
 
 /// Radio: clear the recently played stations; export the favorites.
 pub fn radio() -> Vec<Row> {
     vec![
-        Row::title("Recently played"),
-        Row::buttons(&[("Clear recently played", PrefsCmd::ClearRadioRecent)]),
-        Row::title("Favorites"),
-        Row::buttons(&[("Export favorites\u{2026}", PrefsCmd::ExportRadioFavorites)])
-            .note(|_, _| "Saved as an M3U8 playlist".into()),
+        Row::title("prefs.radio.recent"),
+        Row::buttons(&[("prefs.radio.clear_recent", PrefsCmd::ClearRadioRecent)]),
+        Row::title("prefs.radio.favorites"),
+        Row::buttons(&[("prefs.radio.export", PrefsCmd::ExportRadioFavorites)])
+            .note(|lang, _, _| text(lang, "prefs.radio.export_note").into()),
     ]
 }
 
 /// Advanced: log level; data folder; reset.
 pub fn advanced() -> Vec<Row> {
     vec![
-        Row::title("Logging"),
+        Row::title("prefs.advanced.logging"),
         Row::combo(
-            "Log level:",
+            "prefs.advanced.log_level",
             LOG_LEVELS,
             |v, _| index_of(&LEVELS, &v.log_level),
             |v, _, i| v.log_level = pick(&LEVELS, i, v.log_level),
         ),
-        Row::title("Data"),
-        Row::buttons(&[("Open data folder", PrefsCmd::OpenDataFolder)]),
-        Row::title("Reset"),
-        Row::buttons(&[("Reset all settings\u{2026}", PrefsCmd::ResetAllSettings)]),
+        Row::title("prefs.advanced.data"),
+        Row::buttons(&[("prefs.advanced.open_data_folder", PrefsCmd::OpenDataFolder)]),
+        Row::title("prefs.advanced.reset"),
+        Row::buttons(&[("prefs.advanced.reset_all", PrefsCmd::ResetAllSettings)]),
     ]
 }
 
@@ -565,6 +607,7 @@ mod tests {
     use super::super::prefs_form::{default_values, Effect, FormPage, Kind, Target};
     use super::*;
     use crate::geom::Rect;
+    use crate::i18n::text_in;
     use crate::sys::mmdevice::DeviceInfo;
     use crate::sys::window::Mods;
 
@@ -572,11 +615,28 @@ mod tests {
         s.chars().count() as i32 * 7
     }
 
+    /// The row whose English label is `label`.
     fn row_named(rows: &[Row], label: &str) -> usize {
         rows.iter()
-            .position(|r| r.label == label)
+            .position(|r| r.label_in(Lang::En) == label)
             .unwrap_or_else(|| panic!("row {label:?}"))
     }
+
+    /// A page's rows.
+    type Rows = fn() -> Vec<Row>;
+
+    /// Every settings page, by its English name.
+    const PAGES: [(&str, Rows); 9] = [
+        ("General", general),
+        ("Display", display),
+        ("Playback", playback),
+        ("Output", output),
+        ("DSP", dsp),
+        ("Lyrics", lyrics),
+        ("Album Art", album_art),
+        ("Radio", radio),
+        ("Advanced", advanced),
+    ];
 
     /// Picks entry `i` of the combo labelled `label` on a fresh page.
     fn choose(rows: fn() -> Vec<Row>, label: &str, i: usize, v: &mut PrefsValues, info: &AppInfo) {
@@ -601,7 +661,7 @@ mod tests {
         let f = FormPage::new(rows());
         let row = row_named(f.rows(), label);
         match &f.rows()[row].kind {
-            Kind::Slider(s) => ((s.get)(v), (s.text)((s.get)(v))),
+            Kind::Slider(s) => ((s.get)(v), (s.text)(Lang::En, (s.get)(v))),
             _ => panic!("slider {label:?}"),
         }
     }
@@ -653,15 +713,29 @@ mod tests {
         );
         let note = f.rows()[row].note.expect("note");
         let mut info = AppInfo::default();
-        assert_eq!(note(&v, &info), "");
+        assert_eq!(note(Lang::En, &v, &info), "");
         info.file_types = Some(true);
-        assert_eq!(note(&v, &info), "Registered");
+        assert_eq!(note(Lang::En, &v, &info), "Registered");
+        assert_eq!(note(Lang::Tr, &v, &info), "Kayıtlı");
         info.file_types = Some(false);
-        assert_eq!(note(&v, &info), "Not registered");
+        assert_eq!(note(Lang::En, &v, &info), "Not registered");
         let r = row_named(f.rows(), "Rendering:");
         assert_eq!(
-            f.rows()[r].note.map(|n| n(&v, &info)),
-            Some(RESTART_NOTE.into())
+            f.rows()[r].note.map(|n| n(Lang::En, &v, &info)),
+            Some("Applies after restart".into())
+        );
+        // The languages by their own names; Auto in the interface language.
+        assert_eq!(
+            language_names(Lang::En, &v, &info),
+            ["Auto", "English", "T\u{00FC}rk\u{00E7}e"]
+        );
+        assert_eq!(
+            language_names(Lang::Tr, &v, &info),
+            ["Otomatik", "English", "T\u{00FC}rk\u{00E7}e"]
+        );
+        assert_eq!(
+            language_names(Lang::En, &v, &info).len(),
+            Language::ALL.len()
         );
     }
 
@@ -694,8 +768,9 @@ mod tests {
         for (i, view) in crate::library::tree::View::ALL.iter().enumerate() {
             choose(display, "Tree view:", i, &mut v, &info);
             assert_eq!(v.settings.display.tree_view.as_str(), view.key());
-            assert_eq!(TREE_VIEWS[i], view.label());
+            assert_eq!(text_in(Lang::En, TREE_VIEWS[i]), view.label());
         }
+        assert_eq!(TREE_VIEWS.len(), TreeView::ALL.len());
     }
 
     #[test]
@@ -740,7 +815,9 @@ mod tests {
         key(playback, "Pause and stop fade:", VK_LEFT, &mut v);
         assert_eq!(v.settings.playback.fade_ms, 140);
         key(playback, "Pause and stop fade:", VK_HOME, &mut v);
-        assert_eq!(fade_text(0), "Off");
+        assert_eq!(fade_text(Lang::En, 0), "Off");
+        assert_eq!(fade_text(Lang::Tr, 0), "Kapalı");
+        assert_eq!(crossfade_text(Lang::Tr, 25), "2.5 s");
         toggle(playback, "Resume playback on startup", &mut v);
         assert!(!v.settings.playback.resume);
         let keep = "Keep \u{201C}Stop after current\u{201D} on after it stops";
@@ -791,7 +868,7 @@ mod tests {
             file_types: None,
         };
         assert_eq!(
-            device_names(&v, &info),
+            device_names(Lang::En, &v, &info),
             ["Follow default", "Speakers", "Headphones"]
         );
         assert_eq!(device_index(&v, &info), 0);
@@ -806,8 +883,8 @@ mod tests {
         // A stored device that is not connected: its own entry, kept when picked.
         v.settings.output.device = "{gone}".into();
         assert_eq!(
-            device_names(&v, &info).last().map(String::as_str),
-            Some(UNAVAILABLE_DEVICE)
+            device_names(Lang::En, &v, &info).last().map(String::as_str),
+            Some("Unavailable device")
         );
         assert_eq!(device_index(&v, &info), 3);
         choose(output, "Device:", 3, &mut v, &info);
@@ -819,9 +896,12 @@ mod tests {
         assert_eq!(v.settings.output.buffer_ms, 50);
         key(output, "Buffer:", VK_END, &mut v);
         assert_eq!(v.settings.output.buffer_ms, 500);
-        assert_eq!(bit_perfect_text(&info), "Bit-perfect: no (shared mode)");
         assert_eq!(
-            bit_perfect_text(&AppInfo::default()),
+            bit_perfect_text(Lang::En, &info),
+            "Bit-perfect: no (shared mode)"
+        );
+        assert_eq!(
+            bit_perfect_text(Lang::En, &AppInfo::default()),
             "Bit-perfect: unknown"
         );
     }
@@ -952,41 +1032,223 @@ mod tests {
         );
     }
 
+    /// The content area of the Preferences window of client size `size` (96
+    /// DPI) at `scale` (§7.7): right of the page list, above the bottom
+    /// buttons.
+    fn content(size: (i32, i32), scale: f32) -> Rect {
+        let p = |v| crate::geom::px(v, scale);
+        super::super::prefs::content_rect((p(size.0), p(size.1)), scale)
+    }
+
     #[test]
     fn every_page_fits_the_smallest_window() {
-        // Content area of the 640×480 window (§7.7): right of the page list,
-        // above the bottom buttons.
-        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
-            let p = |v| crate::geom::px(v, scale);
-            let row_y = p(480) - p(12) - p(23);
-            let area = Rect::new(
-                p(12) + p(180) + p(12),
-                p(12),
-                p(640) - p(12) - p(180) - p(12) - p(12),
-                row_y - 2 * p(12),
-            );
-            for (name, rows) in [
-                ("General", general as fn() -> Vec<Row>),
-                ("Display", display),
-                ("Playback", playback),
-                ("Output", output),
-                ("DSP", dsp),
-                ("Lyrics", lyrics),
-                ("Album Art", album_art),
-                ("Radio", radio),
-                ("Advanced", advanced),
-            ] {
-                let mut f = FormPage::new(rows());
-                let m = |s: &str, w: u16| (measure(s, w) as f32 * scale).round() as i32;
-                f.layout(&m, area, scale);
-                assert!(
-                    f.bottom() <= area.bottom(),
-                    "{name} at {scale}: {} > {}",
-                    f.bottom(),
-                    area.bottom()
+        // In both languages (§18): the page's own language, not the process
+        // one (tests run in parallel), and the label column as wide as the
+        // longest label of that language.
+        for lang in [Lang::En, Lang::Tr] {
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                let area = content((640, 480), scale);
+                assert_eq!(
+                    area.right(),
+                    crate::geom::px(640, scale) - crate::geom::px(12, scale)
                 );
+                for (name, rows) in PAGES {
+                    let mut f = FormPage::new(rows());
+                    f.relabel(lang);
+                    let m = |s: &str, w: u16| (measure(s, w) as f32 * scale).round() as i32;
+                    f.layout(&m, area, scale);
+                    assert!(
+                        f.bottom() <= area.bottom(),
+                        "{name} {lang:?} at {scale}: {} > {}",
+                        f.bottom(),
+                        area.bottom()
+                    );
+                    let v = default_values();
+                    let labels: Vec<String> = f
+                        .cut_texts(&m, area, scale, &v, &AppInfo::default())
+                        .into_iter()
+                        .filter(|c| c.starts_with("label "))
+                        .collect();
+                    assert!(labels.is_empty(), "{name} {lang:?} at {scale}: {labels:?}");
+                }
             }
         }
+    }
+
+    /// The layout follows the page's language: Turkish labels are measured,
+    /// not the English ones.
+    #[test]
+    fn the_label_column_follows_the_language() {
+        let area = content((720, 520), 1.0);
+        let mut en = FormPage::new(playback());
+        en.relabel(Lang::En);
+        en.layout(&measure, area, 1.0);
+        let mut tr = FormPage::new(playback());
+        tr.relabel(Lang::Tr);
+        tr.layout(&measure, area, 1.0);
+        assert_eq!(tr.lang(), Lang::Tr);
+        let row = row_named(en.rows(), "Mode:");
+        let widest = |lang: Lang| {
+            playback()
+                .iter()
+                .filter(|r| matches!(r.kind, Kind::Combo(_) | Kind::Slider(_)))
+                .map(|r| measure(r.label_in(lang), 400))
+                .max()
+                .unwrap_or(0)
+        };
+        assert_eq!(en.rect(row).x, area.x + widest(Lang::En) + 12);
+        assert_eq!(tr.rect(row).x, area.x + widest(Lang::Tr) + 12);
+        assert_ne!(widest(Lang::En), widest(Lang::Tr));
+    }
+
+    /// Demo data from the application for the text checks: two devices, a
+    /// stored one that is gone, file types in either state.
+    fn infos() -> Vec<AppInfo> {
+        let devices = vec![
+            DeviceInfo {
+                id: "{a}".into(),
+                name: "Speakers (High Definition Audio Device)".into(),
+            },
+            DeviceInfo {
+                id: "{b}".into(),
+                name: "Headphones (USB Audio Device)".into(),
+            },
+        ];
+        [None, Some(true), Some(false)]
+            .into_iter()
+            .map(|file_types| AppInfo {
+                devices: devices.clone(),
+                bit_perfect: String::new(),
+                file_types,
+            })
+            .collect()
+    }
+
+    /// Values that bring out every text: a stored device that is gone, a
+    /// grouping, a crossfade.
+    fn text_values() -> Vec<PrefsValues> {
+        let mut gone = default_values();
+        gone.settings.output.device = "{gone}".into();
+        gone.settings.playback.crossfade_s = 10.0;
+        gone.settings.lyrics.global_folder = "D:\\Lyrics".into();
+        gone.settings.display.group_format = String::new();
+        vec![default_values(), gone]
+    }
+
+    /// Every text a page shows, in `lang`: labels, entries, values, notes,
+    /// cue banners, button labels.
+    fn shown_texts(f: &FormPage, lang: Lang) -> Vec<String> {
+        let mut out = Vec::new();
+        for v in text_values() {
+            for info in infos() {
+                for r in f.rows() {
+                    out.push(r.label_in(lang).to_string());
+                    if let Some(note) = r.note {
+                        out.push(note(lang, &v, &info));
+                    }
+                    match &r.kind {
+                        Kind::Combo(c) => out.extend(c.choices.labels(lang, &v, &info)),
+                        Kind::Slider(s) => {
+                            for x in [s.min, s.min + s.step, s.max, (s.get)(&v)] {
+                                out.push((s.text)(lang, x));
+                            }
+                        }
+                        Kind::Text(b) => {
+                            out.push(text(lang, b.cue).into());
+                            out.extend(b.button.as_ref().map(|&(k, _)| text(lang, k).to_string()));
+                        }
+                        Kind::Buttons(list) => {
+                            out.extend(list.iter().map(|&(k, _)| text(lang, k).to_string()))
+                        }
+                        Kind::Info(i) => out.push(i(lang, &v, &info)),
+                        Kind::Preview { empty, .. } => out.push(text(lang, empty).into()),
+                        Kind::Title | Kind::Line | Kind::Check { .. } => {}
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Every key the pages use is in both locale files (they are read through
+    /// `i18n::text_in`, which the source scan of `i18n` does not see): a
+    /// missing one would show as the key itself.
+    #[test]
+    fn every_text_of_the_pages_has_a_translation() {
+        let keys = [
+            RESTART_NOTE,
+            UNAVAILABLE_DEVICE,
+            FOLLOW_DEFAULT,
+            OFF,
+            AUTO,
+            "prefs.general.registered",
+            "prefs.general.not_registered",
+            "prefs.output.bit_perfect_unknown",
+            "prefs.art.cache_off_note",
+            "prefs.radio.export_note",
+        ];
+        for key in keys {
+            assert_ne!(text_in(Lang::En, key), key, "{key} missing in en.toml");
+            assert_ne!(text_in(Lang::Tr, key), key, "{key} missing in tr.toml");
+        }
+        for (name, rows) in PAGES {
+            let f = FormPage::new(rows());
+            for lang in [Lang::En, Lang::Tr] {
+                for s in shown_texts(&f, lang) {
+                    assert!(!s.starts_with("prefs."), "{name} {lang:?}: key {s:?}");
+                }
+            }
+            // A Turkish text differs from the English one somewhere on every page.
+            assert_ne!(
+                shown_texts(&f, Lang::En),
+                shown_texts(&f, Lang::Tr),
+                "{name}"
+            );
+        }
+    }
+
+    /// Nothing is cut off or runs into the control after it, in either
+    /// language, with the real UI font: every page at the default and the
+    /// smallest window size, at the usual scales (§18, §7.7).
+    #[test]
+    fn every_text_fits_in_both_languages() {
+        let _com = crate::sys::com::ComGuard::mta();
+        let gfx = crate::sys::d2d::Gfx::new().expect("gfx");
+        let mut cut = Vec::new();
+        for lang in [Lang::En, Lang::Tr] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let m =
+                    |s: &str, w: u16| gfx.measure(s, crate::ui::draw::font(scale, w)).ceil() as i32;
+                for size in [(720, 520), (640, 480)] {
+                    let area = content(size, scale);
+                    for (name, rows) in PAGES {
+                        let mut f = FormPage::new(rows());
+                        f.relabel(lang);
+                        f.layout(&m, area, scale);
+                        for v in text_values() {
+                            for info in infos() {
+                                for c in f.cut_texts(&m, area, scale, &v, &info) {
+                                    let c = format!("{name} {lang:?} {size:?} at {scale}: {c}");
+                                    if !cut.contains(&c) {
+                                        cut.push(c);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cut.is_empty(), "{cut:#?}");
+        // The check itself finds texts that do not fit.
+        let m = |s: &str, w: u16| gfx.measure(s, crate::ui::draw::font(1.0, w)).ceil() as i32;
+        let narrow = Rect::new(0, 0, 300, 1000);
+        let mut f = FormPage::new(general());
+        f.relabel(Lang::Tr);
+        f.layout(&m, narrow, 1.0);
+        let v = default_values();
+        let found = f.cut_texts(&m, narrow, 1.0, &v, &AppInfo::default());
+        assert!(found.iter().any(|c| c.starts_with("note ")), "{found:?}");
     }
 
     #[test]

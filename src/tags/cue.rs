@@ -28,6 +28,7 @@
 use super::read;
 use crate::library::track::TrackInfo;
 use crate::playlist::cue::{self as sheet, CueFile, CueSheet, CueTrack, TrackRange};
+use crate::t;
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -53,10 +54,10 @@ pub fn is_cue(path: &Path) -> bool {
 pub fn read_sheet(path: &Path) -> Result<CueSheet, String> {
     let meta = std::fs::metadata(path).map_err(|e| io_reason(&e))?;
     if meta.is_dir() {
-        return Err("is a folder".into());
+        return Err(t!("player.is_folder").into());
     }
     if meta.len() > MAX_SHEET {
-        return Err("not a CUE sheet (file too large)".into());
+        return Err(t!("playlist_io.cue_too_large").into());
     }
     let bytes = std::fs::read(path).map_err(|e| io_reason(&e))?;
     let text = sheet::decode_bytes_with(&bytes, crate::sys::text::ansi_to_string);
@@ -93,7 +94,7 @@ pub fn expand_cue(cue: &Path) -> Result<Vec<TrackInfo>, String> {
     let s = read_sheet(cue)?;
     let (tracks, error) = build(&s, cue, None);
     if tracks.is_empty() {
-        return Err(error.unwrap_or_else(|| "the CUE sheet has no audio tracks".into()));
+        return Err(error.unwrap_or_else(|| t!("playlist_io.cue_no_audio").into()));
     }
     Ok(tracks)
 }
@@ -104,7 +105,7 @@ pub fn tracks_for_image(cue: &Path, image: &Path) -> Result<Vec<TrackInfo>, Stri
     let info = read::read(image)?;
     let (tracks, _) = build(&s, cue, Some((image, &info)));
     if tracks.is_empty() {
-        return Err("the CUE sheet has no tracks for this file".into());
+        return Err(t!("playlist_io.cue_no_tracks_for_file").into());
     }
     Ok(tracks)
 }
@@ -316,7 +317,7 @@ fn build(
                 },
             },
             (None, None) => {
-                error.get_or_insert_with(|| format!("image file not found: {}", file.path));
+                error.get_or_insert_with(|| t!("playlist_io.cue_image_missing", file = file.path));
                 None
             }
             (None, Some(_)) => None,
@@ -482,11 +483,12 @@ fn signature(path: &Path) -> (u64, i64) {
     (meta.len(), mtime)
 }
 
+/// Why a file cannot be read, in the interface language (§18).
 fn io_reason(e: &std::io::Error) -> String {
     match e.kind() {
-        std::io::ErrorKind::NotFound => "file not found",
-        std::io::ErrorKind::PermissionDenied => "access denied",
-        _ => "read error",
+        std::io::ErrorKind::NotFound => t!("error.file_not_found"),
+        std::io::ErrorKind::PermissionDenied => t!("player.access_denied"),
+        _ => t!("player.read_error"),
     }
     .to_string()
 }

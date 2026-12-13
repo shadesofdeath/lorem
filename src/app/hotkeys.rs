@@ -8,9 +8,28 @@ use crate::sys::hotkey::{
     self, HotkeyError, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
 };
 use crate::sys::window::WindowId;
+use crate::t;
 
 /// Id of the first registration (`WM_HOTKEY` wParam); one per binding after it.
 const FIRST_ID: i32 = 1;
+
+/// Why [`GlobalHotkeys::apply`] could not register a binding. Kept as these
+/// fixed English texts (with the chord, the failures go to the Preferences
+/// window and back); [`failure_message`] shows them in the interface language
+/// (§18). Any other reason is the system's own message, shown as it is.
+pub const DUPLICATE: &str = "assigned to another command too";
+pub const TOO_MANY: &str = "too many global shortcuts";
+pub const IN_USE: &str = "already in use by another program";
+
+/// A reason of [`GlobalHotkeys::apply`] in the interface language.
+pub fn reason_text(why: &str) -> &str {
+    match why {
+        DUPLICATE => t!("hotkeys.duplicate"),
+        TOO_MANY => t!("hotkeys.too_many"),
+        IN_USE => t!("hotkeys.in_use"),
+        other => other,
+    }
+}
 
 /// `RegisterHotKey` arguments of a chord: `MOD_*` flags (with `MOD_NOREPEAT`, so
 /// holding the keys does not repeat the command) and the virtual key.
@@ -96,7 +115,7 @@ impl<R: Registrar> GlobalHotkeys<R> {
         for (i, (chord, cmd)) in keys.global.iter().enumerate() {
             let seen = keys.global[..i].iter().any(|(c, _)| c == chord);
             if seen {
-                failed.push((*chord, "assigned to another command too".to_string()));
+                failed.push((*chord, DUPLICATE.to_string()));
                 continue;
             }
             let Some(id) = i32::try_from(i)
@@ -104,15 +123,13 @@ impl<R: Registrar> GlobalHotkeys<R> {
                 .and_then(|i| FIRST_ID.checked_add(i))
                 .filter(|&id| id <= hotkey::MAX_ID)
             else {
-                failed.push((*chord, "too many global shortcuts".to_string()));
+                failed.push((*chord, TOO_MANY.to_string()));
                 continue;
             };
             let (mods, vk) = hotkey_args(*chord);
             match self.reg.register(id, mods, vk) {
                 Ok(()) => self.active.push((id, *chord, *cmd)),
-                Err(HotkeyError::InUse) => {
-                    failed.push((*chord, "already in use by another program".to_string()))
-                }
+                Err(HotkeyError::InUse) => failed.push((*chord, IN_USE.to_string())),
                 Err(HotkeyError::Failed(why)) => failed.push((*chord, why)),
             }
         }
@@ -157,20 +174,19 @@ impl<R: Registrar> Drop for GlobalHotkeys<R> {
     }
 }
 
-/// Status bar text naming the shortcuts that could not be registered.
+/// Status bar text naming the shortcuts that could not be registered (also
+/// the shortcut editor's error line), in the interface language.
 pub fn failure_message(failed: &[(Chord, String)]) -> Option<String> {
     match failed {
         [] => None,
-        [(c, why)] => Some(format!(
-            "Global shortcut {} is not available: {why}",
-            c.label()
+        [(c, why)] => Some(t!(
+            "hotkeys.not_available",
+            chord = c.label(),
+            reason = reason_text(why)
         )),
         _ => {
             let names: Vec<String> = failed.iter().map(|(c, _)| c.label()).collect();
-            Some(format!(
-                "Global shortcuts not available: {}",
-                names.join(", ")
-            ))
+            Some(t!("hotkeys.not_available_many", chords = names.join(", ")))
         }
     }
 }
@@ -362,6 +378,29 @@ mod tests {
             ])
             .as_deref(),
             Some("Global shortcuts not available: Ctrl+Alt+P, Ctrl+Shift+F9")
+        );
+    }
+
+    /// The reasons are kept in English and shown translated (§18); the
+    /// system's own message stays as it is.
+    #[test]
+    fn reasons_have_translations() {
+        use crate::i18n::{text_in, Lang};
+        for (why, key) in [
+            (DUPLICATE, "hotkeys.duplicate"),
+            (TOO_MANY, "hotkeys.too_many"),
+            (IN_USE, "hotkeys.in_use"),
+        ] {
+            // Unit tests run in English (no test changes the process language).
+            assert_eq!(reason_text(why), why);
+            assert_eq!(text_in(Lang::En, key), why);
+            let tr = text_in(Lang::Tr, key);
+            assert!(tr != why && tr != key, "{key}");
+        }
+        assert_eq!(reason_text("Invalid parameter."), "Invalid parameter.");
+        assert_eq!(
+            text_in(Lang::Tr, "hotkeys.in_use"),
+            "ba\u{015F}ka bir program taraf\u{0131}ndan kullan\u{0131}l\u{0131}yor"
         );
     }
 }

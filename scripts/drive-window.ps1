@@ -84,6 +84,18 @@ public static class LoremDrive {
     }
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    public static IntPtr MainOf(uint pid) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p == pid) {
+                var sb = new StringBuilder(64); GetClassName(h, sb, 64);
+                if (sb.ToString() == "LoremMainWindow") { found = h; return false; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
     public static List<IntPtr> Popups(uint pid) {
         var list = new List<IntPtr>();
         EnumWindows((h, l) => {
@@ -151,7 +163,7 @@ try {
     $deadline = (Get-Date).AddSeconds(10)
     while ($hwnd -eq [IntPtr]::Zero -and (Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 100
-        $hwnd = [LoremDrive]::FindWindow("LoremMainWindow", [NullString]::Value)
+        $hwnd = [LoremDrive]::MainOf([uint32]$proc.Id)
     }
     if ($hwnd -eq [IntPtr]::Zero) { throw "main window not found" }
     $mainHwnd = $hwnd

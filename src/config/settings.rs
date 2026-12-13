@@ -7,6 +7,8 @@
 //! numbers out of range — are replaced or clamped with a short warning each.
 
 use super::file;
+use crate::i18n::{self, Lang};
+use crate::t;
 use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -544,12 +546,55 @@ impl<'de> Deserialize<'de> for Shortcuts {
     }
 }
 
+/// A problem [`Settings::load`] found, for the status bar. `config.toml` is read
+/// before the interface language is known, so the text is made when the warning
+/// is shown (`Display`, `String::from`), in the language of that moment (§18).
+/// Keys and values of the file stay as they are written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Warning {
+    /// `config_load.*` key of the text.
+    key: &'static str,
+    /// The values of the text's `{name}`s.
+    args: Vec<(&'static str, String)>,
+}
+
+impl Warning {
+    fn new(key: &'static str, args: &[(&'static str, &dyn fmt::Display)]) -> Warning {
+        Warning {
+            key,
+            args: args.iter().map(|(n, v)| (*n, v.to_string())).collect(),
+        }
+    }
+
+    /// The text in `lang`.
+    pub fn text_in(&self, lang: Lang) -> String {
+        let args: Vec<(&str, &dyn fmt::Display)> = self
+            .args
+            .iter()
+            .map(|(n, v)| (*n, v as &dyn fmt::Display))
+            .collect();
+        i18n::format(i18n::text_in(lang, self.key), &args)
+    }
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text_in(i18n::lang()))
+    }
+}
+
+impl From<Warning> for String {
+    fn from(w: Warning) -> String {
+        w.to_string()
+    }
+}
+
 /// What [`Settings::load`] found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoadResult {
     pub settings: Settings,
-    /// Short English messages for the status bar; empty for a clean file.
-    pub warnings: Vec<String>,
+    /// Short messages for the status bar; empty for a clean file.
+    pub warnings: Vec<Warning>,
     /// The caller should [`Settings::save`]: the file was missing, corrupt
     /// (now `config.toml.bak`) or lacked keys. Invalid values alone leave it
     /// `false`, so the user's text stays until they fix it or a setting
@@ -558,7 +603,7 @@ pub struct LoadResult {
 }
 
 impl LoadResult {
-    fn defaults(warnings: Vec<String>, needs_write: bool) -> LoadResult {
+    fn defaults(warnings: Vec<Warning>, needs_write: bool) -> LoadResult {
         LoadResult {
             settings: Settings::default(),
             warnings,
@@ -591,7 +636,8 @@ impl Settings {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return LoadResult::defaults(Vec::new(), true),
             Err(e) => {
-                let warning = format!("{name} could not be read ({e}); defaults used");
+                let warning =
+                    Warning::new("config_load.unreadable", &[("file", &name), ("error", &e)]);
                 return LoadResult::defaults(vec![warning], false);
             }
         };
@@ -602,12 +648,18 @@ impl Settings {
         match std::fs::rename(path, &bak) {
             Ok(()) => {
                 let bak_name = file::display_name(&bak, "config.toml.bak");
-                let warning = format!("{name} was invalid; defaults restored (backup: {bak_name})");
+                let warning = Warning::new(
+                    "config_load.invalid_restored",
+                    &[("file", &name), ("backup", &bak_name)],
+                );
                 LoadResult::defaults(vec![warning], true)
             }
             Err(e) => {
                 // Without a backup the file must not be overwritten.
-                let warning = format!("{name} was invalid; defaults used (backup failed: {e})");
+                let warning = Warning::new(
+                    "config_load.invalid_no_backup",
+                    &[("file", &name), ("error", &e)],
+                );
                 LoadResult::defaults(vec![warning], false)
             }
         }
@@ -628,11 +680,12 @@ impl Settings {
     /// Reads a `config.toml` that changed while Lorem runs (§17.1: the file is
     /// reloaded) like [`Settings::load`] reads one at start-up, except that the
     /// file is never touched: text that is not UTF-8 or not TOML is an `Err`
-    /// with a short reason (`line 3: …`), so the caller keeps its settings
-    /// while the user is still typing instead of replacing the file with
-    /// defaults.
+    /// with a short reason (`line 3: …`, in the interface language; toml's own
+    /// message stays English), so the caller keeps its settings while the user
+    /// is still typing instead of replacing the file with defaults.
     pub fn parse_edited(bytes: &[u8]) -> Result<LoadResult, String> {
-        let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_string())?;
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| t!("config_load.not_utf8").to_string())?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         match toml::from_str::<Table>(text) {
             Ok(doc) => Ok(Settings::from_table(doc)),
@@ -650,7 +703,11 @@ impl Settings {
                     .map(str::trim)
                     .filter(|l| !l.is_empty())
                     .collect();
-                Err(format!("line {line}: {}", message.join(", ")))
+                Err(t!(
+                    "config_load.line",
+                    line = line,
+                    message = message.join(", ")
+                ))
             }
         }
     }
@@ -666,9 +723,9 @@ impl Settings {
                 return true;
             }
             warnings.push(if value.is_table() {
-                format!("unknown section [{name}] ignored")
+                Warning::new("config_load.unknown_section", &[("name", &name)])
             } else {
-                format!("unknown setting {name} ignored")
+                Warning::new("config_load.unknown_setting", &[("name", &name)])
             });
             false
         });
@@ -679,7 +736,7 @@ impl Settings {
                     continue;
                 }
                 Some(section) if !section.is_table() => {
-                    warnings.push(format!("[{name}] is not a table; defaults used"));
+                    warnings.push(Warning::new("config_load.not_a_table", &[("name", name)]));
                     doc.remove(name);
                     needs_write = true;
                     continue;
@@ -700,7 +757,11 @@ impl Settings {
             section.retain(|key, _| {
                 let known = defaults.contains_key(key);
                 if !known {
-                    warnings.push(format!("unknown setting {name}.{key} ignored"));
+                    let setting = format!("{name}.{key}");
+                    warnings.push(Warning::new(
+                        "config_load.unknown_setting",
+                        &[("name", &setting)],
+                    ));
                 }
                 known
             });
@@ -719,9 +780,9 @@ impl Settings {
             Ok(settings) => settings,
             Err(e) => {
                 // Unreachable after `drop_invalid`; never overwrite the file then.
-                warnings.push(format!(
-                    "settings not applied ({}); defaults used",
-                    e.message()
+                warnings.push(Warning::new(
+                    "config_load.not_applied",
+                    &[("error", &e.message())],
                 ));
                 needs_write = false;
                 Settings::default()
@@ -730,9 +791,7 @@ impl Settings {
         settings.shortcuts.global.retain(|entry| {
             let ok = split_global(entry).is_some();
             if !ok {
-                warnings.push(format!(
-                    "shortcuts.global: \"{entry}\" is not \"Chord:command\"; ignored"
-                ));
+                warnings.push(Warning::new("config_load.bad_global", &[("entry", entry)]));
             }
             ok
         });
@@ -785,7 +844,7 @@ const RANGES: [Rule; 9] = [
 /// Clamps a numeric `section.key` into its range, keeping the TOML type of
 /// its `default` (integer keys are rounded). NaN takes the default; other
 /// types are left to the type check.
-fn clamp_number(doc: &mut Table, default: Option<&Value>, rule: Rule, warnings: &mut Vec<String>) {
+fn clamp_number(doc: &mut Table, default: Option<&Value>, rule: Rule, warnings: &mut Vec<Warning>) {
     let (section, key, (min, max)) = rule;
     let Some(value) = doc.get_mut(section).and_then(|s| s.get_mut(key)) else {
         return;
@@ -795,8 +854,9 @@ fn clamp_number(doc: &mut Table, default: Option<&Value>, rule: Rule, warnings: 
         Value::Float(f) => f,
         _ => return,
     };
+    let setting = format!("{section}.{key}");
     if x.is_nan() {
-        warnings.push(format!("{section}.{key}: not a number; default used"));
+        warnings.push(Warning::new("config_load.nan", &[("setting", &setting)]));
         if let Some(default) = default {
             *value = default.clone();
         }
@@ -804,11 +864,14 @@ fn clamp_number(doc: &mut Table, default: Option<&Value>, rule: Rule, warnings: 
     }
     let clamped = x.clamp(min, max);
     if clamped != x {
-        warnings.push(format!(
-            "{section}.{key} clamped to {} (range {} to {})",
-            fmt_num(clamped),
-            fmt_num(min),
-            fmt_num(max)
+        warnings.push(Warning::new(
+            "config_load.clamped",
+            &[
+                ("setting", &setting),
+                ("value", &fmt_num(clamped)),
+                ("min", &fmt_num(min)),
+                ("max", &fmt_num(max)),
+            ],
         ));
     }
     *value = match default {
@@ -819,7 +882,7 @@ fn clamp_number(doc: &mut Table, default: Option<&Value>, rule: Rule, warnings: 
 
 /// Clamps every `dsp.eq_bands_db` value and pads (with 0) or truncates the
 /// list to [`limits::EQ_BANDS`] values; a non-list is left to the type check.
-fn fix_bands(doc: &mut Table, warnings: &mut Vec<String>) {
+fn fix_bands(doc: &mut Table, warnings: &mut Vec<Warning>) {
     let Some(Value::Array(values)) = doc.get_mut("dsp").and_then(|s| s.get_mut("eq_bands_db"))
     else {
         return;
@@ -840,42 +903,46 @@ fn fix_bands(doc: &mut Table, warnings: &mut Vec<String>) {
         *value = Value::Float(c);
     }
     if invalid {
-        warnings.push("dsp.eq_bands_db: values that are not numbers set to 0".to_owned());
+        warnings.push(Warning::new("config_load.bands_nan", &[]));
     }
     if clamped {
-        warnings.push(format!(
-            "dsp.eq_bands_db values clamped (range {} to {})",
-            fmt_num(min),
-            fmt_num(max)
+        warnings.push(Warning::new(
+            "config_load.bands_clamped",
+            &[("min", &fmt_num(min)), ("max", &fmt_num(max))],
         ));
     }
     if values.len() != limits::EQ_BANDS {
-        warnings.push(format!(
-            "dsp.eq_bands_db: expected {} values, got {}",
-            limits::EQ_BANDS,
-            values.len()
+        warnings.push(Warning::new(
+            "config_load.bands_count",
+            &[("expected", &limits::EQ_BANDS), ("got", &values.len())],
         ));
         values.resize(limits::EQ_BANDS, Value::Float(0.0));
     }
 }
 
 /// The warning for a value that `file::drop_invalid` removed.
-fn invalid_value(schema: &Table, section: &str, key: Option<&str>, value: &Value) -> String {
+fn invalid_value(schema: &Table, section: &str, key: Option<&str>, value: &Value) -> Warning {
     let Some(key) = key else {
-        return format!("[{section}] is invalid; defaults used");
+        return Warning::new("config_load.section_invalid", &[("section", &section)]);
     };
-    let problem = match (schema.get(section).and_then(|s| s.get(key)), value) {
-        (None, _) => return format!("{section}.{key}: invalid value ignored"),
-        (Some(Value::String(_)), Value::String(s)) => format!("unknown value \"{s}\""),
-        (Some(Value::String(_)), _) => "expected text".to_owned(),
-        (Some(Value::Boolean(_)), v) if !v.is_bool() => "expected true or false".to_owned(),
-        (Some(Value::Integer(_) | Value::Float(_)), v) if !(v.is_integer() || v.is_float()) => {
-            "expected a number".to_owned()
+    let setting = format!("{section}.{key}");
+    let text = match (schema.get(section).and_then(|s| s.get(key)), value) {
+        (None, _) => "config_load.value_ignored",
+        (Some(Value::String(_)), Value::String(s)) => {
+            return Warning::new(
+                "config_load.unknown_value",
+                &[("setting", &setting), ("value", s)],
+            );
         }
-        (Some(Value::Array(_)), v) if !v.is_array() => "expected a list".to_owned(),
-        _ => "invalid value".to_owned(),
+        (Some(Value::String(_)), _) => "config_load.expected_text",
+        (Some(Value::Boolean(_)), v) if !v.is_bool() => "config_load.expected_bool",
+        (Some(Value::Integer(_) | Value::Float(_)), v) if !(v.is_integer() || v.is_float()) => {
+            "config_load.expected_number"
+        }
+        (Some(Value::Array(_)), v) if !v.is_array() => "config_load.expected_list",
+        _ => "config_load.invalid_value",
     };
-    format!("{section}.{key}: {problem}; default used")
+    Warning::new(text, &[("setting", &setting)])
 }
 
 /// A number as shown in warnings: whole numbers without a fraction, others
@@ -999,9 +1066,14 @@ client_id = ""
     }
 
     fn has_warning(r: &LoadResult, start: &str, part: &str) -> bool {
-        r.warnings
+        texts(r)
             .iter()
             .any(|w| w.starts_with(start) && w.contains(part))
+    }
+
+    /// The warnings as the status bar shows them (English in the tests).
+    fn texts(r: &LoadResult) -> Vec<String> {
+        r.warnings.iter().map(Warning::to_string).collect()
     }
 
     #[test]
@@ -1193,7 +1265,7 @@ client_id = ""
         let r = Settings::load(&path);
         assert_eq!(r.settings, Settings::default());
         assert_eq!(
-            r.warnings,
+            texts(&r),
             ["config.toml was invalid; defaults restored (backup: config.toml.bak)"]
         );
         assert!(r.needs_write);
@@ -1223,7 +1295,7 @@ client_id = ""
         let r = Settings::load(&path);
         assert_eq!(r.settings, Settings::default());
         assert_eq!(r.warnings.len(), 1);
-        assert!(r.warnings[0].starts_with("config.toml could not be read"));
+        assert!(texts(&r)[0].starts_with("config.toml could not be read"));
         assert!(!r.needs_write);
         assert!(path.is_dir() && !dir.path("config.toml.bak").exists());
     }
@@ -1319,7 +1391,7 @@ client_id = ""
         assert_eq!(s.display.tree_view, TreeView::ArtistAlbum);
         assert_eq!(s.playback.order, PlaybackOrder::Default);
         assert_eq!(s.playback.replaygain, ReplayGainMode::Off);
-        let mut warnings = r.warnings.clone();
+        let mut warnings = texts(&r);
         warnings.sort();
         assert_eq!(
             warnings,
@@ -1367,10 +1439,62 @@ client_id = ""
     }
 
     #[test]
+    fn warnings_are_worded_when_shown() {
+        // Read before the interface language is known; the text follows the
+        // language of the moment it is shown (§18). Keys and values stay.
+        let r = from_text("[general]\ntheme = \"blue\"\n[bogus]\nx = 1\n[playback]\nspeed = 9\n");
+        let mut tr: Vec<String> = r.warnings.iter().map(|w| w.text_in(Lang::Tr)).collect();
+        let en: Vec<String> = r.warnings.iter().map(|w| w.text_in(Lang::En)).collect();
+        assert_eq!(en, texts(&r));
+        tr.sort();
+        assert_eq!(
+            tr,
+            [
+                "bilinmeyen [bogus] bölümü yok sayıldı",
+                "general.theme: bilinmeyen değer \"blue\"; varsayılan değer kullanıldı",
+                "playback.speed 2 değerine sınırlandı (0.5 ile 2 arası)",
+            ]
+        );
+        assert_eq!(String::from(r.warnings[0].clone()), en[0]);
+        let e = Warning::new(
+            "config_load.bands_count",
+            &[("expected", &limits::EQ_BANDS), ("got", &3)],
+        );
+        assert_eq!(
+            e.text_in(Lang::Tr),
+            "dsp.eq_bands_db: 10 değer bekleniyordu, 3 değer var"
+        );
+        assert_eq!(e.to_string(), "dsp.eq_bands_db: expected 10 values, got 3");
+    }
+
+    #[test]
+    fn warning_keys_exist() {
+        // `Warning::new` takes its key as a plain literal, which the i18n key
+        // test does not see.
+        let src = include_str!("settings.rs");
+        let mut n = 0;
+        for part in src.split("\"config_load.").skip(1) {
+            let Some(name) = part.split('"').next() else {
+                continue;
+            };
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                continue;
+            }
+            let key = format!("config_load.{name}");
+            let key: &'static str = Box::leak(key.into_boxed_str());
+            for lang in [Lang::En, Lang::Tr] {
+                assert_ne!(i18n::text_in(lang, key), key, "{key} missing ({lang:?})");
+            }
+            n += 1;
+        }
+        assert!(n >= 20, "{n} keys");
+    }
+
+    #[test]
     fn unknown_keys_and_sections_are_reported() {
         let r = from_text("volume = 3\n[general]\nthemes = \"dark\"\n[bogus]\nx = 1\n");
         assert_eq!(r.settings, Settings::default());
-        let mut warnings = r.warnings.clone();
+        let mut warnings = texts(&r);
         warnings.sort();
         assert_eq!(
             warnings,

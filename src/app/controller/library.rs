@@ -154,11 +154,12 @@ impl Controller {
     }
 
     /// "New autoplaylist…" (§10.4): a read-only playlist fed by `query`, sorted by
-    /// `sort`; the tab label adds " (auto)" ([`Playlist::label`]).
+    /// `sort`; the tab label adds " (auto)" ([`Playlist::label`]), so a typed
+    /// suffix of either language is dropped.
     pub fn create_autoplaylist(&mut self, gfx: &Gfx, name: &str, query: &str, sort: &str) {
         let base = name.trim();
         let base = if base.is_empty() { query.trim() } else { base };
-        let name = base.strip_suffix(" (auto)").unwrap_or(base).trim_end();
+        let name = crate::playlist::model::strip_auto_suffix(base);
         let mut p = Playlist::new(name);
         p.kind = Kind::Auto {
             query: query.to_string(),
@@ -289,7 +290,7 @@ impl Controller {
     /// playlist, Add to playlist appends, New playlist opens a tab. Read-only
     /// targets fall back to the first editable playlist.
     pub fn send_tracks(&mut self, gfx: &Gfx, tracks: Vec<TrackInfo>, mode: SendMode) {
-        self.send_tracks_as(gfx, tracks, mode, "Library Search");
+        self.send_tracks_as(gfx, tracks, mode, crate::t!("controller.library_search"));
     }
 
     /// [`Controller::send_tracks`] with the name a new playlist gets.

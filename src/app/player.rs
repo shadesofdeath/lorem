@@ -13,6 +13,7 @@ use crate::audio::dsp::gain::{replaygain_scale, ReplayGainParams};
 use crate::audio::engine::{Backend, Event, Source, TOKEN_MASK};
 use crate::config::settings::ReplayGainMode;
 use crate::library::track::TrackInfo;
+use crate::t;
 
 /// How long a seek target may wait for the engine before positions are trusted again.
 const SEEK_HOLD_MS: u64 = 2000;
@@ -165,10 +166,64 @@ pub fn crossfade_ms(m: &Model, from: &TrackInfo, to: &TrackInfo) -> u32 {
     ms as u32
 }
 
-/// `Cannot play: <file> (<reason>)` (§8.1).
+/// `Cannot play: <file> (<reason>)` (§8.1), in the interface language (§18).
 pub fn cannot_play(path: &str, reason: &str) -> String {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
-    format!("Cannot play: {name} ({reason})")
+    t!(
+        "player.cannot_play",
+        name = name,
+        reason = reason_text(reason)
+    )
+}
+
+/// A reason the decoders, the engine and the output give in English (`file not
+/// found`, `corrupt data`, `shared mode`, …) in the interface language (§18).
+/// Other reasons — system messages, texts already translated — stay as they are.
+pub fn reason_text(reason: &str) -> &str {
+    match reason {
+        // Opening and reading files.
+        "file not found" => t!("error.file_not_found"),
+        "access denied" => t!("player.access_denied"),
+        "read error" => t!("player.read_error"),
+        "is a folder" => t!("player.is_folder"),
+        "unexpected end of file" => t!("player.unexpected_eof"),
+        // Decoders.
+        "unsupported format" => t!("player.unsupported_format"),
+        "corrupt data" => t!("player.corrupt_data"),
+        "no audio track" => t!("player.no_audio_track"),
+        "no audio data" => t!("player.no_audio_data"),
+        "cannot seek" => t!("player.cannot_seek"),
+        "stream changed" => t!("player.stream_changed"),
+        "stream format changed" => t!("player.stream_format_changed"),
+        "stream too large" => t!("player.stream_too_large"),
+        "unknown sample rate" => t!("player.unknown_sample_rate"),
+        "unknown channel layout" => t!("player.unknown_channel_layout"),
+        "channel layout changed" => t!("player.channel_layout_changed"),
+        "out of memory" => t!("player.out_of_memory"),
+        // Streams (§14.1).
+        "stream ended" => t!("player.stream_ended"),
+        "cannot start the stream" => t!("player.cannot_start_stream"),
+        "connection timed out" => t!("player.connection_timed_out"),
+        "connection lost" => t!("player.connection_lost"),
+        "playlist contains no stream URL" => t!("player.no_stream_url"),
+        // Engine and output.
+        "audio thread stopped" => t!("player.audio_thread_stopped"),
+        "audio device does not respond" => t!("player.device_not_responding"),
+        "no output" => t!("player.no_output"),
+        // Bit-perfect verdict (§8.1, `Model::bit_perfect_text`).
+        "shared mode" => t!("player.shared_mode"),
+        "nothing is playing" => t!("player.nothing_playing"),
+        "volume is not 0 dB" => t!("player.volume_not_0db"),
+        "ReplayGain is on" => t!("player.replaygain_on"),
+        "equalizer is on" => t!("player.equalizer_on"),
+        "speed is not 1.00\u{d7}" => t!("player.speed_not_1"),
+        "crossfade is on" => t!("player.crossfade_on"),
+        "sample rate is converted" => t!("player.rate_converted"),
+        "channels are remixed" => t!("player.channels_remixed"),
+        "device format is narrower than the source" => t!("player.format_narrower"),
+        "source is wider than 24 bits" => t!("player.source_wider"),
+        other => other,
+    }
 }
 
 impl Player {
@@ -1218,5 +1273,35 @@ mod tests {
         assert!(out.status_changed);
         let info = &m.now.as_ref().expect("now").info;
         assert_eq!((info.codec.as_str(), info.samplerate), ("FLAC", 96000));
+    }
+
+    #[test]
+    fn reasons_are_translated_when_shown() {
+        use crate::i18n::{format, text_in, Lang};
+        // English stays as the engine words it (§18 rule: English unchanged).
+        assert_eq!(
+            cannot_play("C:\\M\\a.flac", "corrupt data"),
+            "Cannot play: a.flac (corrupt data)"
+        );
+        assert_eq!(
+            reason_text("speed is not 1.00\u{d7}"),
+            "speed is not 1.00\u{d7}"
+        );
+        // A system message or a translated text passes through.
+        assert_eq!(reason_text("Erişim engellendi."), "Erişim engellendi.");
+        // Turkish texts and placeholders.
+        let tr = |key: &'static str| text_in(Lang::Tr, key);
+        assert_eq!(
+            format(
+                tr("player.cannot_play"),
+                &[("name", &"a.flac"), ("reason", &tr("error.file_not_found"))]
+            ),
+            "Çalınamıyor: a.flac (dosya bulunamadı)"
+        );
+        assert_eq!(tr("player.speed_not_1"), "hız 1.00\u{d7} değil");
+        assert_eq!(
+            tr("player.no_stream_url"),
+            "çalma listesinde yayın adresi yok"
+        );
     }
 }

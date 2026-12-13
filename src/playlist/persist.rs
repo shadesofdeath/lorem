@@ -33,6 +33,7 @@
 use super::format::{is_url, parse_m3u, write_m3u8, Entry};
 use super::model::{Kind, Playlist};
 use crate::library::track::TrackInfo;
+use crate::t;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -136,15 +137,17 @@ pub fn load(dir: &Path) -> Result<Option<Saved>, String> {
     let bytes = match std::fs::read(dir.join(META_FILE)) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("cannot read {META_FILE}: {e}")),
+        Err(e) => return Err(t!("playlist_io.cannot_read", file = META_FILE, error = e)),
     };
-    let text = String::from_utf8(bytes).map_err(|_| format!("{META_FILE} is not UTF-8"))?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| t!("playlist_io.not_utf8", file = META_FILE))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let file: MetaFile = toml::from_str(text).map_err(|e| describe(&e, text))?;
     if file.version != VERSION {
-        return Err(format!(
-            "{META_FILE} has unsupported version {}",
-            file.version
+        return Err(t!(
+            "playlist_io.unsupported_version",
+            file = META_FILE,
+            version = file.version
         ));
     }
     let playlists: Vec<(PlaylistMeta, Vec<Entry>)> = file
@@ -376,11 +379,12 @@ fn toml_str(s: &str) -> String {
     out
 }
 
-/// One-line reason for a parse error, with the line number when known.
+/// One-line reason for a parse error, with the line number when known (in the
+/// interface language, §18; toml's own message stays English).
 fn describe(e: &toml::de::Error, text: &str) -> String {
     let message = e.message().lines().next().unwrap_or_default().trim();
     let message = if message.is_empty() {
-        "syntax error"
+        t!("playlist_io.syntax_error")
     } else {
         message
     };
@@ -390,9 +394,14 @@ fn describe(e: &toml::de::Error, text: &str) -> String {
                 .as_bytes()
                 .get(..span.start)
                 .map_or(1, |b| b.iter().filter(|&&c| c == b'\n').count() + 1);
-            format!("{META_FILE} is corrupt (line {line}): {message}")
+            t!(
+                "playlist_io.corrupt_at",
+                file = META_FILE,
+                line = line,
+                message = message
+            )
         }
-        None => format!("{META_FILE} is corrupt: {message}"),
+        None => t!("playlist_io.corrupt", file = META_FILE, message = message),
     }
 }
 
@@ -699,6 +708,15 @@ mod tests {
         }
         std::fs::write(dir.join(META_FILE), b"version = 1\nname = \"\xff\"\n").expect("write");
         assert_eq!(load(&dir), Err("playlists.toml is not UTF-8".to_string()));
+        // Turkish (§18); the file name stays.
+        use crate::i18n::{format, text_in, Lang};
+        assert_eq!(
+            format(
+                text_in(Lang::Tr, "playlist_io.corrupt_at"),
+                &[("file", &META_FILE), ("line", &3), ("message", &"x")]
+            ),
+            "playlists.toml bozuk (satır 3): x"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

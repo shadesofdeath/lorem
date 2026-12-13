@@ -4,31 +4,41 @@
 //! forwarding.
 //!
 //! The list is plain data ([`tasks`]); `sys::jumplist::commit` writes it. That
-//! happens once per normal start ([`start`]), on a short background thread: the
-//! shell writes a file and the UI thread never waits for the disk (§5.1).
+//! happens once per normal start ([`start`]) and again when the interface
+//! language changes (the titles are written in the language of the moment,
+//! §18), on a short background thread: the shell writes a file and the UI
+//! thread never waits for the disk (§5.1).
 
 use std::path::Path;
 
+use crate::i18n::Lang;
 use crate::sys::com::ComGuard;
 use crate::sys::jumplist::{self, Task};
 use crate::{log_error, log_info};
 
-/// The tasks in display order: title and command line switch.
+/// The tasks in display order: title (a `[jumplist]` text key) and command
+/// line switch.
 pub const TASKS: &[(&str, &str)] = &[
-    ("Play/Pause", "/playpause"),
-    ("Next", "/next"),
-    ("Previous", "/prev"),
-    ("Stop", "/stop"),
-    ("Open files\u{2026}", "/openfiles"),
+    ("jumplist.play_pause", "/playpause"),
+    ("jumplist.next", "/next"),
+    ("jumplist.previous", "/prev"),
+    ("jumplist.stop", "/stop"),
+    ("jumplist.open_files", "/openfiles"),
 ];
 
 /// The jump list tasks for the executable `exe`, which also provides the icon
-/// (its first icon, resource 1 of res/lorem.rc).
+/// (its first icon, resource 1 of res/lorem.rc), titled in the interface
+/// language.
 pub fn tasks(exe: &Path) -> Vec<Task> {
+    tasks_in(crate::i18n::lang(), exe)
+}
+
+/// [`tasks`] titled in `lang`.
+pub fn tasks_in(lang: Lang, exe: &Path) -> Vec<Task> {
     TASKS
         .iter()
         .map(|(title, arguments)| Task {
-            title: title.to_string(),
+            title: crate::i18n::text_in(lang, title).to_string(),
             path: exe.to_path_buf(),
             arguments: arguments.to_string(),
             icon_path: exe.to_path_buf(),
@@ -53,9 +63,10 @@ pub fn skip_reason(lorem_home: bool, demo: bool, portable: bool) -> Option<&'sta
     }
 }
 
-/// Commits the jump list once, on a background thread; failures are only logged.
+/// Commits the jump list, on a background thread; failures are only logged.
 /// Skipped (and logged) when [`skip_reason`] says so. Call it from the instance
-/// that shows the window, after any explicit AppUserModelID is set.
+/// that shows the window, after any explicit AppUserModelID is set and the
+/// interface language is known.
 pub fn start(demo: bool, portable: bool) {
     if let Some(why) = skip_reason(std::env::var_os("LOREM_HOME").is_some(), demo, portable) {
         log_info!("jump list: not updated ({why})");
@@ -92,7 +103,7 @@ mod tests {
     #[test]
     fn tasks_follow_the_readme_order() {
         let exe = PathBuf::from(r"C:\Program Files\Lorem\lorem.exe");
-        let t = tasks(&exe);
+        let t = tasks_in(Lang::En, &exe);
         let titles: Vec<&str> = t.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(
             titles,
@@ -114,6 +125,21 @@ mod tests {
             assert_eq!(task.icon_path, exe);
             assert_eq!(task.icon_index, 0);
         }
+        // In Turkish, the same tasks with Turkish titles.
+        let tr: Vec<String> = tasks_in(Lang::Tr, &exe)
+            .into_iter()
+            .map(|t| t.title)
+            .collect();
+        assert_eq!(
+            tr,
+            [
+                "\u{c7}al/Duraklat",
+                "Sonraki",
+                "\u{d6}nceki",
+                "Durdur",
+                "Dosyalar\u{131} a\u{e7}\u{2026}"
+            ]
+        );
     }
 
     #[test]

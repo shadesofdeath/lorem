@@ -20,6 +20,7 @@
 //! (1–4 ASCII letters/digits with at least one letter), so pass the file name
 //! or path rather than a bare stem that contains such a dot.
 
+use crate::t;
 use std::fmt;
 
 /// Why a pattern was rejected.
@@ -37,14 +38,17 @@ pub enum PatternError {
     AdjacentFields,
 }
 
+/// The message in the interface language (§18; the `%field%` syntax stays).
 impl fmt::Display for PatternError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PatternError::Empty => f.write_str("the pattern is empty"),
-            PatternError::NoFields => f.write_str("the pattern contains no field"),
-            PatternError::Unterminated => f.write_str("a field is missing its closing %"),
-            PatternError::UnknownField(name) => write!(f, "unknown field %{name}%"),
-            PatternError::AdjacentFields => f.write_str("fields must be separated by literal text"),
+            PatternError::Empty => f.write_str(t!("pattern.empty")),
+            PatternError::NoFields => f.write_str(t!("pattern.no_fields")),
+            PatternError::Unterminated => f.write_str(t!("pattern.unterminated")),
+            PatternError::UnknownField(name) => {
+                f.write_str(&t!("pattern.unknown_field", name = name))
+            }
+            PatternError::AdjacentFields => f.write_str(t!("pattern.adjacent_fields")),
         }
     }
 }
@@ -694,6 +698,16 @@ mod tests {
         );
         let boxed: Box<dyn std::error::Error> = Box::new(PatternError::Empty);
         assert_eq!(boxed.to_string(), "the pattern is empty");
+        // Turkish (§18): the field syntax stays.
+        use crate::i18n::{format, text_in, Lang};
+        assert_eq!(
+            format(
+                text_in(Lang::Tr, "pattern.unknown_field"),
+                &[("name", &"bpm")]
+            ),
+            "bilinmeyen alan %bpm%"
+        );
+        assert_eq!(text_in(Lang::Tr, "pattern.empty"), "desen boş");
     }
 
     #[test]

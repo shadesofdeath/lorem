@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::net::http::{self, Http, NetError, Request, Response};
 use crate::net::url;
+use crate::t;
 
 /// API base URL.
 pub const BASE: &str = "https://lrclib.net";
@@ -85,11 +86,15 @@ impl fmt::Display for LrclibError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LrclibError::Net(e) => write!(f, "LRCLIB: {e}"),
-            LrclibError::Status(status) => write!(f, "LRCLIB returned HTTP {status}"),
-            LrclibError::Parse(msg) => write!(f, "invalid LRCLIB response: {msg}"),
-            LrclibError::RateLimited { retry_after_s } => {
-                write!(f, "LRCLIB rate limit reached, retry in {retry_after_s} s")
+            // The rest in the interface language (§18).
+            LrclibError::Status(status) => {
+                f.write_str(&t!("lyrics_msg.lrclib_http", status = status))
             }
+            LrclibError::Parse(msg) => f.write_str(&t!("lyrics_msg.lrclib_invalid", message = msg)),
+            LrclibError::RateLimited { retry_after_s } => f.write_str(&t!(
+                "lyrics_msg.lrclib_rate_limited",
+                seconds = retry_after_s
+            )),
         }
     }
 }
@@ -553,6 +558,23 @@ mod tests {
         assert_eq!(err, LrclibError::Net(NetError::Timeout));
         assert!(std::error::Error::source(&err).is_some());
         assert_eq!(err.to_string(), "LRCLIB: request timed out");
+        assert_eq!(
+            LrclibError::RateLimited { retry_after_s: 17 }.to_string(),
+            "LRCLIB rate limit reached, retry in 17 s"
+        );
+        assert_eq!(
+            LrclibError::Status(500).to_string(),
+            "LRCLIB returned HTTP 500"
+        );
+        // Turkish (§18): the service name and the unit stay.
+        use crate::i18n::{format, text_in, Lang};
+        assert_eq!(
+            format(
+                text_in(Lang::Tr, "lyrics_msg.lrclib_rate_limited"),
+                &[("seconds", &17)]
+            ),
+            "LRCLIB istek sınırına ulaşıldı, 17 s sonra yeniden deneyin"
+        );
 
         let mock = MockHttp::new();
         mock.on(

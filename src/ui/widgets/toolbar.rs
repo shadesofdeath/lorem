@@ -124,3 +124,35 @@ pub fn draw_slider(cx: &Ctx, hit: Rect, frac: f32, st: ThumbState) {
     };
     cx.c.fill(p.thumb, thumb);
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::i18n::{text_in, Lang};
+    use crate::sys::com::ComGuard;
+    use crate::sys::d2d::Gfx;
+    use crate::ui::draw::{font, W_REGULAR};
+    use crate::ui::layout::m;
+
+    /// The playback order names (as Playback › Order words them) fit in the
+    /// fixed width order combo in both languages (§18); a longer text would be
+    /// cut with "…" by the text layout.
+    #[test]
+    fn order_names_fit_the_combo() {
+        let _com = ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        // `controls::draw_combo`: text inset 6, the 16 px arrow 3 from the right.
+        let room = (m::COMBO_W - 6 - 16 - 3) as f32;
+        for lang in [Lang::En, Lang::Tr] {
+            for key in [
+                "menu.playback.order_default",
+                "menu.playback.order_repeat_playlist",
+                "menu.playback.order_repeat_track",
+                "menu.playback.order_shuffle",
+            ] {
+                let text = crate::ui::menu::parse_label(text_in(lang, key)).0;
+                let w = gfx.measure(&text, font(1.0, W_REGULAR));
+                assert!(w <= room, "{lang:?} {text}: {w} > {room}");
+            }
+        }
+    }
+}

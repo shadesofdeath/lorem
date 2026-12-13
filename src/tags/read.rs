@@ -144,16 +144,17 @@ fn modified_secs(meta: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-/// Reads a file's tags and properties. Fails only when the file cannot be accessed;
+/// Reads a file's tags and properties. Fails only when the file cannot be accessed
+/// (the reason in the interface language, §18);
 /// files lofty does not understand keep their path, size and codec guess.
 pub fn read(path: &Path) -> Result<TrackInfo, String> {
     let meta = std::fs::metadata(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "file not found".to_string(),
-        std::io::ErrorKind::PermissionDenied => "access denied".to_string(),
-        _ => "read error".to_string(),
+        std::io::ErrorKind::NotFound => crate::t!("error.file_not_found").to_string(),
+        std::io::ErrorKind::PermissionDenied => crate::t!("player.access_denied").to_string(),
+        _ => crate::t!("player.read_error").to_string(),
     })?;
     if meta.is_dir() {
-        return Err("is a folder".into());
+        return Err(crate::t!("player.is_folder").into());
     }
     let mut t = TrackInfo {
         path: path.to_string_lossy().into_owned(),

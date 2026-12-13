@@ -605,3 +605,36 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 18] §21.2: .cargo/config.toml (+crt-static, üç hedef), release profili, res/lorem.manifest (PerMonitorV2, Common Controls v6, activeCodePage UTF-8, Win10/11 supportedOS, asInvoker) ve build.rs'in VERSIONINFO'su zaten doğruydu, değiştirilmedi; manifest assemblyIdentity sürümü (0.1.0.0) elle tutuluyor, xtask uyuşmazlıkta not basıyor — Windows uygulamalarda bu alanı kullanmıyor.
 - [Faz 18] i686 düzeltmesi (src/sys/tray.rs): NOTIFYICONDATAW x86'da packed(1), `&mut nid.szTip` E0793 veriyordu (x86 Faz 13'ten beri derlenmiyordu; faz sonu kontrolleri yalnız x86_64) → ipucu yerel diziye yazılıp alana değerle atanıyor — güvenli kod, davranış aynı.
 - [Faz 18] Geliştirici belgesi: docs/ altında yalnız snapshot'lar var → "Packaging" bölümü eklenmedi; kullanım `cargo xtask package --help` ve lorem.iss başlığında.
+- [Faz 16] Tercihler yerleşimi: satırlar metin anahtarı tutar, her FormPage kendi dilini taşır ve yerleşim/çizimi o dille yapar — dil süreç genelinde ve testler paralel çalıştığı için testler set_lang yerine açık Lang::En/Lang::Tr ile yerleşim hesaplar.
+- [Faz 16] Dil seçeneği: "Otomatik" çevrilir, "English" ve "Türkçe" her arayüz dilinde kendi dilinde yazılır — Windows'un dil listesi alışkanlığı; kullanıcı kendi dilini her durumda tanır.
+- [Faz 16] Ağaç görünümü adları: İngilizce yapı korunur (› ayırıcı, 4 görünüm): "Sanatçı › Albüm", "Tür › Sanatçı › Albüm", "Yıl › Albüm", "Klasör yapısı" — View::label ile aynı yapı; test İngilizce eşitliği denetler.
+- [Faz 16] Genel kısayol hata nedenleri sabit İngilizce metin olarak saklanır (DUPLICATE/TOO_MANY/IN_USE), failure_message gösterirken çevirir — (Chord, String) türü değişmez, hata satırı dil değişince yeni dilde çizilir; sistemin kendi iletisi olduğu gibi kalır.
+- [Faz 16] Favorileri dışa aktarma: önerilen dosya adı ve süzgeç adı çevrilir ("Radyo favorileri.m3u8", "M3U8 çalma listesi (UTF-8)") — dosya kullanıcının; uzantı ve biçim adı değişmez.
+- [Faz 16] Günlük düzeyi adları çevrilir (Hata, Uyarı, Bilgi, Hata ayıklama) — arayüz metni; config/state değerleri ve günlük satırları İngilizce kalır.
+- [Faz 16] "Display" sayfası "Görüntü" — Görünüm (View) menüsüyle karışmasın.
+- [Faz 16] Sayfa adları: PAGES İngilizce kimlik olarak kalır (--dialog preferences:<sayfa>, CLI hata iletisi); listede page_title(lang) ile çevrilmiş ad çizilir.
+- [Faz 16] Kitaplık istatistiği tek metin "{tracks} parça · {albums} albüm" (çoğul biçimi yok) — İngilizce çıktı bayt bayt aynı kalsın; sayılar dilden bağımsız.
+- [Faz 16] Temizleme sonuçları "{text} ({n} öğe)" (tn!), metinler istek anında arayüz dilinde alınır.
+- [Faz 16] Çıkış sayfasının bit-perfect satırı ve anlık görüntüsü Model::bit_perfect_text'i kullanır — model.rs çevrilince Türkçe anlık görüntü kendiliğinden Türkçe olur.
+- [Faz 16] Menü metinleri: menüler her açılışta [menu.*] anahtarlarından kurulur; menü çubuğu başlıkları (menubar::MENUS) her dil için bir kez ayrıştırılıp saklanır ve o anki dilde verilir — frame, paint ve controller kodu değişmeden iki dili destekler.
+- [Faz 16] Erişim harfleri: her menü düzeyinde & harfleri iki dilde de benzersizdir ve bunu bir test denetler; bunun için altı İngilizce etiketin yalnızca altı çizili harfi değişti — görünen İngilizce metin ve golden görüntüler aynı kaldı.
+- [Faz 16] Türkçe erişim harfi eşleme: ui/menu.rs harfleri i18n::to_lower ile karşılaştırır (İ→i, I→ı) — "&İmleç çalınanı izler" gibi etiketler doğru tuşla seçilir.
+- [Faz 16] Tuş adları: Ctrl, Alt, Shift, Win, Del, Space, PgDn… çevrilmez — config.toml biçimidir ve Türkçe Windows da bu adları kullanır.
+- [Faz 16] Klavye kısayolları sayfası: komut adları menülerle aynı [menu.*] anahtarlarından çizim anında "Dosya › Aç" biçiminde birleştirilir, iletiler Msg enum'u olarak saklanıp çizimde metne dönüşür — dil değişince açık sayfa da yeni dilde görünür ve adlar menülerle iki dilde de örtüşür (test).
+- [Faz 16] Jump list: başlangıçta dil kurulduktan sonra yazılır (app/mod.rs'den gui::run'a taşındı) ve dil değişince yeniden yazılır — görev adları arayüz dilinde olsun.
+- [Faz 16] Dil değişimi: Gui::apply_language yeni dili kurar, açık menüyü kapatır, ana pencereyi yeniden yerleştirir, açık iletişim kutularını retheme ile yeniden etiketler, Tercihler › Çıkış bit-perfect satırını yeniden gönderir; pencere başlığı, görev çubuğu düğmeleri, tepsi ipucu, güncelleme bildirimi ve jump list yeniden yazılır — yeniden başlatma gerekmez.
+- [Faz 16] Kısayol sayfası ipuçları: Türkçe ipucu satırları kısaltıldı ("Bir komut seçip Tuşlara basın… düğmesine tıklayın veya Enter'a basın", "…, iptal için Esc'ye basın") — tek satırlık metin 720 px pencerede "…" ile kesiliyordu.
+- [Faz 16] Sıra kutusu: dört Türkçe sıra adı 128 px kutuya sığar (test), üç nokta ve ipucu eklenmedi — gerek yok.
+- [Faz 16] [toolbar] ve [language] bölümleri: kullanılmadı — araç çubuğu ipuçları controller.rs'de, dil adları prefs_pages.rs'de.
+- [Faz 16] Ortak anahtarlar: app.name, tags.and_more ve radio.no_connection salt okunur kullanıldı — aynı metin iki yerde tutulmasın.
+- [Faz 16] Snapshot menü adı: --menu menubar:<ad> hem İngilizce kimliği hem o anki dildeki başlığı kabul eder (ui/snapshot.rs'de tek satır) — --lang tr ile menubar:File çalışsın.
+- [Faz 16] config.toml uyarıları: `Warning` (anahtar + argümanlar) olarak tutulur, metin gösterilirken o anki dilde üretilir — `Settings::load`, `set_lang`'den önce çalışıyor.
+- [Faz 16] Kod çözücü/motor/çıkış nedenleri: src/audio İngilizce üretir, `player::reason_text` gösterirken çevirir; bilinmeyen/sistem metinleri olduğu gibi geçer — ses katmanı dile bağımlı olmasın.
+- [Faz 16] Ses düzeyi ipucu: controller.rs'de `volume_tooltip` ile yeniden yazıldı (biçim `gain::format_volume_tooltip` ile aynı, testle doğrulandı) — src/audio'ya dokunulmadı.
+- [Faz 16] Program adlı sekmeler (Varsayılan, Yeni çalma listesi, Kitaplık araması, Çalma listesi): oluşturulduğu dilde adlandırılır, sonra kullanıcı verisidir — dil değişince yeniden adlandırılmaz.
+- [Faz 16] Otomatik çalma listesi soneki " (otomatik)/(auto)": etikette dile göre eklenir, girilen adın sonundan her iki dilde de atılır — çift sonek olmasın.
+- [Faz 16] Etiket düzenleyici Baş harfleri büyük yap: `util::text::title_case_in`'e devredildi; tek harf düzenindeki metin önce dilin kurallarıyla küçültülür, İngilizce küçük sözcükler (in, and…) korunur — "İSTANBUL" → "İstanbul", "BACK IN BLACK" → "Back in Black".
+- [Faz 16] G/Ç neden anahtarları: her bölümde ayrı tutuldu (player/config_load/lyrics_msg/tagedit) — bağlamlar farklı büyük/küçük harf ve kapsam kullanıyor; tags/ katmanı ui'ye bağımlı olmasın diye `tags::write` sayı hatasında ham alan adı kalır.
+- [Faz 16] CUE yer tutucu başlığı "Track 03" ve demo fikstürü İngilizce kalır — veri, arayüz metni değil.
+- [Faz 16] Bölüm 2 birleşimi: S1 (Tercihler/About), S2 (menüler, ana pencere, kısayollar, canlı dil değişimi) ve S3 (denetleyici, etiket, çalma listesi, ayar uyarıları) aynı tabandan (fa2d68c) üç yollu birleştirildi; locale dosyalarında bölümler art arda eklendi (700 anahtar, iki dilde aynı küme) — çakışma yalnızca dosya sonlarındaydı.
+- [Faz 16] scripts/drive-window.ps1 ana pencereyi başlattığı sürecin kimliğiyle bulur (EnumWindows + GetWindowThreadProcessId) — FindWindow paralel çalışan başka bir Lorem penceresini yakalayıp kapatabiliyordu.

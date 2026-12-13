@@ -7,6 +7,7 @@ use super::fields::{
     self, FieldMap, ALBUM, ALBUM_ARTIST, ARTIST, COMMENT, COMPOSER, DATE, DISC, DISCS, GENRE,
     STANDARD, TITLE, TRACK, TRACKS,
 };
+use crate::t;
 use lofty::aac::AacFile;
 use lofty::ape::{ApeFile, ApeItem, ApeTag};
 use lofty::config::{ParseOptions, WriteOptions};
@@ -82,23 +83,34 @@ pub(crate) enum LoadError {
 impl LoadError {
     pub(crate) fn message(&self, context: &str) -> String {
         match self {
-            LoadError::Unknown => "Read-only format".into(),
+            LoadError::Unknown => t!("tagedit.read_only_format").into(),
             LoadError::Io(e) => io_message(e, context),
             LoadError::Lofty(e) => lofty_message(e, context),
         }
     }
 }
 
-/// Short error text: `File not found`, `Access denied`, `File in use` or
-/// `<context>: <reason>`.
+/// Short error text in the interface language (§18): `File not found`, `Access
+/// denied`, `File in use` or `<context>: <reason>` (`context`: [`cannot_write`]
+/// or [`cannot_read`]).
 pub(crate) fn io_message(e: &std::io::Error, context: &str) -> String {
     match e.kind() {
-        std::io::ErrorKind::NotFound => "File not found".into(),
-        std::io::ErrorKind::PermissionDenied => "Access denied".into(),
+        std::io::ErrorKind::NotFound => t!("tagedit.file_not_found").into(),
+        std::io::ErrorKind::PermissionDenied => t!("tagedit.access_denied").into(),
         // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
-        _ if matches!(e.raw_os_error(), Some(32 | 33)) => "File in use".into(),
+        _ if matches!(e.raw_os_error(), Some(32 | 33)) => t!("tagedit.file_in_use").into(),
         _ => format!("{context}: {e}"),
     }
+}
+
+/// `Cannot write tags` in the interface language (the context of write errors).
+pub(crate) fn cannot_write() -> &'static str {
+    t!("tagedit.cannot_write")
+}
+
+/// `Cannot read tags` in the interface language.
+pub(crate) fn cannot_read() -> &'static str {
+    t!("tagedit.cannot_read")
 }
 
 pub(crate) fn lofty_message(e: &LoftyError, context: &str) -> String {
@@ -741,8 +753,9 @@ fn pair_text(map: &FieldMap, number: &str, total: &str) -> Option<String> {
     }
 }
 
-fn write_err(e: impl std::fmt::Display) -> String {
-    format!("Cannot write tags: {e}")
+/// `Cannot write tags: <reason>` (in the interface language).
+pub(crate) fn write_err(e: impl std::fmt::Display) -> String {
+    format!("{}: {e}", cannot_write())
 }
 
 /// The ReplayGain items the scanner writes (README §8.1), in this order.
@@ -803,7 +816,7 @@ impl Native {
                     }
                 }
             }
-            Native::Generic(_) => return Err("Read-only format".into()),
+            Native::Generic(_) => return Err(t!("tagedit.read_only_format").into()),
         }
         Ok(())
     }
@@ -834,7 +847,7 @@ impl Native {
                     .map_err(write_err)?;
                 ape.insert(item);
             }
-            Native::Generic(_) => return Err("Read-only format".into()),
+            Native::Generic(_) => return Err(t!("tagedit.read_only_format").into()),
         }
         Ok(())
     }
@@ -1008,7 +1021,7 @@ impl Native {
                     mp4_add(t, u, map, &idents)?;
                 }
             }
-            Native::Generic(_) => return Err("Read-only format".into()),
+            Native::Generic(_) => return Err(t!("tagedit.read_only_format").into()),
         }
         Ok(())
     }
@@ -1254,7 +1267,7 @@ fn mp4_number(map: &FieldMap, name: &str) -> Result<u16, String> {
     match values(map, name).first() {
         Some(v) => v
             .parse::<u16>()
-            .map_err(|_| write_err(format!("{name} is too large"))),
+            .map_err(|_| write_err(t!("tagedit.too_large", name = name))),
         None => Ok(0),
     }
 }
@@ -1313,7 +1326,7 @@ fn mp4_add(
             match v.to_ascii_lowercase().as_str() {
                 "1" | "true" | "yes" => Ok(AtomData::Bool(true)),
                 "0" | "false" | "no" => Ok(AtomData::Bool(false)),
-                _ => Err(write_err(format!("{name} must be 0 or 1"))),
+                _ => Err(write_err(t!("tagedit.must_be_flag", name = name))),
             }
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -1325,7 +1338,7 @@ fn mp4_add(
 
 /// Saves the primary tag of a file (FLAC through our own block writer).
 pub(crate) fn save(path: &Path, ft: FileType, tag: &Native, v23: bool) -> Result<(), String> {
-    let context = "Cannot write tags";
+    let context = cannot_write();
     let result = match tag {
         Native::Vorbis(vc) if ft == FileType::Flac => {
             return super::flac::write_comments(path, vc).map_err(|e| io_message(&e, context));
@@ -1345,7 +1358,7 @@ pub(crate) fn save(path: &Path, ft: FileType, tag: &Native, v23: bool) -> Result
             }
             saved
         }
-        Native::Generic(_) => return Err("Read-only format".into()),
+        Native::Generic(_) => return Err(t!("tagedit.read_only_format").into()),
     };
     result.map_err(|e| lofty_message(&e, context))
 }
@@ -1372,14 +1385,14 @@ pub(crate) fn protect_pictures(id3: &mut Id3v2Tag) {
 /// Field list of a file for the Properties window.
 pub(crate) fn read_fields(path: &Path) -> Result<fields::Fields, String> {
     if super::dsd::is_dsd(path) {
-        let d = super::dsd::read(path).map_err(|e| io_message(&e, "Cannot read tags"))?;
+        let d = super::dsd::read(path).map_err(|e| io_message(&e, cannot_read()))?;
         let map = d.tag.map(|t| Native::Id3v2(t).fields()).unwrap_or_default();
         return Ok(fields::to_fields(&map, false));
     }
     match load(path, false) {
         Ok(l) => Ok(fields::to_fields(&l.shown().0, writable(l.file_type))),
         Err(LoadError::Unknown) => Ok(fields::to_fields(&FieldMap::new(), false)),
-        Err(e) => Err(e.message("Cannot read tags")),
+        Err(e) => Err(e.message(cannot_read())),
     }
 }
 

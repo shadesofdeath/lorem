@@ -12,6 +12,22 @@ pub enum Kind {
     Radio,
 }
 
+/// `name` without the " (auto)" an autoplaylist's tab label adds (in any
+/// interface language), so a typed label does not get it twice.
+pub fn strip_auto_suffix(name: &str) -> &str {
+    let mut out = name;
+    for lang in [crate::i18n::Lang::En, crate::i18n::Lang::Tr] {
+        let label = crate::i18n::text_in(lang, "controller.auto_label");
+        if let Some(suffix) = label.strip_prefix("{name}") {
+            if let Some(rest) = out.strip_suffix(suffix) {
+                out = rest;
+                break;
+            }
+        }
+    }
+    out.trim_end()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Playlist {
     pub name: String,
@@ -71,10 +87,10 @@ impl Playlist {
         matches!(self.kind, Kind::Auto { .. })
     }
 
-    /// Tab label (autoplaylists get " (auto)").
+    /// Tab label (autoplaylists get " (auto)" in the interface language, §18).
     pub fn label(&self) -> String {
         match self.kind {
-            Kind::Auto { .. } => format!("{} (auto)", self.name),
+            Kind::Auto { .. } => crate::t!("controller.auto_label", name = self.name),
             _ => self.name.clone(),
         }
     }
@@ -282,5 +298,25 @@ mod tests {
         p.remove_indices(&[0, 1, 2]);
         assert!(p.is_empty());
         assert_eq!(p.focus, None);
+    }
+
+    #[test]
+    fn auto_label_and_suffix() {
+        let mut p = Playlist::new("Jazz");
+        assert_eq!(p.label(), "Jazz");
+        p.kind = Kind::Auto {
+            query: "genre IS jazz".into(),
+            sort: String::new(),
+        };
+        assert_eq!(p.label(), "Jazz (auto)");
+        let tr = crate::i18n::text_in(crate::i18n::Lang::Tr, "controller.auto_label");
+        assert_eq!(
+            crate::i18n::format(tr, &[("name", &"Caz")]),
+            "Caz (otomatik)"
+        );
+        assert_eq!(strip_auto_suffix("Jazz (auto)"), "Jazz");
+        assert_eq!(strip_auto_suffix("Jazz  (auto)"), "Jazz");
+        assert_eq!(strip_auto_suffix("Caz (otomatik)"), "Caz");
+        assert_eq!(strip_auto_suffix("Auto (2)"), "Auto (2)");
     }
 }

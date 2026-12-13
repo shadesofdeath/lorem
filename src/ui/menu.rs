@@ -108,7 +108,16 @@ impl Menu {
     }
 }
 
-/// Label without `&` markers and the UTF-16 index of the mnemonic character.
+/// `c` in lower case, for comparing mnemonics: with the Turkish rules in a
+/// Turkish interface (`I` → `ı`, `İ` → `i`; §18).
+fn fold(c: char) -> Option<char> {
+    crate::i18n::to_lower(c.encode_utf8(&mut [0; 4]))
+        .chars()
+        .next()
+}
+
+/// Label without `&` markers, the UTF-16 index of the mnemonic character and
+/// that character in lower case.
 pub fn parse_label(label: &str) -> (String, Option<u32>, Option<char>) {
     let mut out = String::with_capacity(label.len());
     let mut mn_index = None;
@@ -125,7 +134,7 @@ pub fn parse_label(label: &str) -> (String, Option<u32>, Option<char>) {
                 }
                 Some(&n) if mn_index.is_none() => {
                     mn_index = Some(utf16);
-                    mn_char = n.to_lowercase().next();
+                    mn_char = fold(n);
                 }
                 _ => {}
             }
@@ -306,7 +315,7 @@ pub fn mnemonic(menu: &Menu, c: char) -> Option<usize> {
 
 /// Every active item whose mnemonic is `c`, in menu order.
 pub fn mnemonics(menu: &Menu, c: char) -> Vec<usize> {
-    let Some(c) = c.to_lowercase().next() else {
+    let Some(c) = fold(c) else {
         return Vec::new();
     };
     menu.items

@@ -22,6 +22,7 @@
 
 use super::file;
 use crate::audio::dsp::eq::{builtin_presets, Preset, BAND_COUNT, MAX_GAIN_DB};
+use crate::t;
 use crate::util::text::{fold, natural_cmp};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -66,12 +67,9 @@ pub fn load(dir: &Path) -> Loaded {
         let name = file::display_name(&path, "preset");
         let parsed = read_preset(&path).and_then(|(p, notes)| {
             if is_reserved(&p.name) {
-                Err(format!("\"{}\" is a built-in preset name", p.name))
+                Err(t!("config_load.preset_reserved", name = p.name))
             } else if out.presets.iter().any(|q| same_name(&q.name, &p.name)) {
-                Err(format!(
-                    "another file already has the preset \"{}\"",
-                    p.name
-                ))
+                Err(t!("config_load.preset_duplicate", name = p.name))
             } else {
                 Ok((p, notes))
             }
@@ -92,15 +90,15 @@ pub fn load(dir: &Path) -> Loaded {
 /// Writes `preset` to `dir` (created when missing) and returns the file. A file
 /// that already holds a preset of the same name is replaced; otherwise the file
 /// is named after the preset. The name is cleaned ([`clean_name`]) and gains are
-/// clamped to ±12 dB. Errors: `empty name`, a reserved name, or a short I/O
-/// reason (`access denied`, `disk full`, …).
+/// clamped to ±12 dB. Errors (in the interface language, §18): `empty name`, a
+/// reserved name, or a short I/O reason (`access denied`, `disk full`, …).
 pub fn save(dir: &Path, preset: &Preset) -> Result<PathBuf, String> {
     let name = clean_name(&preset.name);
     if name.is_empty() {
-        return Err("empty name".to_string());
+        return Err(t!("config_load.preset_empty_name").to_string());
     }
     if is_reserved(&name) {
-        return Err(format!("\"{name}\" is a built-in preset name"));
+        return Err(t!("config_load.preset_reserved", name = name));
     }
     let p = Preset {
         name,
@@ -120,10 +118,7 @@ pub fn save(dir: &Path, preset: &Preset) -> Result<PathBuf, String> {
 /// there is none; built-in presets cannot be removed.
 pub fn delete(dir: &Path, name: &str) -> Result<bool, String> {
     if is_reserved(name) {
-        return Err(format!(
-            "\"{}\" is a built-in preset name",
-            clean_name(name)
-        ));
+        return Err(t!("config_load.preset_reserved", name = clean_name(name)));
     }
     let mut removed = false;
     for path in files_named(dir, name) {
@@ -232,30 +227,29 @@ pub fn to_toml(p: &Preset) -> String {
 
 /// Parses a preset file. `stem` names the preset when the file has no `name`.
 /// Returns the preset and notes about clamped values; an error for anything
-/// that makes the file unusable.
+/// that makes the file unusable (in the interface language; keys stay).
 pub fn parse(bytes: &[u8], stem: &str) -> Result<(Preset, Vec<String>), String> {
-    let doc = file::parse(bytes).ok_or_else(|| "not a valid TOML file".to_string())?;
+    let doc = file::parse(bytes).ok_or_else(|| t!("config_load.preset_not_toml").to_string())?;
     let name = match doc.get("name") {
         None => clean_name(stem),
         Some(Value::String(s)) => match clean_name(s) {
             n if n.is_empty() => clean_name(stem),
             n => n,
         },
-        Some(_) => return Err("name must be text".to_string()),
+        Some(_) => return Err(t!("config_load.preset_name_not_text").to_string()),
     };
     if name.is_empty() {
-        return Err("the preset has no name".to_string());
+        return Err(t!("config_load.preset_no_name").to_string());
     }
     let mut clamped = false;
     let preamp_db = match doc.get("preamp_db") {
         None => 0.0,
-        Some(v) => {
-            gain_value(v, &mut clamped).ok_or_else(|| "preamp_db must be a number".to_string())?
-        }
+        Some(v) => gain_value(v, &mut clamped)
+            .ok_or_else(|| t!("config_load.preset_preamp_not_number").to_string())?,
     };
     let bands_db = bands_value(&doc, &mut clamped)?;
     let notes = if clamped {
-        vec![format!("values clamped to \u{B1}{MAX_GAIN_DB} dB")]
+        vec![t!("config_load.preset_clamped", max = MAX_GAIN_DB)]
     } else {
         Vec::new()
     };
@@ -271,22 +265,26 @@ pub fn parse(bytes: &[u8], stem: &str) -> Result<(Preset, Vec<String>), String> 
 
 fn bands_value(doc: &Table, clamped: &mut bool) -> Result<[f32; BAND_COUNT], String> {
     let values = match doc.get("bands_db") {
-        None => return Err("bands_db is missing".to_string()),
+        None => return Err(t!("config_load.preset_bands_missing").to_string()),
         Some(Value::Array(a)) => a,
-        Some(_) => return Err(format!("bands_db must be a list of {BAND_COUNT} numbers")),
+        Some(_) => return Err(not_a_band_list()),
     };
     if values.len() != BAND_COUNT {
-        return Err(format!(
-            "bands_db has {} values, expected {BAND_COUNT}",
-            values.len()
+        return Err(t!(
+            "config_load.preset_bands_count",
+            got = values.len(),
+            expected = BAND_COUNT
         ));
     }
     let mut bands = [0.0f32; BAND_COUNT];
     for (b, v) in bands.iter_mut().zip(values) {
-        *b = gain_value(v, clamped)
-            .ok_or_else(|| format!("bands_db must be a list of {BAND_COUNT} numbers"))?;
+        *b = gain_value(v, clamped).ok_or_else(not_a_band_list)?;
     }
     Ok(bands)
+}
+
+fn not_a_band_list() -> String {
+    t!("config_load.preset_bands_not_list", count = BAND_COUNT)
 }
 
 /// A finite number clamped to ±12 dB; `None` for anything else.
@@ -327,7 +325,7 @@ fn number(v: f32) -> String {
 fn read_preset(path: &Path) -> Result<(Preset, Vec<String>), String> {
     let meta = std::fs::metadata(path).map_err(|e| read_reason(&e).to_string())?;
     if meta.len() > MAX_FILE_BYTES {
-        return Err("file too large".to_string());
+        return Err(t!("config_load.preset_file_too_large").to_string());
     }
     let bytes = std::fs::read(path).map_err(|e| read_reason(&e).to_string())?;
     let stem = path
@@ -393,31 +391,33 @@ fn is_device_name(stem: &str) -> bool {
             && base.as_bytes()[3] != b'0')
 }
 
+/// Why a preset file cannot be read, in the interface language (§18).
 fn read_reason(e: &io::Error) -> &'static str {
     match e.kind() {
-        io::ErrorKind::NotFound => "file not found",
-        io::ErrorKind::PermissionDenied => "access denied",
+        io::ErrorKind::NotFound => t!("error.file_not_found"),
+        io::ErrorKind::PermissionDenied => t!("config_load.access_denied"),
         _ => match e.raw_os_error() {
-            Some(32 | 33) => "file in use",
-            _ => "read error",
+            Some(32 | 33) => t!("config_load.file_in_use"),
+            _ => t!("config_load.read_error"),
         },
     }
 }
 
+/// Why a preset cannot be written or removed, in the interface language.
 fn io_reason(e: &io::Error) -> &'static str {
     match e.raw_os_error() {
-        Some(32 | 33) => return "file in use",
-        Some(39 | 112) => return "disk full",
-        Some(19) => return "read-only drive",
-        Some(3) => return "folder not found",
+        Some(32 | 33) => return t!("config_load.file_in_use"),
+        Some(39 | 112) => return t!("config_load.disk_full"),
+        Some(19) => return t!("config_load.read_only_drive"),
+        Some(3) => return t!("config_load.folder_not_found"),
         _ => {}
     }
     match e.kind() {
-        io::ErrorKind::PermissionDenied => "access denied",
-        io::ErrorKind::ReadOnlyFilesystem => "read-only drive",
-        io::ErrorKind::NotFound => "folder not found",
-        io::ErrorKind::StorageFull => "disk full",
-        _ => "write error",
+        io::ErrorKind::PermissionDenied => t!("config_load.access_denied"),
+        io::ErrorKind::ReadOnlyFilesystem => t!("config_load.read_only_drive"),
+        io::ErrorKind::NotFound => t!("config_load.folder_not_found"),
+        io::ErrorKind::StorageFull => t!("config_load.disk_full"),
+        _ => t!("config_load.write_error"),
     }
 }
 

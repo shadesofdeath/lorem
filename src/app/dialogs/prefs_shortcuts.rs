@@ -12,8 +12,10 @@ use crate::app::commands::{parse_entry, Chord, Cmd, KeyMap, BINDABLE};
 use crate::app::hotkeys;
 use crate::config::settings::Shortcuts;
 use crate::geom::{px, Rect};
+use crate::i18n::Lang;
 use crate::sys::d2d::Gfx;
 use crate::sys::window::Mods;
+use crate::t;
 use crate::ui::draw::Ctx;
 use crate::ui::widgets::controls::{self, CheckLook, BUTTON_H, CHECK_BOX};
 use crate::ui::widgets::listview::{draw_scrollbar, thumb_rect, ScrollState};
@@ -29,12 +31,15 @@ const LINE_H: i32 = 20;
 const SHORTCUT_W: i32 = 150;
 const GLOBAL_W: i32 = 60;
 
-const PRESS: &str = "Press keys\u{2026}";
-const REMOVE: &str = "Remove";
-const RESET: &str = "Reset all";
-/// The line under the buttons while there is nothing else to say.
-const HINT: &str =
-    "Select a command, then click Press keys\u{2026} or press Enter to change its shortcut";
+/// Press keys… · Remove · Reset all; like every text of the page, read at
+/// layout and paint time (§18).
+fn button_labels() -> [&'static str; 3] {
+    [
+        t!("shortcuts.press"),
+        t!("shortcuts.remove"),
+        t!("shortcuts.reset_all"),
+    ]
+}
 
 const VK_BACK: u32 = 0x08;
 const VK_TAB: u32 = 0x09;
@@ -52,148 +57,231 @@ const VK_F2: u32 = 0x71;
 const VK_F4: u16 = 0x73;
 const VK_F10: u16 = 0x79;
 
-/// Readable names of the bindable commands: the menu path (without `&` and
-/// `…`); commands without a menu item are named after the menu they belong
-/// with (Playback) or the place they act on (Playlist rows, Tab).
+const FILE: &str = "menu.file.title";
+const EDIT: &str = "menu.edit.title";
+const VIEW: &str = "menu.view.title";
+const PLAYBACK: &str = "menu.playback.title";
+const LIBRARY: &str = "menu.library.title";
+const HELP: &str = "menu.help.title";
+const SORT: &str = "menu.edit.sort";
+const LAYOUT: &str = "menu.view.layout";
+const THEME: &str = "menu.view.theme";
+const ORDER: &str = "menu.playback.order";
+const SPEED: &str = "menu.playback.speed";
+const SEEK: &str = "menu.playback.seek";
+const RG: &str = "menu.replaygain.title";
+const TAGGING: &str = "menu.tagging.title";
+const LYRICS: &str = "menu.lyrics.title";
+const PLAYLIST: &str = "shortcuts.playlist";
+const TAB: &str = "shortcuts.tab";
+const RATING: &str = "menu.context.rating";
+
+/// Readable names of the bindable commands: the menu path, as text keys of the
+/// menus (shown without `&` and `…`); commands without a menu item are named
+/// after the menu they belong with (Playback) or the place they act on
+/// (Playlist rows, Tab). A part without letters (a speed) is shown as it is.
 const NAMES: &[(&str, &[&str])] = &[
-    ("file.open", &["File", "Open"]),
-    ("file.add_files", &["File", "Add files"]),
-    ("file.add_folder", &["File", "Add folder"]),
-    ("file.add_location", &["File", "Add location"]),
-    ("file.new_playlist", &["File", "New playlist"]),
-    ("file.load_playlist", &["File", "Load playlist"]),
-    ("file.save_playlist", &["File", "Save playlist"]),
-    ("file.preferences", &["File", "Preferences"]),
-    ("file.exit", &["File", "Exit"]),
-    ("edit.undo", &["Edit", "Undo"]),
-    ("edit.redo", &["Edit", "Redo"]),
-    ("edit.cut", &["Edit", "Cut"]),
-    ("edit.copy", &["Edit", "Copy"]),
-    ("edit.paste", &["Edit", "Paste"]),
-    ("edit.select_all", &["Edit", "Select all"]),
-    ("edit.invert_selection", &["Edit", "Invert selection"]),
-    ("edit.remove", &["Edit", "Remove"]),
-    ("edit.crop", &["Edit", "Crop"]),
-    ("edit.remove_dead", &["Edit", "Remove dead items"]),
-    ("edit.remove_duplicates", &["Edit", "Remove duplicates"]),
-    ("edit.sort_artist", &["Edit", "Sort", "By artist"]),
-    ("edit.sort_album", &["Edit", "Sort", "By album"]),
-    ("edit.sort_title", &["Edit", "Sort", "By title"]),
+    ("file.open", &[FILE, "menu.file.open"]),
+    ("file.add_files", &[FILE, "menu.file.add_files"]),
+    ("file.add_folder", &[FILE, "menu.file.add_folder"]),
+    ("file.add_location", &[FILE, "menu.file.add_location"]),
+    ("file.new_playlist", &[FILE, "menu.new_playlist"]),
+    ("file.load_playlist", &[FILE, "menu.file.load_playlist"]),
+    ("file.save_playlist", &[FILE, "menu.file.save_playlist"]),
+    ("file.preferences", &[FILE, "menu.file.preferences"]),
+    ("file.exit", &[FILE, "menu.file.exit"]),
+    ("edit.undo", &[EDIT, "menu.edit.undo"]),
+    ("edit.redo", &[EDIT, "menu.edit.redo"]),
+    ("edit.cut", &[EDIT, "menu.edit.cut"]),
+    ("edit.copy", &[EDIT, "menu.copy"]),
+    ("edit.paste", &[EDIT, "menu.edit.paste"]),
+    ("edit.select_all", &[EDIT, "menu.edit.select_all"]),
+    (
+        "edit.invert_selection",
+        &[EDIT, "menu.edit.invert_selection"],
+    ),
+    ("edit.remove", &[EDIT, "menu.edit.remove"]),
+    ("edit.crop", &[EDIT, "menu.edit.crop"]),
+    ("edit.remove_dead", &[EDIT, "menu.edit.remove_dead"]),
+    (
+        "edit.remove_duplicates",
+        &[EDIT, "menu.edit.remove_duplicates"],
+    ),
+    ("edit.sort_artist", &[EDIT, SORT, "menu.edit.sort_artist"]),
+    ("edit.sort_album", &[EDIT, SORT, "menu.edit.sort_album"]),
+    ("edit.sort_title", &[EDIT, SORT, "menu.edit.sort_title"]),
     (
         "edit.sort_tracknumber",
-        &["Edit", "Sort", "By track number"],
+        &[EDIT, SORT, "menu.edit.sort_track_number"],
     ),
-    ("edit.sort_path", &["Edit", "Sort", "By file path"]),
-    ("edit.sort_randomize", &["Edit", "Sort", "Randomize"]),
-    ("edit.sort_reverse", &["Edit", "Sort", "Reverse"]),
-    ("view.layout_classic", &["View", "Layout", "Classic"]),
-    ("view.layout_advanced", &["View", "Layout", "Advanced"]),
-    ("view.theme_system", &["View", "Theme", "Follow system"]),
-    ("view.theme_light", &["View", "Theme", "Light"]),
-    ("view.theme_dark", &["View", "Theme", "Dark"]),
-    ("view.lyrics", &["View", "Lyrics"]),
-    ("view.status_bar", &["View", "Status bar"]),
-    ("view.always_on_top", &["View", "Always on top"]),
-    ("playback.play", &["Playback", "Play"]),
-    ("playback.pause", &["Playback", "Pause"]),
-    ("playback.playpause", &["Playback", "Play / Pause"]),
-    ("playback.stop", &["Playback", "Stop"]),
-    ("playback.previous", &["Playback", "Previous"]),
-    ("playback.next", &["Playback", "Next"]),
-    ("playback.random", &["Playback", "Random"]),
-    ("playback.order_default", &["Playback", "Order", "Default"]),
+    ("edit.sort_path", &[EDIT, SORT, "menu.edit.sort_path"]),
+    (
+        "edit.sort_randomize",
+        &[EDIT, SORT, "menu.edit.sort_randomize"],
+    ),
+    ("edit.sort_reverse", &[EDIT, SORT, "menu.edit.sort_reverse"]),
+    (
+        "view.layout_classic",
+        &[VIEW, LAYOUT, "menu.view.layout_classic"],
+    ),
+    (
+        "view.layout_advanced",
+        &[VIEW, LAYOUT, "menu.view.layout_advanced"],
+    ),
+    (
+        "view.theme_system",
+        &[VIEW, THEME, "menu.view.theme_system"],
+    ),
+    ("view.theme_light", &[VIEW, THEME, "menu.view.theme_light"]),
+    ("view.theme_dark", &[VIEW, THEME, "menu.view.theme_dark"]),
+    ("view.lyrics", &[VIEW, "menu.view.lyrics"]),
+    ("view.status_bar", &[VIEW, "menu.view.status_bar"]),
+    ("view.always_on_top", &[VIEW, "menu.view.always_on_top"]),
+    ("playback.play", &[PLAYBACK, "menu.play"]),
+    ("playback.pause", &[PLAYBACK, "menu.playback.pause"]),
+    ("playback.playpause", &[PLAYBACK, "shortcuts.play_pause"]),
+    ("playback.stop", &[PLAYBACK, "menu.stop"]),
+    ("playback.previous", &[PLAYBACK, "menu.previous"]),
+    ("playback.next", &[PLAYBACK, "menu.next"]),
+    ("playback.random", &[PLAYBACK, "menu.playback.random"]),
+    (
+        "playback.order_default",
+        &[PLAYBACK, ORDER, "menu.playback.order_default"],
+    ),
     (
         "playback.order_repeat_playlist",
-        &["Playback", "Order", "Repeat playlist"],
+        &[PLAYBACK, ORDER, "menu.playback.order_repeat_playlist"],
     ),
     (
         "playback.order_repeat_track",
-        &["Playback", "Order", "Repeat track"],
+        &[PLAYBACK, ORDER, "menu.playback.order_repeat_track"],
     ),
-    ("playback.order_shuffle", &["Playback", "Order", "Shuffle"]),
+    (
+        "playback.order_shuffle",
+        &[PLAYBACK, ORDER, "menu.playback.order_shuffle"],
+    ),
     (
         "playback.stop_after_current",
-        &["Playback", "Stop after current"],
+        &[PLAYBACK, "menu.playback.stop_after_current"],
     ),
     (
         "playback.cursor_follows",
-        &["Playback", "Cursor follows playback"],
+        &[PLAYBACK, "menu.playback.cursor_follows"],
     ),
-    ("playback.speed_075", &["Playback", "Speed", "0.75\u{00D7}"]),
-    ("playback.speed_100", &["Playback", "Speed", "1.00\u{00D7}"]),
-    ("playback.speed_125", &["Playback", "Speed", "1.25\u{00D7}"]),
-    ("playback.speed_150", &["Playback", "Speed", "1.50\u{00D7}"]),
-    ("playback.equalizer", &["Playback", "Equalizer"]),
-    ("playback.exclusive", &["Playback", "Exclusive mode"]),
-    ("playback.seek_back", &["Playback", "Seek", "Back 5 s"]),
+    ("playback.speed_075", &[PLAYBACK, SPEED, "0.75\u{00D7}"]),
+    ("playback.speed_100", &[PLAYBACK, SPEED, "1.00\u{00D7}"]),
+    ("playback.speed_125", &[PLAYBACK, SPEED, "1.25\u{00D7}"]),
+    ("playback.speed_150", &[PLAYBACK, SPEED, "1.50\u{00D7}"]),
+    ("playback.equalizer", &[PLAYBACK, "menu.playback.equalizer"]),
+    ("playback.exclusive", &[PLAYBACK, "menu.playback.exclusive"]),
+    (
+        "playback.seek_back",
+        &[PLAYBACK, SEEK, "menu.playback.seek_back"],
+    ),
     (
         "playback.seek_forward",
-        &["Playback", "Seek", "Forward 5 s"],
+        &[PLAYBACK, SEEK, "menu.playback.seek_forward"],
     ),
-    ("playback.volume_up", &["Playback", "Volume up"]),
-    ("playback.volume_down", &["Playback", "Volume down"]),
-    ("library.search", &["Library", "Search"]),
-    ("library.radio", &["Library", "Radio browser"]),
-    ("library.rescan", &["Library", "Rescan library"]),
-    ("library.configure", &["Library", "Configure folders"]),
+    ("playback.volume_up", &[PLAYBACK, "shortcuts.volume_up"]),
+    ("playback.volume_down", &[PLAYBACK, "shortcuts.volume_down"]),
+    ("library.search", &[LIBRARY, "menu.library.search"]),
+    ("library.radio", &[LIBRARY, "menu.library.radio"]),
+    ("library.rescan", &[LIBRARY, "menu.library.rescan"]),
+    ("library.configure", &[LIBRARY, "menu.library.configure"]),
     (
         "library.rg_scan_tracks",
-        &["Library", "ReplayGain", "Scan as tracks"],
+        &[LIBRARY, RG, "menu.replaygain.scan_tracks"],
     ),
     (
         "library.rg_scan_albums",
-        &["Library", "ReplayGain", "Scan as albums"],
+        &[LIBRARY, RG, "menu.replaygain.scan_albums"],
     ),
     (
         "library.rg_remove",
-        &["Library", "ReplayGain", "Remove ReplayGain info"],
+        &[LIBRARY, RG, "menu.replaygain.remove"],
     ),
     (
         "library.auto_track_number",
-        &["Library", "Tagging", "Auto track number"],
+        &[LIBRARY, TAGGING, "menu.tagging.auto_track_number"],
     ),
     (
         "library.format_from_file_name",
-        &["Library", "Tagging", "Format from file name"],
+        &[LIBRARY, TAGGING, "menu.tagging.format_from_file_name"],
     ),
     (
         "library.lyrics_search",
-        &["Library", "Lyrics", "Search lyrics"],
+        &[LIBRARY, LYRICS, "menu.lyrics.search"],
     ),
     (
         "library.lyrics_save",
-        &["Library", "Lyrics", "Save as .lrc"],
+        &[LIBRARY, LYRICS, "menu.lyrics.save_lrc"],
     ),
     (
         "library.lyrics_embed",
-        &["Library", "Lyrics", "Embed in tags"],
+        &[LIBRARY, LYRICS, "menu.lyrics.embed"],
     ),
-    ("library.lyrics_edit", &["Library", "Lyrics", "Edit lyrics"]),
-    ("help.check_updates", &["Help", "Check for updates"]),
-    ("help.about", &["Help", "About Lorem"]),
-    ("list.play_focused", &["Playlist", "Play"]),
-    ("list.add_to_queue", &["Playlist", "Add to queue"]),
-    ("list.properties", &["Playlist", "Properties"]),
-    ("list.show_in_explorer", &["Playlist", "Show in Explorer"]),
-    ("playlist.rename", &["Tab", "Rename"]),
-    ("playlist.close", &["Tab", "Remove"]),
-    ("playlist.next_tab", &["Tab", "Next tab"]),
-    ("playlist.prev_tab", &["Tab", "Previous tab"]),
-    ("list.rate_1", &["Playlist", "Rating", "1 star"]),
-    ("list.rate_2", &["Playlist", "Rating", "2 stars"]),
-    ("list.rate_3", &["Playlist", "Rating", "3 stars"]),
-    ("list.rate_4", &["Playlist", "Rating", "4 stars"]),
-    ("list.rate_5", &["Playlist", "Rating", "5 stars"]),
-    ("list.rate_clear", &["Playlist", "Rating", "Clear"]),
+    (
+        "library.lyrics_edit",
+        &[LIBRARY, LYRICS, "menu.lyrics.edit"],
+    ),
+    ("help.check_updates", &[HELP, "menu.help.check_updates"]),
+    ("help.about", &[HELP, "menu.help.about"]),
+    ("list.play_focused", &[PLAYLIST, "menu.play"]),
+    (
+        "list.add_to_queue",
+        &[PLAYLIST, "menu.context.add_to_queue"],
+    ),
+    ("list.properties", &[PLAYLIST, "menu.context.properties"]),
+    (
+        "list.show_in_explorer",
+        &[PLAYLIST, "menu.context.show_in_explorer"],
+    ),
+    ("playlist.rename", &[TAB, "menu.context.rename"]),
+    ("playlist.close", &[TAB, "menu.context.close_playlist"]),
+    ("playlist.next_tab", &[TAB, "shortcuts.next_tab"]),
+    ("playlist.prev_tab", &[TAB, "shortcuts.prev_tab"]),
+    ("list.rate_1", &[PLAYLIST, RATING, "shortcuts.stars_1"]),
+    ("list.rate_2", &[PLAYLIST, RATING, "shortcuts.stars_2"]),
+    ("list.rate_3", &[PLAYLIST, RATING, "shortcuts.stars_3"]),
+    ("list.rate_4", &[PLAYLIST, RATING, "shortcuts.stars_4"]),
+    ("list.rate_5", &[PLAYLIST, RATING, "shortcuts.stars_5"]),
+    (
+        "list.rate_clear",
+        &[PLAYLIST, RATING, "menu.context.rating_clear"],
+    ),
 ];
 
-/// The readable name of command id `id` (the id itself when it has none).
+/// A menu label as part of a name: without the `&` marker and the `…`.
+fn plain(label: &str) -> String {
+    crate::ui::menu::parse_label(label)
+        .0
+        .replace('\u{2026}', "")
+}
+
+/// The readable name of command id `id` in the interface language (the id
+/// itself when it has none).
 pub fn name(id: &str) -> String {
+    name_in(crate::i18n::lang(), id)
+}
+
+/// The readable name of command id `id` in `lang`.
+pub fn name_in(lang: Lang, id: &str) -> String {
     NAMES
         .iter()
         .find(|(i, _)| *i == id)
-        .map(|(_, path)| path.join(" \u{203A} "))
+        .map(|(_, path)| {
+            let parts: Vec<String> = path
+                .iter()
+                .map(|k| plain(crate::i18n::text_in(lang, k)))
+                .collect();
+            parts.join(" \u{203A} ")
+        })
         .unwrap_or_else(|| id.to_string())
+}
+
+/// The name of row `r` (a command of `BINDABLE`).
+fn row_name(r: usize) -> String {
+    BINDABLE.get(r).map(|(_, id)| name(id)).unwrap_or_default()
 }
 
 /// The row (index into `BINDABLE`) of a command.
@@ -223,24 +311,21 @@ fn types_text(vk: u16) -> bool {
 /// and the main window use before shortcuts are looked up, controller
 /// `key_down`).
 pub fn refusal(c: Chord) -> Option<String> {
-    let label = c.label();
     if !c.is_named() {
-        return Some("This key cannot be used in a shortcut".into());
+        return Some(t!("shortcuts.no_name").to_string());
     }
     let plain = !c.ctrl && !c.alt && !c.win;
     let vk = c.vk;
     let why = if vk == VK_F4 && c.alt && !c.ctrl && !c.win {
-        "closes the window"
+        t!("shortcuts.closes_window")
     } else if vk == VK_SPACE as u16 && c.alt && !c.ctrl && !c.win {
-        "opens the window menu"
+        t!("shortcuts.window_menu")
     } else if vk == VK_F10 && plain && !c.shift {
-        "opens the menu bar"
+        t!("shortcuts.menu_bar")
     } else if vk == VK_F10 && plain {
-        "opens the context menu"
+        t!("shortcuts.context_menu")
     } else if types_text(vk) && plain {
-        return Some(format!(
-            "{label} types text: add Ctrl, Alt or the Windows key"
-        ));
+        t!("shortcuts.types_text")
     } else if matches!(
         u32::from(vk),
         VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END
@@ -248,13 +333,13 @@ pub fn refusal(c: Chord) -> Option<String> {
         && !c.win
         && !(c.ctrl && matches!(u32::from(vk), VK_UP | VK_DOWN))
     {
-        "moves through lists"
+        t!("shortcuts.moves_in_lists")
     } else if vk == VK_SPACE as u16 && c.ctrl && !c.alt && !c.win {
-        "selects rows in lists"
+        t!("shortcuts.selects_rows")
     } else {
         return None;
     };
-    Some(format!("{label} {why}"))
+    Some(crate::i18n::format(why, &[("chord", &c.label())]))
 }
 
 /// Whether `c` can be a global hotkey: it needs Ctrl, Alt or the Windows key,
@@ -264,13 +349,8 @@ pub fn global_allowed(c: Chord) -> bool {
 }
 
 fn global_refused(c: Chord) -> String {
-    format!(
-        "{} cannot be a global shortcut: it needs Ctrl, Alt or the Windows key",
-        c.label()
-    )
+    t!("shortcuts.not_global", chord = c.label())
 }
-
-const WIN_ONLY_GLOBAL: &str = "Shortcuts with the Windows key work only as global shortcuts";
 
 // ----- the editor's copy of [shortcuts] ---------------------------------------
 
@@ -480,17 +560,53 @@ struct PageLayout {
     error: Rect,
 }
 
+/// A line under the buttons; put in words when painted, so that it follows
+/// the interface language (§18).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Msg {
+    /// Waiting for the new chord of a row.
+    PressNew(usize),
+    EscCancels,
+    /// Why a chord cannot be a shortcut ([`refusal`]).
+    Refused(Chord),
+    PressAnother,
+    /// The chord is the shortcut of another row.
+    InUse(Chord, usize),
+    PressAgain(Chord),
+    /// The chord moved here from another row.
+    Moved(Chord, usize),
+    NotGlobal(Chord),
+    WinOnlyGlobal,
+    ResetDone,
+}
+
+impl Msg {
+    fn text(self) -> String {
+        match self {
+            Msg::PressNew(r) => t!("shortcuts.press_new", name = row_name(r)),
+            Msg::EscCancels => t!("shortcuts.esc_cancels").to_string(),
+            Msg::Refused(c) => refusal(c).unwrap_or_default(),
+            Msg::PressAnother => t!("shortcuts.press_another").to_string(),
+            Msg::InUse(c, r) => t!("shortcuts.in_use", chord = c.label(), name = row_name(r)),
+            Msg::PressAgain(c) => t!("shortcuts.press_again", chord = c.label()),
+            Msg::Moved(c, r) => t!("shortcuts.moved", chord = c.label(), name = row_name(r)),
+            Msg::NotGlobal(c) => global_refused(c),
+            Msg::WinOnlyGlobal => t!("shortcuts.win_only_global").to_string(),
+            Msg::ResetDone => t!("shortcuts.reset_done").to_string(),
+        }
+    }
+}
+
 pub struct ShortcutsPage {
-    names: Vec<String>,
     /// As shown.
     model: Model,
     /// As in the settings.
     saved: Model,
     selected: Option<usize>,
     capture: Option<Capture>,
-    /// Up to two lines under the buttons: (text, emphasized). Emphasized lines
+    /// Up to two lines under the buttons: (line, emphasized). Emphasized lines
     /// (warnings) use `text`, the others `text.secondary`.
-    message: Vec<(String, bool)>,
+    message: Vec<(Msg, bool)>,
     /// Global hotkeys Windows did not register (`Gui::apply_global_hotkeys`).
     failures: Vec<(Chord, String)>,
     /// Press keys… · Remove · Reset all.
@@ -515,14 +631,13 @@ impl ShortcutsPage {
     /// The page with the default shortcuts (until [`ShortcutsPage::set`]).
     pub fn new() -> ShortcutsPage {
         let mut page = ShortcutsPage {
-            names: BINDABLE.iter().map(|(_, id)| name(id)).collect(),
             model: Model::defaults(),
             saved: Model::defaults(),
             selected: None,
             capture: None,
             message: Vec::new(),
             failures: Vec::new(),
-            buttons: Buttons::new(&[PRESS, REMOVE, RESET], None),
+            buttons: Buttons::new(&button_labels(), None),
             scroll: 0,
             hover_row: None,
             hover_check: None,
@@ -571,8 +686,8 @@ impl ShortcutsPage {
     }
 
     /// The lines under the buttons.
-    pub fn message(&self) -> Vec<&str> {
-        self.message.iter().map(|(m, _)| m.as_str()).collect()
+    pub fn message(&self) -> Vec<String> {
+        self.message.iter().map(|(m, _)| m.text()).collect()
     }
 
     /// The error line: the global hotkeys Windows refused that are still
@@ -650,7 +765,10 @@ impl ShortcutsPage {
         let global_w = px(GLOBAL_W, s).min(rows.w / 3);
         let shortcut_w = px(SHORTCUT_W, s).min(rows.w / 3);
         let by = list.bottom() + gap;
-        let w: Vec<i32> = [PRESS, REMOVE, RESET]
+        self.buttons.labels = button_labels().to_vec();
+        let w: Vec<i32> = self
+            .buttons
+            .labels
             .iter()
             .map(|label| controls::button_width(gfx, label, s))
             .collect();
@@ -757,13 +875,7 @@ impl ShortcutsPage {
             held: Chord::default(),
             pending: None,
         });
-        self.message = vec![
-            (
-                format!("Press the new shortcut for {}", self.names[row]),
-                false,
-            ),
-            ("Esc cancels".into(), false),
-        ];
+        self.message = vec![(Msg::PressNew(row), false), (Msg::EscCancels, false)];
         self.reveal(row);
     }
 
@@ -783,20 +895,16 @@ impl ShortcutsPage {
         let Some(cap) = self.capture else {
             return;
         };
-        if let Some(why) = refusal(chord) {
+        if refusal(chord).is_some() {
             self.capture = Some(Capture {
                 pending: None,
                 ..cap
             });
-            self.message = vec![
-                (why, true),
-                ("Press another shortcut, or Esc to cancel".into(), false),
-            ];
+            self.message = vec![(Msg::Refused(chord), true), (Msg::PressAnother, false)];
             return;
         }
         let row = cap.row;
         let owner = self.model.owner(chord);
-        let label = chord.label();
         if let Some(o) = owner.filter(|&o| o != row) {
             if cap.pending != Some(chord) {
                 self.capture = Some(Capture {
@@ -804,14 +912,8 @@ impl ShortcutsPage {
                     ..cap
                 });
                 self.message = vec![
-                    (
-                        format!("{label} is already used by {}", self.names[o]),
-                        true,
-                    ),
-                    (
-                        format!("Press {label} again to move it here, or Esc to cancel"),
-                        false,
-                    ),
+                    (Msg::InUse(chord, o), true),
+                    (Msg::PressAgain(chord), false),
                 ];
                 return;
             }
@@ -822,11 +924,10 @@ impl ShortcutsPage {
         self.capture = None;
         self.message.clear();
         if let Some(o) = owner.filter(|&o| o != row) {
-            self.message
-                .push((format!("{label} moved here from {}", self.names[o]), false));
+            self.message.push((Msg::Moved(chord, o), false));
         }
         if was_global && !global {
-            self.message.push((global_refused(chord), true));
+            self.message.push((Msg::NotGlobal(chord), true));
         }
         self.update_buttons();
     }
@@ -845,7 +946,7 @@ impl ShortcutsPage {
     pub fn reset_all(&mut self) {
         self.capture = None;
         self.model = Model::defaults();
-        self.message = vec![("All shortcuts are back to their defaults".into(), false)];
+        self.message = vec![(Msg::ResetDone, false)];
         self.update_buttons();
     }
 
@@ -858,11 +959,11 @@ impl ShortcutsPage {
         let on = !self.model.is_global(r);
         if on {
             if let Some(b) = row.iter().find(|b| !global_allowed(b.chord)) {
-                self.message = vec![(global_refused(b.chord), true)];
+                self.message = vec![(Msg::NotGlobal(b.chord), true)];
                 return;
             }
         } else if row.iter().any(|b| b.chord.win) {
-            self.message = vec![(WIN_ONLY_GLOBAL.into(), true)];
+            self.message = vec![(Msg::WinOnlyGlobal, true)];
             return;
         }
         self.model.set_global(r, on);
@@ -1082,7 +1183,7 @@ impl ShortcutsPage {
             Some(cap) => match cap.pending {
                 Some(p) => (p.label(), false),
                 None if cap.held != Chord::default() => (held_label(cap.held), false),
-                None => (PRESS.to_string(), true),
+                None => (t!("shortcuts.press").to_string(), true),
             },
             None => (self.model.label(r), false),
         }
@@ -1106,9 +1207,17 @@ impl ShortcutsPage {
         c.vline(sx - 1, h.y, h.h - 1, t.line_header);
         c.vline(gx - 1, h.y, h.h - 1, t.line_header);
         let hr = |x: i32, w: i32| Rect::new(x + pad, h.y, (w - 2 * pad).max(0), h.h - 1);
-        cx.text("Command", hr(h.x, sx - h.x), t.text_header);
-        cx.text("Shortcut", hr(sx, l.shortcut_w), t.text_header);
-        cx.text("Global", hr(gx, h.right() - gx), t.text_header);
+        cx.text(t!("shortcuts.command"), hr(h.x, sx - h.x), t.text_header);
+        cx.text(
+            t!("shortcuts.shortcut"),
+            hr(sx, l.shortcut_w),
+            t.text_header,
+        );
+        cx.text(
+            t!("shortcuts.global"),
+            hr(gx, h.right() - gx),
+            t.text_header,
+        );
         // Rows.
         let row_h = self.row_h();
         let active = focus == Some(KeyItem::List);
@@ -1135,7 +1244,7 @@ impl ShortcutsPage {
             }
             let text = if on_accent { t.selection_text } else { t.text };
             cx.text(
-                &self.names[r],
+                &row_name(r),
                 Rect::new(rows.x + pad, y, (sx - rows.x - 2 * pad).max(0), row_h),
                 text,
             );
@@ -1194,11 +1303,15 @@ impl ShortcutsPage {
             _ => None,
         };
         self.buttons.draw(cx, bf);
-        for ((text, strong), r) in self.message.iter().zip(l.lines) {
-            cx.text(text, r, if *strong { t.text } else { t.text_secondary });
+        for ((m, strong), r) in self.message.iter().zip(l.lines) {
+            cx.text(
+                &m.text(),
+                r,
+                if *strong { t.text } else { t.text_secondary },
+            );
         }
         if self.message.is_empty() {
-            cx.text(HINT, l.lines[0], t.text_secondary);
+            cx.text(t!("shortcuts.hint"), l.lines[0], t.text_secondary);
         }
         if let Some(e) = self.error_line() {
             cx.text(&e, l.error, t.text);
@@ -1262,7 +1375,7 @@ mod tests {
     use crate::ui::menu::{Action as MenuAction, Menu};
     use crate::ui::state::UiState;
     use crate::ui::theme::{SystemTheme, ThemeMode};
-    use crate::ui::widgets::menubar::MENUS;
+    use crate::ui::widgets::menubar::titles;
 
     const NONE: Mods = Mods::NONE;
     const CTRL: Mods = Mods {
@@ -1347,6 +1460,8 @@ mod tests {
         }
     }
 
+    /// The names use the menus' texts: in both languages, a command in the
+    /// menu bar is named by its menu path.
     #[test]
     fn every_command_has_a_name_and_menu_items_match_the_menus() {
         for (_, id) in BINDABLE {
@@ -1357,20 +1472,44 @@ mod tests {
         let u = UiState::new(ThemeMode::Light, SystemTheme::default());
         let keys = KeyMap::defaults();
         let env = menu_env(&m, &u, &keys);
-        let mut items = Vec::new();
-        for (i, (top, _)) in MENUS.iter().enumerate() {
-            walk(&menubar(i, &env), top, &mut items);
+        for lang in [Lang::En, Lang::Tr] {
+            let mut items = Vec::new();
+            for (i, (top, _)) in titles(lang).iter().enumerate() {
+                let menu = crate::app::menus::in_lang(lang, || menubar(i, &env));
+                walk(&menu, top, &mut items);
+            }
+            let mut checked = 0;
+            for (path, cmd) in items {
+                if let Some(id) = cmd.id() {
+                    assert_eq!(name_in(lang, id), path, "{lang:?} {id}");
+                    checked += 1;
+                }
+            }
+            assert!(checked >= 70, "{checked}");
         }
-        let mut checked = 0;
-        for (path, cmd) in items {
-            if let Some(id) = cmd.id() {
-                assert_eq!(name(id), path, "{id}");
-                checked += 1;
+        assert_eq!(name_in(Lang::En, "file.open"), "File \u{203A} Open");
+        assert_eq!(name_in(Lang::Tr, "file.open"), "Dosya \u{203A} A\u{e7}");
+        assert_eq!(
+            name_in(Lang::Tr, "playback.speed_075"),
+            "\u{c7}alma \u{203A} H\u{131}z \u{203A} 0.75\u{00D7}"
+        );
+        assert_eq!(name("no.such"), "no.such");
+    }
+
+    /// Every part of a name is a text key of both languages, but the speeds,
+    /// which are the same in every language.
+    #[test]
+    fn name_parts_are_text_keys() {
+        for (id, path) in NAMES {
+            for part in path.iter() {
+                if !part.chars().any(char::is_alphabetic) {
+                    continue;
+                }
+                for lang in [Lang::En, Lang::Tr] {
+                    assert_ne!(crate::i18n::text_in(lang, part), *part, "{id}: {part}");
+                }
             }
         }
-        assert!(checked >= 70, "{checked}");
-        assert_eq!(name("file.open"), "File \u{203A} Open");
-        assert_eq!(name("no.such"), "no.such");
     }
 
     #[test]
@@ -1470,7 +1609,10 @@ mod tests {
             p.message()[0],
             "Press the new shortcut for File \u{203A} Open"
         );
-        assert_eq!(p.shortcut_cell(row("file.open")), (PRESS.to_string(), true));
+        assert_eq!(
+            p.shortcut_cell(row("file.open")),
+            ("Press keys\u{2026}".to_string(), true)
+        );
         // Modifiers alone only show what is held.
         assert!(p.key_down(KeyItem::List, 0x11, CTRL, false));
         assert!(p.key_down(KeyItem::List, 0x12, CTRL_ALT, false));
@@ -1564,7 +1706,10 @@ mod tests {
         assert!(p.model().is_global(row("playback.random")));
         p.toggle_global(row("playback.random"));
         assert!(p.model().is_global(row("playback.random")));
-        assert_eq!(p.message(), [WIN_ONLY_GLOBAL]);
+        assert_eq!(
+            p.message(),
+            ["Shortcuts with the Windows key work only as global shortcuts"]
+        );
     }
 
     #[test]

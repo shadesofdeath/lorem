@@ -253,7 +253,7 @@ impl Controller {
         if let Some(i) = (0..self.m.playlists.len()).find(|&i| self.can_edit(i)) {
             return i;
         }
-        self.new_playlist(gfx, "Default", Vec::new());
+        self.new_playlist(gfx, crate::t!("playlist.default"), Vec::new());
         self.m.active
     }
 
@@ -371,7 +371,7 @@ impl Controller {
         let order: Vec<usize> = (0..n).filter(|&k| k != i).collect();
         self.permute_playlists(&order);
         if self.m.playlists.is_empty() {
-            let mut p = Playlist::new("Default");
+            let mut p = Playlist::new(crate::t!("playlist.default"));
             p.file_id = self.new_playlist_id();
             p.dirty = true;
             self.m.playlists.push(p);
@@ -928,8 +928,9 @@ impl Controller {
         filter: usize,
     ) -> Result<(), String> {
         use crate::playlist::format;
-        let pl = self.playlist_by_id(id).ok_or("the playlist was closed")?;
-        let p = self.m.playlists.get(pl).ok_or("the playlist was closed")?;
+        let closed = || crate::t!("playlist_io.playlist_closed").to_string();
+        let pl = self.playlist_by_id(id).ok_or_else(closed)?;
+        let p = self.m.playlists.get(pl).ok_or_else(closed)?;
         let entries: Vec<_> = p
             .items
             .iter()

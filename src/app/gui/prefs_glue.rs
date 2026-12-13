@@ -16,7 +16,7 @@ use crate::config::Settings;
 use crate::sys::window::{self, Event, WindowId};
 use crate::sys::{dialogs, shell};
 use crate::util::log::Level;
-use crate::{log_error, log_info};
+use crate::{log_error, log_info, t, tn};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -109,8 +109,7 @@ impl Gui {
                     }
                 }
                 Reapply::Render => {
-                    self.ctl
-                        .message("Rendering: the change takes effect after a restart");
+                    self.ctl.message(t!("prefs.general.render_restart"));
                 }
                 Reapply::Dsp => self.push_dsp(),
                 Reapply::Equalizer => {
@@ -139,10 +138,10 @@ impl Gui {
                         p.apply(&self.settings.discord);
                     }
                 }
-                // The controller took these. The language has nothing to change
-                // until the interface is localised (README §18).
-                Reapply::Language
-                | Reapply::Theme
+                // Every text anew, without a restart (README §18).
+                Reapply::Language => self.apply_language(),
+                // The controller took these.
+                Reapply::Theme
                 | Reapply::Layout
                 | Reapply::GroupFormat
                 | Reapply::CursorFollows
@@ -194,47 +193,42 @@ impl Gui {
             PrefsCmd::OpenEqualizer => self.open_equalizer(),
             PrefsCmd::PickLyricsFolder => {
                 self.prefs_dialog(|owner| {
-                    match dialogs::pick_folder(Some(owner), "Global lyrics folder") {
+                    match dialogs::pick_folder(Some(owner), t!("prefs.lyrics.global_folder")) {
                         Ok(Some(dir)) => Some(PrefsDone::LyricsFolder(dir)),
                         Ok(None) => None,
-                        Err(e) => Some(PrefsDone::Status(format!(
-                            "Cannot open the folder picker: {e}"
+                        Err(e) => Some(PrefsDone::Status(t!(
+                            "prefs.lyrics.picker_failed",
+                            error = e
                         ))),
                     }
                 });
             }
             PrefsCmd::ClearLyricsCache => match &self.lyrics {
-                Some(l) => l.clear_cache(
-                    self.done_sender("Lyrics cache cleared", "Cannot clear the lyrics cache"),
-                ),
-                None => self.ctl.message("There is no lyrics cache in the demo"),
+                Some(l) => l.clear_cache(self.done_sender(
+                    t!("prefs.lyrics.cache_cleared"),
+                    t!("prefs.lyrics.clear_failed"),
+                )),
+                None => self.ctl.message(t!("prefs.lyrics.no_cache")),
             },
             PrefsCmd::ClearArtCache => match &self.art {
-                Some(a) => a.clear_cache(self.done_sender(
-                    "Album art cache cleared",
-                    "Cannot clear the album art cache",
-                )),
-                None => self.ctl.message("There is no album art cache in the demo"),
+                Some(a) => a.clear_cache(
+                    self.done_sender(t!("prefs.art.cache_cleared"), t!("prefs.art.clear_failed")),
+                ),
+                None => self.ctl.message(t!("prefs.art.no_cache")),
             },
             PrefsCmd::ClearRadioRecent => match &self.radio_svc {
                 Some(r) => r.clear_recent(self.done_sender(
-                    "Recently played stations cleared",
-                    "Cannot clear recent stations",
+                    t!("prefs.radio.recent_cleared"),
+                    t!("prefs.radio.clear_failed"),
                 )),
-                None => self
-                    .ctl
-                    .message("There are no recently played stations in the demo"),
+                None => self.ctl.message(t!("prefs.radio.no_recent")),
             },
             PrefsCmd::ExportRadioFavorites => self.export_radio_favorites(),
             PrefsCmd::OpenDataFolder => self.open_data_folder(),
             PrefsCmd::ResetAllSettings => {
                 self.prefs_dialog(|owner| {
-                    dialogs::ask(
-                        Some(owner),
-                        "Lorem",
-                        "Reset all settings to their defaults?",
-                    )
-                    .then_some(PrefsDone::Reset)
+                    dialogs::ask(Some(owner), "Lorem", t!("prefs.advanced.reset_question"))
+                        .then_some(PrefsDone::Reset)
                 });
             }
         }
@@ -264,20 +258,20 @@ impl Gui {
             .spawn(move || {
                 let text = if register {
                     match filetypes::register_file_types() {
-                        Ok(()) => "File types registered".to_string(),
-                        Err(e) => format!("Cannot register file types: {e}"),
+                        Ok(()) => t!("prefs.general.types_registered").to_string(),
+                        Err(e) => t!("prefs.general.register_failed", error = e),
                     }
                 } else {
                     match filetypes::unregister_file_types() {
-                        Ok(()) => "File types unregistered".to_string(),
-                        Err(e) => format!("Cannot unregister file types: {e}"),
+                        Ok(()) => t!("prefs.general.types_unregistered").to_string(),
+                        Err(e) => t!("prefs.general.unregister_failed", error = e),
                     }
                 };
                 status(text);
             });
         if let Err(e) = spawned {
             self.ctl
-                .message(format!("Cannot change the file types: {e}"));
+                .message(t!("prefs.general.change_failed", error = e));
         }
     }
 
@@ -288,32 +282,33 @@ impl Gui {
         let count = favs.iter().filter(|s| !s.stream_url().is_empty()).count();
         let text = crate::app::radio::favorites_m3u8(favs);
         if count == 0 {
-            self.ctl.message("There are no favorite stations to export");
+            self.ctl.message(t!("prefs.radio.no_favorites"));
             return;
         }
         self.prefs_dialog(move |owner| {
-            let filters = [("M3U8 playlist (UTF-8)", "*.m3u8")];
+            // The suggested file name is the user's to keep: in their language.
+            let filters = [(t!("prefs.radio.filter"), "*.m3u8")];
             let path = match dialogs::save_file(
                 Some(owner),
-                "Export favorites",
+                t!("prefs.radio.export_title"),
                 &filters,
-                "Radio favorites.m3u8",
+                t!("prefs.radio.default_name"),
                 "m3u8",
             ) {
                 Ok(Some((path, _))) => path,
                 Ok(None) => return None,
                 Err(e) => {
-                    return Some(PrefsDone::Status(format!(
-                        "Cannot open the save dialog: {e}"
+                    return Some(PrefsDone::Status(t!(
+                        "prefs.radio.save_dialog_failed",
+                        error = e
                     )))
                 }
             };
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             Some(PrefsDone::Status(
                 match std::fs::write(&path, text.as_bytes()) {
-                    Ok(()) if count == 1 => format!("1 station exported to {name}"),
-                    Ok(()) => format!("{count} stations exported to {name}"),
-                    Err(e) => format!("Cannot export favorites: {e}"),
+                    Ok(()) => tn!("prefs.radio.exported", count, name = name),
+                    Err(e) => t!("prefs.radio.export_failed", error = e),
                 },
             ))
         });
@@ -322,14 +317,14 @@ impl Gui {
     /// Advanced › Open data folder: Explorer on the folder of `config.toml`.
     fn open_data_folder(&mut self) {
         let Some(dir) = self.paths.as_ref().map(|p| p.data.clone()) else {
-            self.ctl.message("The demo has no data folder");
+            self.ctl.message(t!("prefs.advanced.no_data_folder"));
             return;
         };
         let status = self.status_sender();
         window::defer(Box::new(move || {
             if let Err(e) = shell::open_folder(&dir) {
                 log_error!("open data folder: {e}");
-                status(format!("Cannot open the data folder: {e}"));
+                status(t!("prefs.advanced.open_folder_failed", error = e));
             }
             None
         }));
@@ -347,8 +342,7 @@ impl Gui {
         let prefs = reapply::reset_state(&self.state).prefs;
         self.put_prefs_state(prefs.log_level.into(), prefs.keep_stop_after_current);
         log_info!("settings reset to their defaults");
-        self.ctl
-            .message("All settings were reset to their defaults");
+        self.ctl.message(t!("prefs.advanced.reset_done"));
         self.refresh_prefs_window();
     }
 
@@ -400,14 +394,15 @@ impl Gui {
         }
     }
 
-    /// The outcome of a background clean-up as a status bar message.
+    /// The outcome of a background clean-up as a status bar message: `done`
+    /// with the number of entries removed, or `failed` with the error (texts
+    /// in the interface language).
     fn done_sender(&self, done: &'static str, failed: &'static str) -> Done {
         let status = self.status_sender();
         Box::new(move |r| {
             status(match r {
-                Ok(1) => format!("{done} (1 entry)"),
-                Ok(n) => format!("{done} ({n} entries)"),
-                Err(e) => format!("{failed}: {e}"),
+                Ok(n) => tn!("prefs.entries", n, text = done),
+                Err(e) => t!("prefs.failed", text = failed, error = e),
             })
         })
     }
@@ -454,9 +449,8 @@ impl Gui {
                 Ok(loaded) => self.config_reloaded(loaded),
                 Err(reason) => {
                     log_error!("config.toml: {reason}; settings unchanged");
-                    self.ctl.message(format!(
-                        "config.toml is not valid ({reason}); settings unchanged"
-                    ));
+                    self.ctl
+                        .message(t!("config_watch.invalid", reason = reason));
                 }
             }
         }
@@ -479,7 +473,7 @@ impl Gui {
         log_info!("config.toml reloaded: {} change(s)", what.len());
         match loaded.warnings.first() {
             Some(w) => self.ctl.message(format!("config.toml: {w}")),
-            None if !what.is_empty() => self.ctl.message("Settings reloaded from config.toml"),
+            None if !what.is_empty() => self.ctl.message(t!("config_watch.reloaded")),
             None => {}
         }
         self.refresh_prefs_window();
