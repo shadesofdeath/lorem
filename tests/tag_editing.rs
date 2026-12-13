@@ -181,6 +181,36 @@ fn properties_and_format_dialogs_are_window_commands() {
     assert!(fx.tag_writes.is_empty());
 }
 
+#[test]
+fn cover_commands_are_window_commands() {
+    let (_com, gfx) = gfx();
+    let mut c = controller(&gfx);
+    select(&mut c, &[2]);
+    for cmd in [Cmd::SaveCover, Cmd::CopyCover, Cmd::EmbedCover] {
+        c.exec(&gfx, cmd);
+    }
+    let fx = c.take_effects();
+    assert_eq!(
+        fx.platform,
+        vec![Cmd::SaveCover, Cmd::CopyCover, Cmd::EmbedCover]
+    );
+    assert!(
+        fx.tag_writes.is_empty(),
+        "the window embeds through the writer"
+    );
+    // §12: the art menu offers what the shown cover and the selection allow.
+    let enabled = |has_art, sel| -> Vec<bool> {
+        lorem::app::menus::art_context(has_art, sel)
+            .items
+            .iter()
+            .map(|i| i.enabled)
+            .collect()
+    };
+    assert_eq!(enabled(true, true), vec![true, true, true]);
+    assert_eq!(enabled(true, false), vec![true, true, false]);
+    assert_eq!(enabled(false, true), vec![false, false, false]);
+}
+
 /// Waits (at most 5 s) for the first event `pick` accepts.
 fn wait_for<T>(
     t: &lorem::app::tagger::Tagger,

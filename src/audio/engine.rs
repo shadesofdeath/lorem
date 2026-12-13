@@ -1172,7 +1172,14 @@ impl AudioThread {
                     }
                 }
                 MarkerKind::End => {
-                    self.current = None;
+                    // The ended track's position is its last frame (published
+                    // before `ended`, so whoever sees the end sees it too).
+                    if let Some(c) = self.current.take() {
+                        let ms = c.pos_ms + m.frame.saturating_sub(c.frame) * 1000 / rate;
+                        self.shared
+                            .position
+                            .store(pack(c.token, ms), Ordering::Release);
+                    }
                     self.shared.ended.store(m.token, Ordering::Release);
                     (self.shared.notify)();
                     ended = true;

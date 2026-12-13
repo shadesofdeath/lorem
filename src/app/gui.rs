@@ -2,6 +2,7 @@
 //! forwards window events to the [`Controller`] and applies its effects.
 
 use super::args::{Args, Command};
+use super::artwork::{ArtEvent, ArtLoader, Reach, APP_ART};
 use super::commands::Cmd;
 use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
 use super::dialogs::autoplaylist::AutoplaylistDialog;
@@ -15,6 +16,8 @@ use super::loader::{AddMode, Loader};
 use super::model::{Model, PlayStatus};
 use super::player::Player;
 use super::tagger::{TagEvent, Tagger, APP_TAGS};
+use crate::art::cache::Cache;
+use crate::art::lookup::{self as art_lookup, ArtOptions, ArtRequest, RateLimiter};
 use crate::audio::engine::{Engine, Notifier};
 use crate::audio::output::OutputKind;
 use crate::config::{Paths, Settings, State};
@@ -30,6 +33,7 @@ use crate::ui::menu;
 use crate::ui::state::UiState;
 use crate::ui::theme::{SystemTheme, ThemeMode};
 use crate::util::text::format_thousands;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -55,6 +59,8 @@ enum DialogResult {
     },
     /// Preferences › Library › Add…: a folder for the library.
     LibraryFolder(PathBuf),
+    /// Save cover as…: the picture's bytes to `path`.
+    SaveCover { path: PathBuf, data: Vec<u8> },
 }
 
 /// "Audio files" / "Playlists" / "All files" filters of the open dialogs.
@@ -203,6 +209,19 @@ pub struct Gui {
     tagger: Option<Tagger>,
     /// Last tag read request (Properties).
     tag_seq: u64,
+    /// Album art loader thread (§12; not in the demo fixture, whose covers are drawn).
+    art: Option<ArtLoader>,
+    /// Disk cache of downloaded covers (originals for Save cover as / Copy).
+    art_cache: Option<Arc<Cache>>,
+    /// Last art panel request and what it asked for (the same is not asked again).
+    art_seq: u64,
+    art_want: Option<(ArtRequest, Reach)>,
+    /// Group thumbnails asked for and not answered yet (album key, pixels) / albums
+    /// known to have no cover.
+    thumbs_pending: HashSet<(u64, u32)>,
+    thumbs_missing: HashSet<u64>,
+    /// Shared HTTP client (album art; later lyrics, radio, scrobbling).
+    http: Option<Arc<dyn crate::net::http::Http>>,
 }
 
 /// Which dialog window an event belongs to.
@@ -218,9 +237,280 @@ enum DialogKind {
 }
 
 impl Gui {
+    /// Brings the art panel and layout B's group thumbnails up to date: the demo
+    /// fixture draws its covers, otherwise the art loader is asked for what changed.
     fn refresh_art(&mut self) {
-        self.ctl.u.art = crate::ui::snapshot::art_image(&self.gfx, &self.ctl.m, &self.ctl.f);
-        crate::ui::snapshot::fill_thumbs(&self.gfx, &self.ctl.m, &mut self.ctl.u);
+        if self.art.is_none() {
+            self.ctl.u.art = crate::ui::snapshot::art_image(&self.gfx, &self.ctl.m, &self.ctl.f);
+            crate::ui::snapshot::fill_thumbs(&self.gfx, &self.ctl.m, &mut self.ctl.u);
+            self.release_images();
+            return;
+        }
+        self.request_panel_art();
+        self.request_thumbs();
+    }
+
+    /// The cover the art panel should show (§7.4: the playing track, else the
+    /// focused / selected one) and what its lookup may use.
+    fn panel_want(&self) -> Option<(ArtRequest, Reach)> {
+        let m = &self.ctl.m;
+        let id = crate::ui::snapshot::art_track(m)?;
+        let t = m.track(id)?;
+        if t.is_stream() {
+            return None;
+        }
+        let image = match (&self.ctl.f.a, &self.ctl.f.b) {
+            (Some(a), _) => a.art_image,
+            (None, Some(b)) => b.art_image,
+            (None, None) => return None,
+        };
+        let px = image.w.max(image.h);
+        if px <= 0 {
+            return None;
+        }
+        let playing =
+            m.status != PlayStatus::Stopped && m.now.as_ref().is_some_and(|n| n.track == id);
+        Some((
+            art_request(t, px as u32),
+            Reach {
+                online: self.settings.art.online,
+                fetch: playing && self.http.is_some(),
+            },
+        ))
+    }
+
+    fn request_panel_art(&mut self) {
+        let want = self.panel_want();
+        if want == self.art_want {
+            return;
+        }
+        self.art_want = want.clone();
+        self.art_seq += 1;
+        match (want, &self.art) {
+            (Some((req, reach)), Some(loader)) => loader.panel(self.art_seq, req, reach),
+            _ => {
+                if self.ctl.u.art.take().is_some() {
+                    self.invalidate_art();
+                    self.release_images();
+                }
+            }
+        }
+    }
+
+    /// Asks for the thumbnails of the B group headers in view that are not loaded
+    /// (§7.5; at most 64 kept, the newest first).
+    fn request_thumbs(&mut self) {
+        if self.ctl.u.layout != crate::ui::state::LayoutKind::Advanced {
+            return;
+        }
+        let Some(loader) = self.art.as_ref() else {
+            return;
+        };
+        let px = px(32, self.ctl.u.scale).max(1) as u32;
+        let online = self.settings.art.online;
+        let wanted =
+            crate::ui::snapshot::visible_group_covers(&self.ctl.m, &self.ctl.u, &self.ctl.f);
+        for (key, id) in wanted {
+            if self.thumbs_pending.len() >= 32 {
+                break;
+            }
+            if self.ctl.u.touch_thumb(key)
+                || self.thumbs_pending.contains(&(key, px))
+                || self.thumbs_missing.contains(&key)
+            {
+                continue;
+            }
+            let Some(t) = self.ctl.m.track(id) else {
+                continue;
+            };
+            self.thumbs_pending.insert((key, px));
+            loader.thumb(key, art_request(t, px), online);
+        }
+    }
+
+    fn art_events(&mut self) {
+        let events = match &self.art {
+            Some(l) => l.take(),
+            None => return,
+        };
+        let thumb_px = px(32, self.ctl.u.scale).max(1) as u32;
+        let (mut panel, mut thumbs) = (false, false);
+        for e in events {
+            match e {
+                ArtEvent::Panel { seq, image, source } => {
+                    if seq != self.art_seq {
+                        continue;
+                    }
+                    // A downloaded cover is the album's thumbnail too.
+                    if source == Some(crate::art::Source::Online) {
+                        if let Some((req, _)) = &self.art_want {
+                            self.thumbs_missing.remove(&req.key());
+                        }
+                    }
+                    self.ctl.u.art = image;
+                    panel = true;
+                }
+                ArtEvent::Thumb { key, px, image } => {
+                    self.thumbs_pending.remove(&(key, px));
+                    // Rendered for the scale before a DPI change.
+                    if px != thumb_px {
+                        continue;
+                    }
+                    match image {
+                        Some(img) => self.ctl.u.put_thumb(key, img),
+                        None => {
+                            self.thumbs_missing.insert(key);
+                        }
+                    }
+                    thumbs = true;
+                }
+            }
+        }
+        if panel {
+            self.invalidate_art();
+        }
+        if thumbs {
+            if let Some(b) = &self.ctl.f.b {
+                self.main.invalidate_rect(b.playlist_area);
+            }
+        }
+        if panel || thumbs {
+            self.release_images();
+            self.request_thumbs();
+        }
+    }
+
+    /// Tags written to `paths` may carry a new cover: their albums are loaded again.
+    fn art_files_changed(&mut self, paths: &[String]) {
+        if self.art.is_none() || paths.is_empty() {
+            return;
+        }
+        for p in paths {
+            let key = self
+                .ctl
+                .m
+                .store
+                .find(p, 0)
+                .and_then(|id| self.ctl.m.track(id))
+                .map(|t| t.art_key);
+            if let Some(k) = key {
+                self.thumbs_missing.remove(&k);
+                self.ctl.u.thumbs.retain(|(tk, _)| *tk != k);
+            }
+        }
+        let shown = self.art_want.as_ref().map(|(r, _)| r.path.clone());
+        if shown.is_some_and(|s| paths.iter().any(|p| s.as_os_str() == p.as_str())) {
+            self.art_want = None;
+        }
+        self.refresh_art();
+    }
+
+    fn invalidate_art(&self) {
+        if let Some(a) = &self.ctl.f.a {
+            self.main.invalidate_rect(a.art);
+        }
+        if let Some(b) = &self.ctl.f.b {
+            self.main.invalidate_rect(b.art);
+        }
+    }
+
+    /// Releases the device bitmaps of covers no longer shown (§12: only the visible
+    /// ones stay in memory).
+    fn release_images(&self) {
+        let Some(t) = &self.target else {
+            return;
+        };
+        let mut live: Vec<u64> = self.ctl.u.thumbs.iter().map(|(_, i)| i.id).collect();
+        if let Some(a) = &self.ctl.u.art {
+            live.push(a.id);
+        }
+        t.retain_images(|id| live.contains(&id));
+    }
+
+    /// The shown cover at its original size: embedded picture, folder file or the
+    /// downloaded original (the demo fixture's drawn cover as a PNG).
+    fn original_cover(&self) -> Option<Vec<u8>> {
+        self.ctl.u.art.as_ref()?;
+        let Some(cache) = &self.art_cache else {
+            let id = crate::ui::snapshot::art_track(&self.ctl.m)?;
+            let key = self.ctl.m.track(id)?.art_key;
+            let spec = crate::app::fixture::cover_for(key)?;
+            let img = crate::ui::art::render_cover(&self.gfx, &spec, 500, key)?;
+            return crate::art::cache::to_png(&self.gfx, &img).ok();
+        };
+        let (req, reach) = self.panel_want()?;
+        let opts = ArtOptions {
+            online: reach.online,
+            webp: crate::sys::wic::has_webp(&self.gfx),
+            ..ArtOptions::default()
+        };
+        art_lookup::original(&ArtRequest { px: 0, ..req }, &opts, cache).map(|(b, _)| b)
+    }
+
+    fn save_cover(&mut self) {
+        let Some(data) = self.original_cover() else {
+            return;
+        };
+        let (ext, kind) = match crate::art::musicbrainz::sniff_image(&data) {
+            Some("image/png") => ("png", "PNG image"),
+            Some("image/gif") => ("gif", "GIF image"),
+            Some("image/webp") => ("webp", "WebP image"),
+            Some("image/bmp") => ("bmp", "Bitmap image"),
+            _ => ("jpg", "JPEG image"),
+        };
+        self.run_dialog(move |owner| {
+            let spec = format!("*.{ext}");
+            let filters = [(kind, spec.as_str()), ("All files", "*.*")];
+            let name = format!("cover.{ext}");
+            match dialogs::save_file(Some(owner), "Save cover as", &filters, &name, ext) {
+                Ok(Some((path, _))) => Some(DialogResult::SaveCover { path, data }),
+                Ok(None) => None,
+                Err(e) => {
+                    log_error!("save cover dialog: {e}");
+                    None
+                }
+            }
+        });
+    }
+
+    fn copy_cover(&mut self) {
+        let Some(data) = self.original_cover() else {
+            return;
+        };
+        let copied = crate::sys::wic::decode_bytes(&self.gfx, &data, 0, 0)
+            .map_err(|e| e.to_string())
+            .and_then(|img| {
+                clipboard::set_image(self.main, img.w, img.h, &img.data).map_err(|e| e.to_string())
+            });
+        if let Err(e) = copied {
+            self.ctl.message(format!("Could not copy cover: {e}"));
+        }
+    }
+
+    /// Embed into selected files (§12): the shown cover goes to the tag writer as the
+    /// front cover of every taggable selected track.
+    fn embed_cover(&mut self) {
+        let Some(data) = self.original_cover() else {
+            return;
+        };
+        let batch: crate::app::tagger::Batch = self
+            .ctl
+            .tag_selection()
+            .iter()
+            .filter(|t| crate::app::controller::taggable(t))
+            .map(|t| {
+                (
+                    t.path.clone(),
+                    vec![crate::tags::write::Edit::Cover { data: data.clone() }],
+                )
+            })
+            .collect();
+        if batch.is_empty() {
+            self.ctl
+                .message("Cannot embed the cover: no taggable file selected".to_string());
+            return;
+        }
+        self.ctl.write_tags(batch);
     }
 
     /// Shows the search box EDIT over layout B's search frame (creating it on
@@ -670,6 +960,9 @@ impl Gui {
                 }
             }
             Cmd::Properties => self.open_properties(),
+            Cmd::SaveCover => self.save_cover(),
+            Cmd::CopyCover => self.copy_cover(),
+            Cmd::EmbedCover => self.embed_cover(),
             Cmd::FormatFromFileName => {
                 let paths: Vec<String> = self
                     .ctl
@@ -761,7 +1054,15 @@ impl Gui {
                         w.set_fields(&env, seq, files);
                     }
                 }
-                TagEvent::Written { results } => self.ctl.tags_written(results),
+                TagEvent::Written { results } => {
+                    let written: Vec<String> = results
+                        .iter()
+                        .filter(|(_, r)| r.is_ok())
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    self.ctl.tags_written(results);
+                    self.art_files_changed(&written);
+                }
             }
         }
         self.apply();
@@ -803,6 +1104,11 @@ impl Gui {
                 DialogResult::LibraryFolder(dir) => {
                     if let Some(lib) = &self.library {
                         lib.add_folder(&dir);
+                    }
+                }
+                DialogResult::SaveCover { path, data } => {
+                    if let Err(e) = std::fs::write(&path, &data) {
+                        self.ctl.message(format!("Could not save cover: {e}"));
                     }
                 }
             }
@@ -932,6 +1238,8 @@ impl Gui {
                 None
             }));
         }
+        // Group headers scrolled into view need their thumbnails.
+        self.request_thumbs();
     }
 
     /// Writes `state.toml` (window placement + view + resume point) if it changed.
@@ -1407,6 +1715,10 @@ impl Gui {
                 self.tag_events();
                 Some(0)
             }
+            Event::App { msg: APP_ART, .. } => {
+                self.art_events();
+                Some(0)
+            }
             Event::EditKey { ctl, vk, .. }
                 if self.rename_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
             {
@@ -1551,6 +1863,8 @@ impl Gui {
                     }
                 }
                 self.tagger = None;
+                // The art thread ends after its current lookup, unwaited.
+                self.art = None;
                 // Stops the library threads (and the folder watcher).
                 self.library = None;
                 self.drop_target = None;
@@ -1686,7 +2000,32 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         format: None,
         tagger: (!args.fixture_demo).then(|| Tagger::start(Some(main.poster()))),
         tag_seq: 0,
+        art: None,
+        art_cache: None,
+        art_seq: 0,
+        art_want: None,
+        thumbs_pending: HashSet::new(),
+        thumbs_missing: HashSet::new(),
+        http: None,
     };
+    if saving {
+        gui.http = match crate::sys::winhttp::WinHttp::new() {
+            Ok(h) => Some(Arc::new(h)),
+            Err(e) => {
+                log_error!("http client: {e}");
+                None
+            }
+        };
+        let limit = u64::from(gui.settings.art.cache_mb) * 1024 * 1024;
+        let cache = Arc::new(Cache::new(paths.art_cache_dir(), limit));
+        gui.art = Some(ArtLoader::start(
+            Some(main.poster()),
+            Arc::clone(&cache),
+            gui.http.clone(),
+            Arc::new(RateLimiter::musicbrainz()),
+        ));
+        gui.art_cache = Some(cache);
+    }
     if saving {
         gui.library = Some(Library::start(&paths.library_db(), Some(main.poster())));
         gui.ctl.library_backed = true;
@@ -1723,4 +2062,15 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     let code = window::run_message_loop();
     window::clear_dispatcher();
     code
+}
+
+/// Album art request for a track's album, `px` pixels.
+fn art_request(t: &crate::library::track::TrackInfo, px: u32) -> ArtRequest {
+    ArtRequest {
+        path: PathBuf::from(&t.path),
+        artist: t.artist.clone(),
+        album_artist: t.album_artist.clone(),
+        album: t.album.clone(),
+        px,
+    }
 }

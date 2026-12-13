@@ -7,6 +7,7 @@ use super::native::{self, LoadError, Native};
 use lofty::file::FileType;
 use lofty::id3::v1::GENRES;
 use lofty::id3::v2::Id3v2Version;
+use lofty::picture::{MimeType, Picture, PictureInformation, PictureType};
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -14,8 +15,36 @@ use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
-    Set { name: String, values: Vec<String> },
-    Remove { name: String },
+    Set {
+        name: String,
+        values: Vec<String>,
+    },
+    Remove {
+        name: String,
+    },
+    /// Embeds a picture (JPEG, PNG, GIF, BMP or WebP bytes) as the front cover,
+    /// replacing the file's front covers (§12 "Embed into selected files").
+    Cover {
+        data: Vec<u8>,
+    },
+}
+
+/// The front cover picture for `data` (error when it is not an image).
+fn front_cover(data: &[u8]) -> Result<Picture, String> {
+    let mime = match crate::art::musicbrainz::sniff_image(data) {
+        Some("image/jpeg") => MimeType::Jpeg,
+        Some("image/png") => MimeType::Png,
+        Some("image/gif") => MimeType::Gif,
+        Some("image/bmp") => MimeType::Bmp,
+        Some(other) => MimeType::Unknown(other.to_string()),
+        None => return Err("Cannot write tags: not a picture".into()),
+    };
+    Ok(Picture::new_unchecked(
+        PictureType::CoverFront,
+        Some(mime),
+        None,
+        data.to_vec(),
+    ))
 }
 
 /// Whether tags of this file can be written (lofty can write its format).
@@ -39,6 +68,7 @@ fn apply_edit(map: &mut FieldMap, edit: &Edit) -> Result<(), String> {
     let (raw, values) = match edit {
         Edit::Set { name, values } => (name, clean(values)),
         Edit::Remove { name } => (name, Vec::new()),
+        Edit::Cover { .. } => return Ok(()),
     };
     let Some(name) = fields::canonical_name(raw) else {
         return Err(format!("Cannot write tags: invalid field name \"{raw}\""));
@@ -76,6 +106,14 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
     for e in edits {
         apply_edit(&mut target, e)?;
     }
+    let cover = edits
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Edit::Cover { data } => Some(front_cover(data)),
+            _ => None,
+        })
+        .transpose()?;
     // Fields shown from another tag (or none) are copied into the primary tag whole.
     let seed = loaded.primary.is_none() || !from_primary;
     let changed: BTreeSet<String> = shown
@@ -84,18 +122,37 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
         .filter(|n| seed || shown.get(*n) != target.get(*n))
         .cloned()
         .collect();
-    if changed.is_empty() {
+    if changed.is_empty() && cover.is_none() {
         return Ok(());
     }
     let ft = loaded.file_type;
     let v23 = matches!(&loaded.primary, Some(Native::Id3v2(t)) if t.original_version() == Id3v2Version::V3);
     let mut tag = loaded.primary.unwrap_or_else(|| native::new_primary(ft));
-    tag.apply(&native::units(&changed), &target, v23)?;
-    native::save(path, ft, &tag, v23)?;
-    if matches!(
-        ft,
-        FileType::Mpeg | FileType::Aac | FileType::Ape | FileType::WavPack | FileType::Mpc
-    ) {
+    if !changed.is_empty() {
+        tag.apply(&native::units(&changed), &target, v23)?;
+    }
+    match cover {
+        // FLAC pictures are metadata blocks of their own, outside the comments.
+        Some(picture) if ft == FileType::Flac => {
+            if !changed.is_empty() {
+                native::save(path, ft, &tag, v23)?;
+            }
+            let info = PictureInformation::from_picture(&picture).unwrap_or_default();
+            super::flac::set_front_cover(path, picture.as_flac_bytes(info, false))
+                .map_err(|e| native::io_message(&e, "Cannot write tags"))?;
+        }
+        Some(picture) => {
+            tag.set_front_cover(picture)?;
+            native::save(path, ft, &tag, v23)?;
+        }
+        None => native::save(path, ft, &tag, v23)?,
+    }
+    if !changed.is_empty()
+        && matches!(
+            ft,
+            FileType::Mpeg | FileType::Aac | FileType::Ape | FileType::WavPack | FileType::Mpc
+        )
+    {
         sync_id3v1(path, &target).map_err(|e| native::io_message(&e, "Cannot write tags"))?;
     }
     Ok(())

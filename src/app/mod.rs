@@ -1,6 +1,7 @@
 //! Application entry point and top-level state.
 
 pub mod args;
+pub mod artwork;
 pub mod commands;
 pub mod controller;
 pub mod dialogs;

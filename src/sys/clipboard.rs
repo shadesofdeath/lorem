@@ -20,7 +20,7 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
-use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
 
 use super::window::WindowId;
 use super::{wide, SysError, SysResult};
@@ -214,6 +214,44 @@ pub fn set(
     first_err.map_or(Ok(()), Err)
 }
 
+/// `CF_DIB` block of a top-down BGRA image: a `BITMAPINFOHEADER` (32 bpp, `BI_RGB`,
+/// bottom-up rows, as most programs expect) followed by the pixels.
+pub fn encode_dib(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
+    let stride = w as usize * 4;
+    let size = stride * h as usize;
+    let mut out = Vec::with_capacity(40 + size);
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&(h as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(size as u32).to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+    if stride > 0 {
+        for row in bgra[..size.min(bgra.len())].chunks_exact(stride).rev() {
+            out.extend_from_slice(row);
+        }
+    }
+    out
+}
+
+/// Puts a picture on the clipboard as `CF_DIB` (top-down BGRA, `w`×`h`), replacing
+/// its contents. `owner` must be a window of the calling thread.
+pub fn set_image(owner: WindowId, w: u32, h: u32, bgra: &[u8]) -> SysResult<()> {
+    if owner.is_null() {
+        return Err(SysError::msg("clipboard: an owner window is required"));
+    }
+    if w == 0 || h == 0 || bgra.len() < w as usize * h as usize * 4 {
+        return Err(SysError::msg("clipboard: empty image"));
+    }
+    let block = encode_dib(w, h, bgra);
+    let _open = OpenGuard::open(owner)?;
+    // SAFETY: the clipboard is open on this thread (`_open`) with `owner` as owner.
+    unsafe { EmptyClipboard()? };
+    put_block(u32::from(CF_DIB.0), &block)
+}
+
 /// Reads files, text and private bytes from the clipboard. Missing formats are
 /// empty/`None`; only failing to open the clipboard is an error.
 pub fn get(owner: WindowId) -> SysResult<Clip> {
@@ -376,6 +414,29 @@ mod tests {
 
     fn utf16le(s: &str) -> Vec<u8> {
         s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn dib_is_bottom_up_32_bpp() {
+        // 2×2: top row red, green; bottom row blue, white (BGRA).
+        let px = [
+            0, 0, 255, 255, 0, 255, 0, 255, //
+            255, 0, 0, 255, 255, 255, 255, 255,
+        ];
+        let dib = encode_dib(2, 2, &px);
+        assert_eq!(dib.len(), 40 + 16);
+        assert_eq!(&dib[..4], &40u32.to_le_bytes());
+        assert_eq!(&dib[4..8], &2i32.to_le_bytes());
+        assert_eq!(
+            &dib[8..12],
+            &2i32.to_le_bytes(),
+            "positive height: bottom-up"
+        );
+        assert_eq!(&dib[14..16], &32u16.to_le_bytes());
+        assert_eq!(&dib[16..20], &0u32.to_le_bytes(), "BI_RGB");
+        assert_eq!(&dib[20..24], &16u32.to_le_bytes());
+        assert_eq!(&dib[40..48], &px[8..16], "bottom row first");
+        assert_eq!(&dib[48..56], &px[..8]);
     }
 
     #[test]

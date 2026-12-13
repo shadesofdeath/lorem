@@ -37,7 +37,16 @@ impl TrackStore {
     }
 
     /// Inserts or replaces a track (matched by path + subsong); returns its id.
+    /// Tracks with an album get their album art key (§12) here, whatever their source.
     pub fn upsert(&mut self, mut t: TrackInfo) -> u32 {
+        if t.art_key == 0 && !t.album.trim().is_empty() {
+            let artist = if t.album_artist.trim().is_empty() {
+                &t.artist
+            } else {
+                &t.album_artist
+            };
+            t.art_key = crate::art::cache::key(artist, &t.album);
+        }
         let k = key(&t.path, t.subsong);
         let id = match self.by_key.get(&k) {
             Some(&id) => id,
@@ -85,5 +94,27 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(s.len(), 1);
         assert_eq!(s.get(a).map(|t| t.title.as_str()), Some("x"));
+    }
+
+    #[test]
+    fn upsert_sets_the_album_art_key() {
+        let mut s = TrackStore::new();
+        let t = |artist: &str, album_artist: &str, album: &str| TrackInfo {
+            path: format!("C:\\{artist}{album_artist}{album}.flac"),
+            artist: artist.into(),
+            album_artist: album_artist.into(),
+            album: album.into(),
+            ..Default::default()
+        };
+        let a = s.upsert(t("Mara Velden", "", "Glass Harbour"));
+        let b = s.upsert(t("Guest", "Mara Velden", "Glass Harbour"));
+        let c = s.upsert(t("Mara Velden", "", ""));
+        let key = |id: u32| s.get(id).map(|t| t.art_key);
+        assert_eq!(
+            key(a),
+            Some(crate::art::cache::key("Mara Velden", "Glass Harbour"))
+        );
+        assert_eq!(key(a), key(b), "album artist first, then artist");
+        assert_eq!(key(c), Some(0), "no album, no key");
     }
 }

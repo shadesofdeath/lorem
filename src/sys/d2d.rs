@@ -795,6 +795,12 @@ impl HwndTarget {
     pub fn forget_image(&self, id: u64) {
         self.images.borrow_mut().remove(&id);
     }
+
+    /// Keeps only the device bitmaps of images `keep` accepts (the covers still
+    /// shown); the others are released.
+    pub fn retain_images(&self, keep: impl Fn(u64) -> bool) {
+        self.images.borrow_mut().retain(|id, _| keep(*id));
+    }
 }
 
 /// Render target backed by a CPU bitmap.

@@ -23,6 +23,7 @@ use lofty::mp4::{Atom, AtomData, AtomIdent, Ilst, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::musepack::MpcFile;
 use lofty::ogg::{OggPictureStorage, OpusFile, SpeexFile, VorbisComments, VorbisFile};
+use lofty::picture::{Picture, PictureInformation, PictureType};
 use lofty::prelude::*;
 use lofty::probe::Probe;
 use lofty::properties::FileProperties;
@@ -745,6 +746,37 @@ fn write_err(e: impl std::fmt::Display) -> String {
 }
 
 impl Native {
+    /// Replaces the front cover pictures with `picture` (FLAC files keep theirs in
+    /// PICTURE blocks: see `flac::set_front_cover`). MP4 pictures have no type, so
+    /// all of them are replaced.
+    pub(crate) fn set_front_cover(&mut self, picture: Picture) -> Result<(), String> {
+        match self {
+            Native::Id3v2(t) => {
+                t.remove_picture_type(PictureType::CoverFront);
+                t.insert_picture(picture);
+            }
+            Native::Vorbis(vc) => {
+                vc.remove_picture_type(PictureType::CoverFront);
+                let info = PictureInformation::from_picture(&picture).unwrap_or_default();
+                vc.insert_picture(picture, Some(info)).map_err(write_err)?;
+            }
+            Native::Mp4(ilst) => {
+                ilst.remove_pictures();
+                ilst.insert_picture(picture);
+            }
+            Native::Ape(ape) => {
+                let key = PictureType::CoverFront
+                    .as_ape_key()
+                    .unwrap_or("Cover Art (Front)");
+                let item = ApeItem::new(key.to_string(), ItemValue::Binary(picture.as_ape_bytes()))
+                    .map_err(write_err)?;
+                ape.insert(item);
+            }
+            Native::Generic(_) => return Err("Read-only format".into()),
+        }
+        Ok(())
+    }
+
     fn hits(&self) -> Vec<Hit> {
         let mut out = Vec::new();
         match self {
@@ -1236,7 +1268,11 @@ pub(crate) fn save(path: &Path, ft: FileType, tag: &Native, v23: bool) -> Result
         Native::Vorbis(vc) if ft == FileType::Flac => {
             return super::flac::write_comments(path, vc).map_err(|e| io_message(&e, context));
         }
-        Native::Id3v2(t) => t.save_to_path(path, WriteOptions::new().use_id3v23(v23)),
+        Native::Id3v2(t) => {
+            let mut t = t.clone();
+            protect_pictures(&mut t);
+            t.save_to_path(path, WriteOptions::new().use_id3v23(v23))
+        }
         Native::Vorbis(t) => t.save_to_path(path, WriteOptions::new()),
         Native::Ape(t) => t.save_to_path(path, WriteOptions::new()),
         Native::Mp4(t) => {
@@ -1250,6 +1286,25 @@ pub(crate) fn save(path: &Path, ft: FileType, tag: &Native, v23: bool) -> Result
         Native::Generic(_) => return Err("Read-only format".into()),
     };
     result.map_err(|e| lofty_message(&e, context))
+}
+
+/// lofty 0.21 writes the empty description of an `APIC` frame as one 0 byte whatever
+/// the text encoding, which corrupts UTF-16 frames (and, in ID3v2.3, UTF-8 ones, which
+/// it turns into UTF-16): the picture can no longer be read. An empty description
+/// needs no encoding, so such frames are switched to Latin-1 before saving.
+pub(crate) fn protect_pictures(id3: &mut Id3v2Tag) {
+    let Ok(apic) = frame_id("APIC") else {
+        return;
+    };
+    let pictures: Vec<Frame<'static>> = id3.remove(&apic).collect();
+    for mut frame in pictures {
+        if let Frame::Picture(p) = &mut frame {
+            if p.picture.description().is_none_or(str::is_empty) {
+                p.encoding = TextEncoding::Latin1;
+            }
+        }
+        id3.insert(frame);
+    }
 }
 
 /// Field list of a file for the Properties window.

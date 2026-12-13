@@ -76,6 +76,56 @@ fn push_block(out: &mut Vec<u8>, ty: u8, last: bool, body_len: usize) {
 /// Replaces the Vorbis comments of a FLAC file. Pictures stored inside the comments
 /// (`METADATA_BLOCK_PICTURE`, moved out by lofty) become PICTURE blocks.
 pub(crate) fn write_comments(path: &Path, vc: &VorbisComments) -> io::Result<()> {
+    let mut comment = Some(comment_body(vc)?);
+    let mut pictures = Vec::new();
+    for (pic, info) in vc.pictures() {
+        pictures.push((PICTURE, pic.as_flac_bytes(*info, false)));
+    }
+    rewrite(path, |blocks| {
+        let mut out: Vec<(u8, Vec<u8>)> = Vec::new();
+        for (ty, body) in blocks {
+            match ty {
+                VORBIS_COMMENT => {
+                    if let Some(c) = comment.take() {
+                        out.push((VORBIS_COMMENT, c));
+                    }
+                }
+                _ => out.push((ty, body)),
+            }
+        }
+        if let Some(c) = comment.take() {
+            out.insert(1, (VORBIS_COMMENT, c));
+        }
+        out.extend(pictures);
+        out
+    })
+}
+
+/// Front cover type of a PICTURE block body (big-endian picture type 3).
+fn is_front_cover(body: &[u8]) -> bool {
+    body.get(..4) == Some([0, 0, 0, 3].as_slice())
+}
+
+/// Replaces the front cover PICTURE blocks with `picture` (a PICTURE block body);
+/// the comments and every other block stay as they are.
+pub(crate) fn set_front_cover(path: &Path, picture: Vec<u8>) -> io::Result<()> {
+    rewrite(path, |blocks| {
+        let mut out: Vec<(u8, Vec<u8>)> = blocks
+            .into_iter()
+            .filter(|(ty, body)| !(*ty == PICTURE && is_front_cover(body)))
+            .collect();
+        out.push((PICTURE, picture));
+        out
+    })
+}
+
+/// Reads the metadata blocks (STREAMINFO first, PADDING dropped), lets `edit` change
+/// the list and writes it back, in place when it fits the old space (the rest becomes
+/// padding), else with new padding before the audio.
+fn rewrite(
+    path: &Path,
+    edit: impl FnOnce(Vec<(u8, Vec<u8>)>) -> Vec<(u8, Vec<u8>)>,
+) -> io::Result<()> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let meta_start = stream_start(&mut file)? + 4;
     file.seek(SeekFrom::Start(meta_start))?;
@@ -95,24 +145,10 @@ pub(crate) fn write_comments(path: &Path, vc: &VorbisComments) -> io::Result<()>
     if blocks.first().map(|b| b.0) != Some(STREAMINFO) {
         return Err(invalid("missing STREAMINFO block"));
     }
-    let mut comment = Some(comment_body(vc)?);
-    let mut out: Vec<(u8, Vec<u8>)> = Vec::new();
-    for (ty, body) in blocks {
-        match ty {
-            VORBIS_COMMENT => {
-                if let Some(c) = comment.take() {
-                    out.push((VORBIS_COMMENT, c));
-                }
-            }
-            PADDING => {}
-            _ => out.push((ty, body)),
-        }
-    }
-    if let Some(c) = comment {
-        out.insert(1, (VORBIS_COMMENT, c));
-    }
-    for (pic, info) in vc.pictures() {
-        out.push((PICTURE, pic.as_flac_bytes(*info, false)));
+    blocks.retain(|(ty, _)| *ty != PADDING);
+    let out = edit(blocks);
+    if out.first().map(|b| b.0) != Some(STREAMINFO) {
+        return Err(invalid("missing STREAMINFO block"));
     }
     if out.iter().any(|(_, b)| b.len() > MAX_BLOCK) {
         return Err(invalid("metadata block too large"));

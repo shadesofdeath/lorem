@@ -987,3 +987,172 @@ fn errors_are_short() {
     }
     write::write(&path, &[set("Title", &["x"])]).expect("write after unlock");
 }
+
+/// A decodable PNG of `w`×`h` grey pixels.
+fn real_png(w: u32, h: u32) -> Vec<u8> {
+    let _com = lorem::sys::com::ComGuard::mta();
+    let gfx = lorem::sys::d2d::Gfx::new().expect("gfx");
+    lorem::sys::wic::encode_png_bgra(&gfx, w, h, &vec![0x80; (w * h * 4) as usize]).expect("png")
+}
+
+/// Front cover pictures lofty sees (FLAC PICTURE blocks included).
+fn front_covers(path: &Path) -> Vec<Vec<u8>> {
+    let file = lofty::read_from_path(path).expect("lofty read");
+    file.tags()
+        .iter()
+        .flat_map(|t| t.pictures())
+        .filter(|p| matches!(p.pic_type(), PictureType::CoverFront | PictureType::Other))
+        .map(|p| p.data().to_vec())
+        .collect()
+}
+
+#[test]
+fn covers_are_embedded_and_replaced() {
+    // §12 "Embed into selected files": the front cover is added, a second embed
+    // replaces it, the other fields stay and FLAC audio frames are untouched.
+    let tmp = Temp::new("cover");
+    let first = real_png(4, 4);
+    let second = real_png(6, 6);
+    let flac = tmp.path("a.flac");
+    flac_fixture(&flac);
+    let mp3 = tmp.path("b.mp3");
+    fixtures::write_mp3_silent(&mp3, 2, 40).expect("mp3");
+    let opus = tmp.path("c.opus");
+    fixtures::write_opus_silent(&opus, 2, 20).expect("opus");
+    let wav = tmp.path("d.wav");
+    fixtures::write_wav(&wav, 44_100, 2, Pcm::I16, &sweep(44_100, 2, 4_410, 0.5)).expect("wav");
+    let m4a = tmp.path("e.m4a");
+    fixtures::write_m4a_stub(&m4a, 44_100, 2, 4_096).expect("m4a");
+    for path in [&flac, &mp3, &opus, &wav, &m4a] {
+        let context = path.display().to_string();
+        write::write(path, &[set("Title", &["Kapak Testi"])]).expect("title");
+        let audio_before = std::fs::read(path).expect("bytes");
+        write::write(
+            path,
+            &[Edit::Cover {
+                data: first.clone(),
+            }],
+        )
+        .expect("embed");
+        assert_eq!(front_covers(path), vec![first.clone()], "{context}");
+        assert_eq!(
+            lorem::art::local::embedded_picture(path),
+            Some(first.clone()),
+            "{context}"
+        );
+        write::write(
+            path,
+            &[Edit::Cover {
+                data: second.clone(),
+            }],
+        )
+        .expect("replace");
+        assert_eq!(
+            front_covers(path),
+            vec![second.clone()],
+            "{context}: replaced"
+        );
+        let t = read(path).expect("read");
+        assert_eq!(t.title, "Kapak Testi", "{context}: fields kept");
+        if path == &flac {
+            let after = std::fs::read(path).expect("bytes");
+            let tail = audio_before.len().min(after.len()).min(4_000);
+            assert_eq!(
+                &after[after.len() - tail..],
+                &audio_before[audio_before.len() - tail..],
+                "FLAC audio frames untouched"
+            );
+            let d = lorem::audio::decoder::open(path).expect("decodable");
+            assert_eq!(d.frames(), Some(9_000));
+        }
+    }
+    // Field edits and a cover in one batch; not a picture → error, file unchanged.
+    write::write(
+        &mp3,
+        &[
+            set("Album", &["Göm"]),
+            Edit::Cover {
+                data: first.clone(),
+            },
+        ],
+    )
+    .expect("both");
+    assert_eq!(front_covers(&mp3), vec![first.clone()]);
+    assert_eq!(read(&mp3).expect("read").album, "Göm");
+    let before = std::fs::read(&mp3).expect("bytes");
+    let err = write::write(
+        &mp3,
+        &[Edit::Cover {
+            data: b"not an image".to_vec(),
+        }],
+    )
+    .expect_err("not a picture");
+    assert_eq!(err, "Cannot write tags: not a picture");
+    assert_eq!(std::fs::read(&mp3).expect("bytes"), before);
+}
+
+/// An ID3v2.3 tag with a title and a UTF-16 front cover whose description is empty
+/// (BOM + terminator), as many taggers write it.
+fn id3v23_with_utf16_cover(picture: &[u8]) -> Vec<u8> {
+    let frame = |id: &[u8], body: &[u8]| {
+        let mut f = id.to_vec();
+        f.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        f.extend_from_slice(&[0, 0]);
+        f.extend_from_slice(body);
+        f
+    };
+    let mut apic = vec![1u8];
+    apic.extend_from_slice(b"image/png\0");
+    apic.push(3);
+    apic.extend_from_slice(&[0xFF, 0xFE, 0, 0]);
+    apic.extend_from_slice(picture);
+    let mut frames = frame(b"TIT2", b"\0Old title");
+    frames.extend(frame(b"APIC", &apic));
+    let size = frames.len() as u32;
+    let mut tag = b"ID3\x03\x00\x00".to_vec();
+    tag.extend_from_slice(&[
+        ((size >> 21) & 0x7F) as u8,
+        ((size >> 14) & 0x7F) as u8,
+        ((size >> 7) & 0x7F) as u8,
+        (size & 0x7F) as u8,
+    ]);
+    tag.extend(frames);
+    tag
+}
+
+#[test]
+fn utf16_covers_survive_id3v23_writes() {
+    // lofty 0.21 corrupts APIC frames with an empty description when it saves them
+    // as UTF-16 (every ID3v2.3 save); our writes must keep the cover readable.
+    let tmp = Temp::new("apic23");
+    let path = tmp.path("a.mp3");
+    fixtures::write_mp3_silent(&path, 2, 40).expect("mp3");
+    let picture = real_png(5, 5);
+    let mut data = id3v23_with_utf16_cover(&picture);
+    data.extend(std::fs::read(&path).expect("bytes"));
+    std::fs::write(&path, &data).expect("write");
+    assert_eq!(
+        pictures(&path),
+        vec![picture.clone()],
+        "fixture cover readable"
+    );
+    write::write(&path, &[set("Title", &["New title"])]).expect("write");
+    assert_eq!(read(&path).expect("read").title, "New title");
+    assert_eq!(
+        pictures(&path),
+        vec![picture.clone()],
+        "cover kept after a v2.3 write"
+    );
+    let head = std::fs::read(&path).expect("bytes");
+    assert_eq!(&head[..4], b"ID3\x03", "stays ID3v2.3");
+    // A cover embedded into the v2.3 tag is readable too.
+    let other = real_png(7, 7);
+    write::write(
+        &path,
+        &[Edit::Cover {
+            data: other.clone(),
+        }],
+    )
+    .expect("embed");
+    assert_eq!(front_covers(&path), vec![other]);
+}

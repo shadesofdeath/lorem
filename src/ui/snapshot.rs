@@ -120,6 +120,45 @@ pub fn fill_thumbs(gfx: &Gfx, m: &Model, u: &mut UiState) {
     }
 }
 
+/// Album art keys and first track ids of layout B's group headers in view and one
+/// screen above and below it (the thumbnails worth loading), nearest first.
+pub fn visible_group_covers(m: &Model, u: &UiState, f: &Frame) -> Vec<(u64, u32)> {
+    let (Some(b), Some(p)) = (&f.b, m.active_playlist()) else {
+        return Vec::new();
+    };
+    let Some(cache) = u.lists.get(m.active) else {
+        return Vec::new();
+    };
+    let scroll = p.scroll_y.max(0) as u64;
+    let h = b.rows.h.max(0) as u64;
+    let groups = &cache.groups;
+    let mut out: Vec<(u64, u32, u64)> = groups
+        .visible(scroll.saturating_sub(h), scroll + 2 * h)
+        .into_iter()
+        .filter_map(|vr| match vr.kind {
+            crate::playlist::groups::RowAt::Header(g) => Some((g, vr.y)),
+            _ => None,
+        })
+        .filter_map(|(g, y)| {
+            let span = groups.spans.get(g)?;
+            let id = *p.items.get(span.first as usize)?;
+            let t = m.track(id)?;
+            let dist = if y < scroll {
+                scroll - y
+            } else {
+                y.saturating_sub(scroll + h)
+            };
+            (t.art_key != 0).then_some((t.art_key, id, dist))
+        })
+        .collect();
+    out.sort_by_key(|&(_, _, d)| d);
+    let mut seen = std::collections::HashSet::new();
+    out.into_iter()
+        .filter(|(k, _, _)| seen.insert(*k))
+        .map(|(k, id, _)| (k, id))
+        .collect()
+}
+
 pub fn compute_frame(gfx: &Gfx, m: &Model, u: &UiState, w: i32, h: i32) -> Frame {
     let s = u.scale;
     let measure = |t: &str, wt: u16| gfx.measure(t, super::draw::font(s, wt));

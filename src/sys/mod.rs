@@ -20,6 +20,7 @@ pub mod wasapi;
 pub mod watch;
 pub mod wic;
 pub mod window;
+pub mod winhttp;
 
 use std::fmt;
 

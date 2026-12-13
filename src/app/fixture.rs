@@ -231,11 +231,9 @@ fn ext(codec: &str) -> &'static str {
     }
 }
 
-/// Stable art key of an album: FNV-1a 64 of `album_artist|album` (lowercase),
-/// as in the art cache file name (§12).
+/// Stable art key of an album, as in the art cache file name (§12).
 pub fn art_key(album_artist: &str, album: &str) -> u64 {
-    let key = format!("{}|{}", album_artist.to_lowercase(), album.to_lowercase());
-    crate::util::text::fnv1a64(key.as_bytes())
+    crate::art::cache::key(album_artist, album)
 }
 
 /// Cover spec for an art key, if it belongs to a fixture album.
