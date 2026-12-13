@@ -26,9 +26,11 @@
   Heap  T0 with the debug build: the counting allocator's line in the log 10 s after
         start-up (README: the application's own heap <= 3 MB)
 
-  The note column gives the window's client size in physical pixels: the render
-  target's full-window buffers grow with it (the default window at 175 % scaling is
-  about 2240x1346 px, 11.5 MB per 32-bit buffer). Generated data is cached in
+  The note column gives the window's client size in physical pixels (the default
+  window at 175 % scaling is about 2240x1346 px, 11.5 MB per 32-bit window-sized
+  buffer). -WindowSize opens the window at another size: the outer window rect of
+  state.toml [window] in physical pixels at the current DPI; the client area keeps
+  its minimum of 800x469 DIP (1400x821 px at 175 %). Generated data is cached in
   -DataDir (deleted with -Clean).
 
 .EXAMPLE
@@ -36,6 +38,7 @@
   scripts\measure-ram.ps1 -Scenario T0 -Render both -Breakdown
   scripts\measure-ram.ps1 -Scenario T2,T3 -NoBuild -DataDir $env:TEMP\lorem-measure
   scripts\measure-ram.ps1 -Scenario T1 -Heap      # the scenario's heap (debug build)
+  scripts\measure-ram.ps1 -Scenario T0 -WindowSize 1424x885   # smallest window at 175 %
 #>
 param(
     [ValidateSet("T0", "T1", "T2", "T3", "Heap", "All")]
@@ -52,6 +55,8 @@ param(
     [switch]$Heap,
     # Also print where the private working set is (kinds, modules, allocations).
     [switch]$Breakdown,
+    # Restored window size "WxH" in physical pixels (default: the first-run size).
+    [string]$WindowSize = "",
     [switch]$NoBuild,
     [switch]$Clean
 )
@@ -91,6 +96,16 @@ function Write-Playlist([string]$LoremHome, [string[]]$Files) {
     [IO.File]::WriteAllText((Join-Path $dir "1.m3u8"), $m3u, $utf8)
 }
 
+# state.toml with the -WindowSize window rect, saved at the current DPI.
+function Write-WindowState([string]$LoremHome) {
+    if (-not $WindowSize) { return }
+    if ($WindowSize -notmatch '^(\d+)x(\d+)$') { throw "-WindowSize must look like 1424x885" }
+    $dpi = (Get-ItemProperty 'HKCU:\Control Panel\Desktop\WindowMetrics' -ErrorAction SilentlyContinue).AppliedDPI
+    if (-not $dpi) { $dpi = 96 }
+    $text = "[window]`nx = 40`ny = 40`nw = $($Matches[1])`nh = $($Matches[2])`nmaximized = false`ndpi = $dpi`n"
+    [IO.File]::WriteAllText((Join-Path $LoremHome "state.toml"), $text, (New-Object Text.UTF8Encoding $false))
+}
+
 function Format-Args([string[]]$Paths) {
     ($Paths | ForEach-Object { '"' + $_ + '"' }) -join " "
 }
@@ -99,7 +114,13 @@ function Format-Args([string[]]$Paths) {
 
 <# The home and command line of a scenario: @{ Home; Args } #>
 function New-Scenario([string]$Name, [string]$RenderMode) {
-    $renderArg = if ($RenderMode -eq "software") { "--render=software" } else { "" }
+    $s = New-ScenarioHome $Name $RenderMode
+    Write-WindowState $s.Home
+    $s
+}
+
+function New-ScenarioHome([string]$Name, [string]$RenderMode) {
+    $renderArg = if ($RenderMode -eq "software") { "--render=software" } else { "--render=hardware" }
     switch ($Name) {
         "T0" {
             $h = New-LoremHome -Root $DataDir -Name "t0"

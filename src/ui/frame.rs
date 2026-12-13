@@ -28,6 +28,8 @@ pub struct Frame {
     pub scrollbar: Rect,
     pub a: Option<layout_a::Rects>,
     pub b: Option<layout_b::Rects>,
+    /// The right part of the status bar as measured for [`Frame::status`].
+    pub right_status: RightStatus,
 }
 
 pub fn tab_labels(m: &Model) -> Vec<String> {
@@ -84,8 +86,8 @@ pub fn compute(m: &Model, u: &UiState, w: i32, h: i32, measure: Measure) -> Fram
     let tb = f.chrome.toolbar;
     f.toolbar = layout::toolbar(Rect::new(tb.x, tb.y, tb.w, tb.h - 1), s);
     if let Some(sr) = f.chrome.status {
-        let right = right_status_text(m, u);
-        let rw = measure(&right, 400).ceil() as i32;
+        f.right_status = RightStatus::new(m, u);
+        let rw = measure(&f.right_status.text, 400).ceil() as i32;
         let nw = u
             .update_notice
             .as_deref()
@@ -106,5 +108,77 @@ pub fn right_status_text(m: &Model, u: &UiState) -> String {
         Some(n) if summary.is_empty() => n.clone(),
         Some(n) => format!("{n}{NOTICE_SEPARATOR}{summary}"),
         None => summary,
+    }
+}
+
+/// [`right_status_text`] with what it was made from: the layout makes it once (it
+/// measures it) and the paint reuses it while those inputs are unchanged.
+#[derive(Clone, Debug, Default)]
+pub struct RightStatus {
+    pub text: String,
+    /// Active playlist length and total duration (`None`: no playlist).
+    tracks: Option<(usize, u64)>,
+    notice: Option<String>,
+    lang: crate::i18n::Lang,
+}
+
+impl RightStatus {
+    pub fn new(m: &Model, u: &UiState) -> RightStatus {
+        RightStatus {
+            text: right_status_text(m, u),
+            tracks: summary_inputs(m),
+            notice: u.update_notice.clone(),
+            lang: crate::i18n::lang(),
+        }
+    }
+
+    /// The text for the current state: this one while its inputs are unchanged
+    /// (the playlist total is cached in the model), a fresh one otherwise.
+    pub fn current(&self, m: &Model, u: &UiState) -> std::borrow::Cow<'_, str> {
+        let same = self.tracks == summary_inputs(m)
+            && self.notice == u.update_notice
+            && self.lang == crate::i18n::lang();
+        if same {
+            std::borrow::Cow::Borrowed(&self.text)
+        } else {
+            std::borrow::Cow::Owned(right_status_text(m, u))
+        }
+    }
+}
+
+/// What the playlist summary ([`super::fmt::status_right`]) shows.
+fn summary_inputs(m: &Model) -> Option<(usize, u64)> {
+    m.active_playlist()
+        .map(|p| (p.len(), m.playlist_duration(p)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model::PlayStatus;
+    use crate::ui::theme::{SystemTheme, ThemeMode};
+    use std::borrow::Cow;
+
+    #[test]
+    fn right_status_is_reused_until_its_inputs_change() {
+        let mut m = Model::demo(PlayStatus::Stopped);
+        let mut u = UiState::new(ThemeMode::Light, SystemTheme::default());
+        let rs = RightStatus::new(&m, &u);
+        assert_eq!(rs.text, right_status_text(&m, &u));
+        assert!(matches!(rs.current(&m, &u), Cow::Borrowed(_)));
+        // An update notice, then a shorter playlist: a fresh text each time.
+        u.update_notice = Some("Update available: v9.0.0".into());
+        let with_notice = rs.current(&m, &u);
+        assert!(matches!(with_notice, Cow::Owned(_)));
+        assert_eq!(with_notice, right_status_text(&m, &u));
+        u.update_notice = None;
+        if let Some(p) = m.active_playlist_mut() {
+            p.items.pop();
+            p.touch();
+        }
+        let shorter = rs.current(&m, &u);
+        assert!(matches!(shorter, Cow::Owned(_)));
+        assert_eq!(shorter, right_status_text(&m, &u));
+        assert_ne!(shorter, rs.text);
     }
 }

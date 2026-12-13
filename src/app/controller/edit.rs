@@ -294,6 +294,7 @@ impl Controller {
             }
         }
         self.u.invalidate_lists();
+        self.m.forget_durations();
         self.u.prepare(&self.m);
         self.clamp_scroll();
         self.redraw_all();

@@ -4,6 +4,7 @@ use crate::config::settings::{PlaybackSettings, ReplayGainMode};
 use crate::library::store::TrackStore;
 use crate::library::track::TrackInfo;
 use crate::playlist::model::Playlist;
+use std::cell::Cell;
 use std::sync::Arc;
 
 /// Playback settings the player applies per track (README §8.1).
@@ -125,6 +126,27 @@ pub struct Model {
     pub history: Vec<(usize, usize, u32)>,
     /// Counts track starts (lets callers tell a restart from a resume).
     pub starts: u64,
+    /// Last [`Model::playlist_duration`] result (README §19: the status bar shows
+    /// it on every repaint; summing a 150,000-track playlist takes milliseconds).
+    pub durations: DurationCache,
+}
+
+/// Cache of one [`Model::playlist_duration`] result.
+#[derive(Default)]
+pub struct DurationCache(Cell<Option<(DurationKey, u64)>>);
+
+/// What a playlist's total duration depends on: the playlist (its address, item
+/// buffer and file), its revision and length, and the number of known tracks.
+/// Track metadata replaced in place (fresh tags, a length found while playing) is
+/// not seen here: see [`Model::forget_durations`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DurationKey {
+    playlist: usize,
+    items: usize,
+    len: usize,
+    rev: u64,
+    file_id: u32,
+    tracks: usize,
 }
 
 impl Model {
@@ -160,6 +182,7 @@ impl Model {
             cursor_follows_playback: true,
             history: Vec::new(),
             starts: 0,
+            durations: DurationCache::default(),
         };
         if status != PlayStatus::Stopped {
             if let Some(info) = m.store.get(d.playing).cloned() {
@@ -340,13 +363,38 @@ impl Model {
         (true, true)
     }
 
-    /// Total duration of a playlist in milliseconds.
+    /// Total duration of a playlist in milliseconds. Cached while the playlist's
+    /// revision, its length and the number of tracks stay the same, until
+    /// [`Model::forget_durations`].
     pub fn playlist_duration(&self, p: &Playlist) -> u64 {
-        p.items
+        let key = DurationKey {
+            playlist: p as *const Playlist as usize,
+            items: p.items.as_ptr() as usize,
+            len: p.items.len(),
+            rev: p.rev(),
+            file_id: p.file_id,
+            tracks: self.store.len(),
+        };
+        if let Some((k, total)) = self.durations.0.get() {
+            if k == key {
+                return total;
+            }
+        }
+        let total = p
+            .items
             .iter()
             .filter_map(|id| self.store.get(*id))
             .map(|t| t.duration_ms)
-            .sum()
+            .sum();
+        self.durations.0.set(Some((key, total)));
+        total
+    }
+
+    /// Drops the cached playlist duration: track lengths may have changed without
+    /// a playlist revision (metadata replaced in the store). The main window does
+    /// this whenever it repaints the playlist rows, which show that metadata.
+    pub fn forget_durations(&self) {
+        self.durations.0.set(None);
     }
 }
 
@@ -489,5 +537,41 @@ mod tests {
             m.bit_perfect_text(false),
             "Bit-perfect: no (nothing is playing)"
         );
+    }
+
+    #[test]
+    fn playlist_duration_is_cached_per_revision() {
+        let mut m = Model::new();
+        let track = |path: &str, ms: u64| TrackInfo {
+            path: path.into(),
+            duration_ms: ms,
+            ..TrackInfo::default()
+        };
+        let a = m.store.upsert(track("C:\\m\\a.flac", 1_000));
+        let b = m.store.upsert(track("C:\\m\\b.flac", 2_500));
+        let total = |m: &Model| m.active_playlist().map(|p| m.playlist_duration(p));
+        assert_eq!(total(&m), Some(0));
+        if let Some(p) = m.active_playlist_mut() {
+            p.items = vec![a, b, a];
+            p.touch();
+        }
+        assert_eq!(total(&m), Some(4_500));
+        // A new track in the store is noticed (the key holds the track count).
+        let c = m.store.upsert(track("C:\\m\\c.flac", 500));
+        if let Some(p) = m.active_playlist_mut() {
+            p.items.push(c);
+            p.touch();
+        }
+        assert_eq!(total(&m), Some(5_000));
+        // Metadata replaced in place keeps the cached total until it is forgotten.
+        m.store.upsert(track("C:\\m\\b.flac", 3_000));
+        assert_eq!(total(&m), Some(5_000));
+        m.forget_durations();
+        assert_eq!(total(&m), Some(5_500));
+        // Another playlist is another key.
+        m.playlists.push(Playlist::with_items("Other", vec![c]));
+        let other = m.playlists.get(1).map(|p| m.playlist_duration(p));
+        assert_eq!(other, Some(500));
+        assert_eq!(total(&m), Some(5_500));
     }
 }

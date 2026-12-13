@@ -2,7 +2,7 @@
 
 use super::art;
 use super::draw::{Ctx, W_SEMIBOLD};
-use super::frame::{right_status_text, tab_labels, Frame};
+use super::frame::{tab_labels, Frame};
 use super::hit::Hit;
 use super::icons;
 use super::layout_b;
@@ -37,6 +37,13 @@ pub fn button_enabled(m: &Model) -> [bool; 6] {
 pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
     let cx = Ctx::new(c, &u.t, u.scale);
     let t = &u.t;
+    // The rows show track metadata, so they are repainted whenever lengths may have
+    // changed without a playlist revision (fresh tags, a library update, a length
+    // found while playing): the cached playlist total is recomputed after that. A
+    // position tick repaints only the seek bar and the status bar and keeps it.
+    if c.painting(f.rows) {
+        m.forget_durations();
+    }
     c.clear(t.chrome_bg);
 
     // Menu bar.
@@ -249,13 +256,14 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         listview::draw_scrollbar(&cx, f.scrollbar, thumb, v.scroll);
     }
 
-    // Status bar.
-    if let (Some(sr), Some(sl)) = (f.chrome.status, &f.status) {
+    // Status bar (skipped when this paint does not reach it).
+    let status = f.chrome.status.filter(|r| c.painting(*r));
+    if let (Some(sr), Some(sl)) = (status, &f.status) {
         let left = match &u.message {
             Some((msg, _)) => msg.clone(),
             None => super::fmt::status_left(m),
         };
-        let right = right_status_text(m, u);
+        let right = f.right_status.current(m, u);
         statusbar::draw(
             &cx,
             sr,

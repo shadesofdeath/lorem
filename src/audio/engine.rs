@@ -1914,10 +1914,16 @@ impl AudioThread {
     }
 
     fn cycle(&mut self) {
-        if self.shared.volume.load(Ordering::Relaxed) != self.source_vol {
-            self.apply_source();
-        }
-        if let Err(e) = self.render() {
+        // README §19: the render cycle never allocates (counted in debug builds;
+        // `tests/audio_no_alloc.rs`). A device error's report is outside the zone.
+        let rendered = {
+            let _zone = crate::sys::alloc::no_alloc_zone();
+            if self.shared.volume.load(Ordering::Relaxed) != self.source_vol {
+                self.apply_source();
+            }
+            self.render()
+        };
+        if let Err(e) = rendered {
             self.device_error(e);
         }
     }
@@ -2163,6 +2169,7 @@ impl AudioThread {
     }
 
     fn wait(&mut self) {
+        let _zone = crate::sys::alloc::no_alloc_zone();
         let paused = self.shared.paused.load(Ordering::Relaxed);
         match self.out.as_mut() {
             Some(o) if self.started => o.wait(&self.shared.wake, 20),

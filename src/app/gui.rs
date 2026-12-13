@@ -1048,6 +1048,7 @@ impl Gui {
             self.gfx.clear_fonts();
             self.ctl.u.set_scale(scale);
             self.ctl.u.invalidate_lists();
+            self.ctl.m.forget_durations();
         }
     }
 
@@ -3307,9 +3308,12 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     };
     let mut u = UiState::new(ThemeMode::System, SystemTheme::read());
     u.set_scale(main.scale());
+    // `auto` renders in software: measured against README §19, the hardware
+    // targets keep a fixed driver allocation (~17 MB here) that alone breaks T0's
+    // 15 MB, while software stays near 7 MB with the same pixels (DECISIONS, Faz 17).
     let software = match args.render.as_deref() {
-        Some(r) => r == "software",
-        None => settings.general.render == crate::config::settings::Render::Software,
+        Some(r) => r != "hardware",
+        None => settings.general.render != crate::config::settings::Render::Hardware,
     };
     let mut ctl = Controller::new(m, u);
     if saving {

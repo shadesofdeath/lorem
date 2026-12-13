@@ -2265,6 +2265,7 @@ impl Controller {
         }
         if out.info_changed {
             self.u.invalidate_lists();
+            self.m.forget_durations();
             self.dirty(self.f.rows);
         }
         if out.track_changed {

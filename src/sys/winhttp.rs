@@ -1,9 +1,10 @@
 //! WinHTTP client (README §4: HTTP goes through WinHTTP, no HTTP crate): the
 //! real [`Http`] transport and a streaming GET for internet radio (§14.1).
 //!
-//! - One session per [`WinHttp`], opened once with
+//! - One session per [`WinHttp`], opened by its first request with
 //!   `WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY` (system / WPAD proxy settings; the
-//!   default proxy before Windows 8.1). `WinHttp` is `Send + Sync`: share one
+//!   default proxy before Windows 8.1): an idle client loads no network stack
+//!   (README §19, T0). `WinHttp` is `Send + Sync`: share one
 //!   instance (`Arc<WinHttp>` / `Arc<dyn Http>`); every call runs
 //!   synchronously on the calling thread with its own connection and request
 //!   handles, so it blocks — never call it from the UI thread (§5.1).
@@ -27,7 +28,7 @@
 use std::ffi::c_void;
 use std::fmt;
 use std::io::{self, Read};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
@@ -99,7 +100,10 @@ impl Drop for Handle {
 
 /// The WinHTTP implementation of [`Http`] (see the module docs).
 pub struct WinHttp {
-    session: Arc<Handle>,
+    /// Opened by the first request.
+    session: OnceLock<Arc<Handle>>,
+    /// User-Agent, NUL-terminated.
+    agent: Vec<u16>,
     max_body: usize,
 }
 
@@ -112,20 +116,32 @@ impl fmt::Debug for WinHttp {
 }
 
 impl WinHttp {
-    /// Session with [`WinHttpConfig::default`].
+    /// Client with [`WinHttpConfig::default`].
     pub fn new() -> Result<WinHttp, NetError> {
         WinHttp::with_config(WinHttpConfig::default())
     }
 
-    /// Opens the session. Fails only when WinHTTP itself is unavailable.
+    /// A client with these settings. The session is opened by the first request
+    /// (an unavailable WinHTTP fails that request).
     pub fn with_config(config: WinHttpConfig) -> Result<WinHttp, NetError> {
-        let agent = wide(&config.user_agent);
+        Ok(WinHttp {
+            session: OnceLock::new(),
+            agent: wide(&config.user_agent),
+            max_body: config.max_body,
+        })
+    }
+
+    /// The session, opened on first use.
+    fn session(&self) -> Result<&Arc<Handle>, NetError> {
+        if let Some(s) = self.session.get() {
+            return Ok(s);
+        }
         let open = |access: WINHTTP_ACCESS_TYPE| {
             // SAFETY: `agent` is NUL-terminated and outlives the call; null proxy
             // name and bypass list are what these access types require.
             let raw = unsafe {
                 WinHttpOpen(
-                    PCWSTR(agent.as_ptr()),
+                    PCWSTR(self.agent.as_ptr()),
                     access,
                     PCWSTR::null(),
                     PCWSTR::null(),
@@ -137,10 +153,8 @@ impl WinHttp {
         // Automatic proxy needs Windows 8.1; fall back to the default proxy.
         let session = open(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY)
             .or_else(|_| open(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY))?;
-        Ok(WinHttp {
-            session: Arc::new(session),
-            max_body: config.max_body,
-        })
+        // Two first requests at once: the second session is closed again.
+        Ok(self.session.get_or_init(|| Arc::new(session)))
     }
 
     /// Body cap of [`Http::send`] in bytes.
@@ -175,10 +189,11 @@ impl WinHttp {
     fn exchange(&self, req: &Request, deadline: &Deadline) -> Result<Exchange, NetError> {
         let parts = url::parse(&req.url)
             .ok_or_else(|| NetError::Other(format!("unsupported URL: {}", req.url)))?;
+        let session = Arc::clone(self.session()?);
         let host = wide(&parts.host);
         // SAFETY: valid session handle; `host` is NUL-terminated and outlives the call.
         let connect = Handle::open(unsafe {
-            WinHttpConnect(self.session.0, PCWSTR(host.as_ptr()), parts.port, 0)
+            WinHttpConnect(session.0, PCWSTR(host.as_ptr()), parts.port, 0)
         })?;
         let verb = wide(req.method.as_str());
         let target = wide(&parts.path_and_query);
@@ -246,7 +261,7 @@ impl WinHttp {
         Ok(Exchange {
             request,
             connect,
-            session: Arc::clone(&self.session),
+            session,
             status,
             headers,
         })

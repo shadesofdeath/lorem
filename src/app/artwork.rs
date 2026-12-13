@@ -221,7 +221,9 @@ fn worker(
             return;
         }
     };
-    let webp = crate::sys::wic::has_webp(&gfx);
+    // Probed on the first lookup: WIC's WebP codec loads several system DLLs
+    // (~0.5 MB at start-up) that an idle player never needs.
+    let mut webp: Option<bool> = None;
     let mut pending = Pending::default();
     loop {
         if pending.is_empty() {
@@ -251,7 +253,7 @@ fn worker(
         if let Some((seq, req, reach)) = pending.panel.take() {
             let opts = ArtOptions {
                 online: reach.online,
-                webp,
+                webp: *webp.get_or_insert_with(|| crate::sys::wic::has_webp(&gfx)),
                 ..ArtOptions::default()
             };
             if let Some(r) = lookup::resolve_local(&req, &opts, &gfx)
@@ -293,7 +295,7 @@ fn worker(
         } else if let Some((key, req, online)) = pending.thumbs.pop() {
             let opts = ArtOptions {
                 online,
-                webp,
+                webp: *webp.get_or_insert_with(|| crate::sys::wic::has_webp(&gfx)),
                 ..ArtOptions::default()
             };
             let px = req.px;

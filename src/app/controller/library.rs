@@ -84,6 +84,7 @@ impl Controller {
         }
         if changed {
             self.u.invalidate_lists();
+            self.m.forget_durations();
             self.dirty(self.f.rows);
         }
     }
@@ -123,6 +124,7 @@ impl Controller {
         if p.items == ids {
             // Same tracks: only the metadata may have changed.
             self.u.invalidate_lists();
+            self.m.forget_durations();
             self.dirty(self.f.rows);
             return;
         }
@@ -221,6 +223,7 @@ impl Controller {
         keys.dedup();
         self.fx.rated.push((keys, rating.min(5)));
         self.u.invalidate_lists();
+        self.m.forget_durations();
         self.dirty(self.f.rows);
         self.dirty_props();
     }
@@ -283,6 +286,7 @@ impl Controller {
         }
         self.fx.played.push((key, when));
         self.u.invalidate_lists();
+        self.m.forget_durations();
         self.dirty(self.f.rows);
     }
 

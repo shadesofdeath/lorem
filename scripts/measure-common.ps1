@@ -80,13 +80,17 @@ public static class LoremMeasure {
             var modules = new Dictionary<string, long>();
             var allocs = new Dictionary<long, long>();
             var names = new Dictionary<long, string>();
+            // Shareable pages of mapped sections that only this process maps (share
+            // count 1): not private working set, but memory the process alone uses
+            // (e.g. GDI DIB sections of window render targets).
+            var sole = new Dictionary<long, long>();
             int entry = Marshal.SizeOf(typeof(WsEx));
             const int Batch = 8192;
             var buf = new WsEx[Batch];
             foreach (var r in regions) {
                 long start = r.BaseAddress.ToInt64();
                 long pages = (long)(r.RegionSize.ToUInt64() / 4096);
-                long priv = 0;
+                long priv = 0, alone = 0;
                 for (long done = 0; done < pages; done += Batch) {
                     int n = (int)Math.Min(Batch, pages - done);
                     for (int i = 0; i < n; i++) {
@@ -96,8 +100,15 @@ public static class LoremMeasure {
                     if (!QueryWorkingSetEx(h, buf, (uint)(n * entry))) continue;
                     for (int i = 0; i < n; i++) {
                         ulong a = buf[i].Attributes.ToUInt64();
-                        if ((a & 1UL) != 0 && (a & (1UL << 15)) == 0) priv += 4096;
+                        if ((a & 1UL) == 0) continue;
+                        if ((a & (1UL << 15)) == 0) priv += 4096;
+                        else if (((a >> 1) & 7UL) == 1) alone += 4096; // ShareCount (bits 1-3)
                     }
+                }
+                if (alone > 0 && r.Type == 0x40000) {
+                    long sv;
+                    sole.TryGetValue(r.AllocationBase.ToInt64(), out sv);
+                    sole[r.AllocationBase.ToInt64()] = sv + alone;
                 }
                 if (priv == 0) continue;
                 string kind = r.Type == 0x1000000 ? "image" : r.Type == 0x40000 ? "mapped" : "private";
@@ -129,6 +140,8 @@ public static class LoremMeasure {
             o.Append(string.Join(", ", modules.OrderByDescending(k => k.Value).Take(top).Select(k => k.Key + " " + mb(k.Value))));
             o.Append("\n  private allocations: " + allocs.Count + ", largest: ");
             o.Append(string.Join(", ", allocs.OrderByDescending(k => k.Value).Take(top).Select(k => "0x" + k.Key.ToString("x") + " " + mb(k.Value))));
+            o.Append("\n  mapped pages only this process uses (not private WS): " + mb(sole.Values.Sum()) + " MB, largest: ");
+            o.Append(string.Join(", ", sole.OrderByDescending(k => k.Value).Take(top).Select(k => "0x" + k.Key.ToString("x") + " " + mb(k.Value))));
             return o.ToString();
         } finally {
             CloseHandle(h);

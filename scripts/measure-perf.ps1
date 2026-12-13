@@ -67,7 +67,7 @@ function Measure-Start([string]$ExePath, [string]$LoremHome, [string]$AppArgs) {
 }
 
 function Measure-Startup([string]$RenderMode) {
-    $renderArg = if ($RenderMode -eq "software") { "--render=software" } else { "" }
+    $renderArg = if ($RenderMode -eq "software") { "--render=software" } else { "--render=hardware" }
     $h = New-LoremHome -Root $DataDir -Name "startup"
     try {
         [void](Measure-Start $Exe $h $renderArg)   # prepares the home, warms the caches
@@ -111,7 +111,7 @@ function Measure-CpuWindow($Process, [int]$Seconds) {
 
 function Measure-Cpu([string]$RenderMode) {
     $files = Get-LoremFlac46 -DataDir $DataDir
-    $renderArg = if ($RenderMode -eq "software") { "--render=software " } else { "" }
+    $renderArg = if ($RenderMode -eq "software") { "--render=software " } else { "--render=hardware " }
     $argLine = $renderArg + (($files | Select-Object -First 1 | ForEach-Object { '"' + $_ + '"' }) -join " ")
     $h = New-LoremHome -Root $DataDir -Name "cpu"
     $p = Start-Lorem -Exe $Exe -LoremHome $h -AppArgs $argLine

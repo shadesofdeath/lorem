@@ -3,16 +3,17 @@
 //! Render targets always use 96 DPI so that one DIP equals one physical pixel; the UI
 //! scales its own measurements (`geom::px`) and rounds to whole pixels.
 
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 
 use windows::core::{w, Interface};
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, HDC};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
@@ -26,7 +27,8 @@ const D2DERR_RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 pub struct Gfx {
     pub(crate) d2d: ID2D1Factory,
     pub(crate) dwrite: IDWriteFactory,
-    pub(crate) wic: IWICImagingFactory,
+    /// Created on first use (images, PNG files): an empty window decodes nothing.
+    wic: OnceCell<IWICImagingFactory>,
     fonts: RefCell<HashMap<FontKey, FontEntry>>,
     tnum: IDWriteTypography,
 }
@@ -103,12 +105,10 @@ impl TextStyle {
 
 impl Gfx {
     pub fn new() -> SysResult<Gfx> {
-        // SAFETY: factory creation; COM must be initialised for WIC (done by callers).
+        // SAFETY: factory creation.
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let wic: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let tnum = dwrite.CreateTypography()?;
             tnum.AddFontFeature(DWRITE_FONT_FEATURE {
                 nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
@@ -117,11 +117,23 @@ impl Gfx {
             Ok(Gfx {
                 d2d,
                 dwrite,
-                wic,
+                wic: OnceCell::new(),
                 fonts: RefCell::new(HashMap::new()),
                 tnum,
             })
         }
+    }
+
+    /// The WIC factory, created on first use (COM must be initialised on this
+    /// thread, as for every `Gfx` user).
+    pub(crate) fn wic(&self) -> SysResult<&IWICImagingFactory> {
+        if let Some(f) = self.wic.get() {
+            return Ok(f);
+        }
+        // SAFETY: plain COM object creation.
+        let f: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+        Ok(self.wic.get_or_init(|| f))
     }
 
     fn format(&self, font: Font) -> SysResult<IDWriteTextFormat> {
@@ -235,7 +247,7 @@ impl Gfx {
     pub fn bitmap_target(&self, w: u32, h: u32) -> SysResult<BitmapTarget> {
         // SAFETY: plain WIC/D2D object creation.
         unsafe {
-            let bmp = self.wic.CreateBitmap(
+            let bmp = self.wic()?.CreateBitmap(
                 w.max(1),
                 h.max(1),
                 &GUID_WICPixelFormat32bppPBGRA,
@@ -265,44 +277,38 @@ impl Gfx {
         }
     }
 
-    /// Creates a render target bound to a window.
+    /// Creates a render target bound to a window: an `ID2D1DCRenderTarget` that
+    /// draws each paint's update region in bands into the paint's device context
+    /// (memory for one band instead of window-sized buffers), on the CPU or the GPU.
     pub fn hwnd_target(&self, win: WindowId, software: bool) -> SysResult<HwndTarget> {
-        let (w, h) = win.client_size();
-        // SAFETY: valid window handle and property structs.
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: if software {
+                D2D1_RENDER_TARGET_TYPE_SOFTWARE
+            } else {
+                D2D1_RENDER_TARGET_TYPE_DEFAULT
+            },
+            // Opaque BGRA: what GDI blits, and ClearType text stays on.
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_IGNORE,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        };
+        // SAFETY: valid property struct.
         unsafe {
-            let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: if software {
-                    D2D1_RENDER_TARGET_TYPE_SOFTWARE
-                } else {
-                    D2D1_RENDER_TARGET_TYPE_DEFAULT
-                },
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_UNKNOWN,
-                    alphaMode: D2D1_ALPHA_MODE_UNKNOWN,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-            };
-            let hprops = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                hwnd: win.hwnd(),
-                pixelSize: D2D_SIZE_U {
-                    width: w.max(1) as u32,
-                    height: h.max(1) as u32,
-                },
-                // Contents are retained so a WM_PAINT can redraw only its update rect.
-                presentOptions: D2D1_PRESENT_OPTIONS(
-                    D2D1_PRESENT_OPTIONS_IMMEDIATELY.0 | D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS.0,
-                ),
-            };
-            let rt = self.d2d.CreateHwndRenderTarget(&props, &hprops)?;
+            let dc = self.d2d.CreateDCRenderTarget(&props)?;
+            let rt: ID2D1RenderTarget = dc.cast()?;
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
             let brush = rt.CreateSolidColorBrush(&color_f(Color::BLACK), None)?;
             Ok(HwndTarget {
+                dc,
                 rt,
                 brush,
-                hwnd: win.hwnd(),
+                win,
+                size: Cell::new(win.client_size()),
                 images: RefCell::new(HashMap::new()),
             })
         }
@@ -374,12 +380,64 @@ pub enum Shape {
     },
 }
 
+/// A drawing call recorded by a banded window target (window pixels), replayed once
+/// per band with the same Direct2D calls as direct drawing.
+enum Cmd {
+    Clear(Color),
+    Fill(Rect, Color),
+    Dotted(Rect, Color),
+    Text {
+        layout: IDWriteTextLayout,
+        r: Rect,
+        color: Color,
+    },
+    Shapes {
+        shapes: Vec<Shape>,
+        x: f32,
+        y: f32,
+        scale: f32,
+        color: Color,
+        bounds: Rect,
+    },
+    Image {
+        bmp: ID2D1Bitmap,
+        dst: Rect,
+    },
+    PushClip(Rect),
+    PopClip,
+}
+
+const IDENTITY: Matrix3x2 = Matrix3x2 {
+    M11: 1.0,
+    M12: 0.0,
+    M21: 0.0,
+    M22: 1.0,
+    M31: 0.0,
+    M32: 0.0,
+};
+
+/// Translation by whole pixels.
+fn translation(dx: i32, dy: i32) -> Matrix3x2 {
+    Matrix3x2 {
+        M31: dx as f32,
+        M32: dy as f32,
+        ..IDENTITY
+    }
+}
+
 /// Drawing surface handed to UI paint code.
 pub struct Canvas<'a> {
     gfx: &'a Gfx,
     rt: ID2D1RenderTarget,
     brush: &'a ID2D1SolidColorBrush,
     images: Option<&'a RefCell<HashMap<u64, ID2D1Bitmap>>>,
+    /// Transform from window pixels to target pixels (a whole-pixel translation when
+    /// the target covers only a part of the window, else the identity).
+    base: Matrix3x2,
+    /// Records the drawing calls instead of executing them.
+    rec: Option<&'a RefCell<Vec<Cmd>>>,
+    /// The parts of the window that reach the screen in this paint (`None`: all).
+    region: Option<&'a [Rect]>,
 }
 
 impl<'a> Canvas<'a> {
@@ -387,12 +445,33 @@ impl<'a> Canvas<'a> {
         self.gfx
     }
 
+    /// Whether `r` (window pixels) is part of what this paint shows: a window's
+    /// `WM_PAINT` only reaches its update region; elsewhere everything counts.
+    pub fn painting(&self, r: Rect) -> bool {
+        self.region
+            .is_none_or(|rects| rects.iter().any(|x| x.intersects(&r)))
+    }
+
     fn set_color(&self, c: Color) {
         // SAFETY: brush belongs to this render target.
         unsafe { self.brush.SetColor(&color_f(c)) }
     }
 
+    /// Queues `cmd` when recording; false when drawing directly.
+    fn record(&self, cmd: impl FnOnce() -> Cmd) -> bool {
+        match self.rec {
+            Some(r) => {
+                r.borrow_mut().push(cmd());
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn clear(&self, c: Color) {
+        if self.record(|| Cmd::Clear(c)) {
+            return;
+        }
         // SAFETY: inside BeginDraw/EndDraw.
         unsafe { self.rt.Clear(Some(&color_f(c))) }
     }
@@ -400,6 +479,9 @@ impl<'a> Canvas<'a> {
     /// Fills an integer pixel rectangle (aliased, crisp).
     pub fn fill(&self, r: Rect, c: Color) {
         if r.is_empty() || c.is_transparent() {
+            return;
+        }
+        if self.record(|| Cmd::Fill(r, c)) {
             return;
         }
         self.set_color(c);
@@ -438,6 +520,9 @@ impl<'a> Canvas<'a> {
         if r.w < 2 || r.h < 2 {
             return;
         }
+        if self.record(|| Cmd::Dotted(r, c)) {
+            return;
+        }
         self.set_color(c);
         // SAFETY: inside BeginDraw/EndDraw.
         unsafe {
@@ -469,7 +554,16 @@ impl<'a> Canvas<'a> {
         let Ok(layout) = self.gfx.layout(s, style, r.w as f32, r.h as f32) else {
             return;
         };
-        self.set_color(style.color);
+        self.draw_layout(layout, r, style.color);
+    }
+
+    /// Draws a text layout at `r`'s origin, clipped to `r`.
+    fn draw_layout(&self, layout: IDWriteTextLayout, r: Rect, color: Color) {
+        if let Some(rec) = self.rec {
+            rec.borrow_mut().push(Cmd::Text { layout, r, color });
+            return;
+        }
+        self.set_color(color);
         // SAFETY: inside BeginDraw/EndDraw; layout and brush are valid.
         unsafe {
             self.rt.DrawTextLayout(
@@ -492,7 +586,8 @@ impl<'a> Canvas<'a> {
         let Ok(layout) = self.gfx.layout(s, style, r.w as f32, r.h as f32) else {
             return;
         };
-        // SAFETY: inside BeginDraw/EndDraw; brushes created on this target.
+        // SAFETY: brushes are created on this target (the one a recording is
+        // replayed on); the layout keeps them alive.
         unsafe {
             for &(start, len, c) in runs {
                 if let Ok(b) = self.rt.CreateSolidColorBrush(&color_f(c), None) {
@@ -505,17 +600,8 @@ impl<'a> Canvas<'a> {
                     );
                 }
             }
-            self.set_color(style.color);
-            self.rt.DrawTextLayout(
-                D2D_POINT_2F {
-                    x: r.x as f32,
-                    y: r.y as f32,
-                },
-                &layout,
-                self.brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            );
         }
+        self.draw_layout(layout, r, style.color);
     }
 
     pub fn measure(&self, s: &str, font: Font) -> f32 {
@@ -527,23 +613,28 @@ impl<'a> Canvas<'a> {
         if c.is_transparent() {
             return;
         }
+        if self.record(|| Cmd::Shapes {
+            shapes: shapes.to_vec(),
+            x,
+            y,
+            scale,
+            color: c,
+            bounds: shapes_bounds(shapes, x, y, scale),
+        }) {
+            return;
+        }
         self.set_color(c);
+        // The base transform is a whole-pixel translation (identity on bitmap
+        // targets, so the matrix is exactly the design-grid one there).
         let m = Matrix3x2 {
             M11: scale,
             M12: 0.0,
             M21: 0.0,
             M22: scale,
-            M31: x,
-            M32: y,
+            M31: x + self.base.M31,
+            M32: y + self.base.M32,
         };
-        let identity = Matrix3x2 {
-            M11: 1.0,
-            M12: 0.0,
-            M21: 0.0,
-            M22: 1.0,
-            M31: 0.0,
-            M32: 0.0,
-        };
+        let identity = self.base;
         // SAFETY: inside BeginDraw/EndDraw; geometries are created from the same factory.
         unsafe {
             self.rt.SetTransform(&m);
@@ -613,21 +704,29 @@ impl<'a> Canvas<'a> {
             }
         };
         if let Some(bmp) = bmp {
-            // SAFETY: bitmap was created on this render target.
-            unsafe {
-                self.rt.DrawBitmap(
-                    &bmp,
-                    Some(&rect_f(
-                        dst.x as f32,
-                        dst.y as f32,
-                        dst.w as f32,
-                        dst.h as f32,
-                    )),
-                    1.0,
-                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                    None,
-                );
-            }
+            self.draw_bitmap(bmp, dst);
+        }
+    }
+
+    fn draw_bitmap(&self, bmp: ID2D1Bitmap, dst: Rect) {
+        if let Some(rec) = self.rec {
+            rec.borrow_mut().push(Cmd::Image { bmp, dst });
+            return;
+        }
+        // SAFETY: bitmap was created on this render target.
+        unsafe {
+            self.rt.DrawBitmap(
+                &bmp,
+                Some(&rect_f(
+                    dst.x as f32,
+                    dst.y as f32,
+                    dst.w as f32,
+                    dst.h as f32,
+                )),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
         }
     }
 
@@ -660,6 +759,9 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn push_clip(&self, r: Rect) {
+        if self.record(|| Cmd::PushClip(r)) {
+            return;
+        }
         // SAFETY: inside BeginDraw/EndDraw; must be balanced by pop_clip.
         unsafe {
             self.rt.PushAxisAlignedClip(
@@ -670,9 +772,98 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn pop_clip(&self) {
+        if self.record(|| Cmd::PopClip) {
+            return;
+        }
         // SAFETY: balanced with push_clip.
         unsafe { self.rt.PopAxisAlignedClip() }
     }
+
+    /// Executes recorded calls; those whose area misses `area` (window pixels) are
+    /// skipped (clips are always kept balanced).
+    fn replay(&self, cmds: &[Cmd], area: Rect) {
+        for cmd in cmds {
+            match cmd {
+                Cmd::Clear(c) => self.clear(*c),
+                Cmd::Fill(r, c) => {
+                    if r.intersects(&area) {
+                        self.fill(*r, *c);
+                    }
+                }
+                Cmd::Dotted(r, c) => {
+                    if r.intersects(&area) {
+                        self.dotted_frame(*r, *c);
+                    }
+                }
+                Cmd::Text { layout, r, color } => {
+                    if r.intersects(&area) {
+                        self.draw_layout(layout.clone(), *r, *color);
+                    }
+                }
+                Cmd::Shapes {
+                    shapes,
+                    x,
+                    y,
+                    scale,
+                    color,
+                    bounds,
+                } => {
+                    if bounds.intersects(&area) {
+                        self.shapes(shapes, *x, *y, *scale, *color);
+                    }
+                }
+                Cmd::Image { bmp, dst } => {
+                    if dst.intersects(&area) {
+                        self.draw_bitmap(bmp.clone(), *dst);
+                    }
+                }
+                Cmd::PushClip(r) => self.push_clip(*r),
+                Cmd::PopClip => self.pop_clip(),
+            }
+        }
+    }
+}
+
+/// Window-pixel bounds of `shapes` drawn at (`x`, `y`) with `scale`, with room for
+/// antialiasing and stroke joins (a miter reaches 5 stroke widths at limit 10).
+fn shapes_bounds(shapes: &[Shape], x: f32, y: f32, scale: f32) -> Rect {
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let mut add = |x0: f32, y0: f32, x1: f32, y1: f32, pad: f32| {
+        b[0] = b[0].min(x0 - pad);
+        b[1] = b[1].min(y0 - pad);
+        b[2] = b[2].max(x1 + pad);
+        b[3] = b[3].max(y1 + pad);
+    };
+    for s in shapes {
+        match *s {
+            Shape::Rect { x, y, w, h } => add(x, y, x + w, y + h, 0.0),
+            Shape::RectOutline { x, y, w, h, stroke } => add(x, y, x + w, y + h, stroke),
+            Shape::Circle { cx, cy, r, stroke } => add(cx - r, cy - r, cx + r, cy + r, stroke),
+            Shape::Path { cmds, stroke } => {
+                // A cubic segment stays inside its control points' box.
+                let pad = 5.0 * stroke;
+                for c in cmds {
+                    match *c {
+                        PathCmd::Move(px, py) | PathCmd::Line(px, py) => add(px, py, px, py, pad),
+                        PathCmd::Cubic(ax, ay, bx, by, px, py) => {
+                            add(ax, ay, ax, ay, pad);
+                            add(bx, by, bx, by, pad);
+                            add(px, py, px, py, pad);
+                        }
+                        PathCmd::Close => {}
+                    }
+                }
+            }
+        }
+    }
+    if b[0] > b[2] || b[1] > b[3] {
+        return Rect::ZERO;
+    }
+    let left = (x + b[0] * scale).floor() as i32 - 2;
+    let top = (y + b[1] * scale).floor() as i32 - 2;
+    let right = (x + b[2] * scale).ceil() as i32 + 2;
+    let bottom = (y + b[3] * scale).ceil() as i32 + 2;
+    Rect::new(left, top, right - left, bottom - top)
 }
 
 fn round_stroke(f: &ID2D1Factory) -> Option<ID2D1StrokeStyle> {
@@ -740,54 +931,126 @@ pub enum DrawOutcome {
     Recreate,
 }
 
-/// Render target bound to a window.
+/// Rows per band of a window target: the whole client width times this many rows
+/// is all it allocates for drawing (DECISIONS.md: 64, 128 and 256 measured alike).
+const BAND_ROWS: i32 = 128;
+
+/// Render target bound to a window (see [`Gfx::hwnd_target`]).
 pub struct HwndTarget {
-    rt: ID2D1HwndRenderTarget,
+    dc: ID2D1DCRenderTarget,
+    /// The same target as `dc`.
+    rt: ID2D1RenderTarget,
     brush: ID2D1SolidColorBrush,
-    hwnd: HWND,
+    win: WindowId,
+    size: Cell<(i32, i32)>,
     images: RefCell<HashMap<u64, ID2D1Bitmap>>,
 }
 
 impl HwndTarget {
+    /// The window's new client size (drawing reads the current size itself).
     pub fn resize(&self, w: i32, h: i32) {
-        // SAFETY: valid size struct.
-        unsafe {
-            let _ = self.rt.Resize(&D2D_SIZE_U {
-                width: w.max(1) as u32,
-                height: h.max(1) as u32,
-            });
-        }
+        self.size.set((w, h));
     }
 
     /// Size of the target in pixels.
     pub fn size(&self) -> (i32, i32) {
-        // SAFETY: simple getter.
-        let s = unsafe { self.rt.GetPixelSize() };
-        (s.width as i32, s.height as i32)
+        self.size.get()
     }
 
+    /// Records the drawing calls once, then replays them into bands of
+    /// [`BAND_ROWS`] rows that cover the update region; each band is drawn into the
+    /// paint's device context, which is clipped to the region (outside `WM_PAINT`:
+    /// the whole client area through the window's DC). Pixels are the same as
+    /// drawing the window in one piece: every band uses a whole-pixel translation.
     pub fn draw(&self, gfx: &Gfx, f: impl FnOnce(&Canvas)) -> DrawOutcome {
-        let _ = self.hwnd;
-        let rt: ID2D1RenderTarget = match self.rt.cast() {
-            Ok(r) => r,
-            Err(_) => return DrawOutcome::Recreate,
+        let (cw, ch) = self.win.client_size();
+        if cw <= 0 || ch <= 0 {
+            return DrawOutcome::Ok;
+        }
+        let client = Rect::new(0, 0, cw, ch);
+        let hwnd = self.win.hwnd();
+        let (hdc, rects, own) = match super::window::paint_dc(hwnd) {
+            Some(p) => (p.hdc, p.rects, false),
+            // SAFETY: released below.
+            None => (unsafe { GetDC(hwnd) }, vec![client], true),
         };
-        // SAFETY: BeginDraw/EndDraw bracket all drawing calls.
+        let rects: Vec<Rect> = rects
+            .iter()
+            .map(|r| r.intersect(&client))
+            .filter(|r| !r.is_empty())
+            .collect();
+        let update = rects.iter().fold(Rect::ZERO, |a, r| a.union(r));
+        let mut out = DrawOutcome::Ok;
+        if !hdc.is_invalid() && !update.is_empty() {
+            let rec = RefCell::new(Vec::new());
+            let canvas = Canvas {
+                gfx,
+                rt: self.rt.clone(),
+                brush: &self.brush,
+                images: Some(&self.images),
+                base: IDENTITY,
+                rec: Some(&rec),
+                region: Some(&rects),
+            };
+            f(&canvas);
+            drop(canvas);
+            let cmds = rec.into_inner();
+            let mut y = update.y;
+            while y < update.bottom() {
+                let band = Rect::new(0, y, cw, BAND_ROWS);
+                // Only the region's parts inside the band reach the screen.
+                let area = rects
+                    .iter()
+                    .map(|r| r.intersect(&band))
+                    .fold(Rect::ZERO, |a, r| a.union(&r));
+                if !area.is_empty()
+                    && self.band(gfx, hdc, band, &cmds, area) == DrawOutcome::Recreate
+                {
+                    out = DrawOutcome::Recreate;
+                    break;
+                }
+                y += BAND_ROWS;
+            }
+        }
+        if own {
+            // SAFETY: the DC came from GetDC above.
+            unsafe {
+                ReleaseDC(hwnd, hdc);
+            }
+        }
+        out
+    }
+
+    /// Binds the DC target to `band` (client pixels) of `hdc` and replays the
+    /// `cmds` that touch `area`.
+    fn band(&self, gfx: &Gfx, hdc: HDC, band: Rect, cmds: &[Cmd], area: Rect) -> DrawOutcome {
+        let rc = RECT {
+            left: band.x,
+            top: band.y,
+            right: band.right(),
+            bottom: band.bottom(),
+        };
+        let rt = &self.rt;
+        // SAFETY: valid DC and rectangle; BeginDraw/EndDraw bracket the drawing.
         unsafe {
+            if self.dc.BindDC(hdc, &rc).is_err() {
+                return DrawOutcome::Ok;
+            }
             rt.BeginDraw();
+            let m = translation(-band.x, -band.y);
+            rt.SetTransform(&m);
             rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
             let canvas = Canvas {
                 gfx,
                 rt: rt.clone(),
                 brush: &self.brush,
                 images: Some(&self.images),
+                base: m,
+                rec: None,
+                region: None,
             };
-            f(&canvas);
-            match rt.EndDraw(None, None) {
-                Ok(()) => DrawOutcome::Ok,
-                Err(e) if e.code().0 == D2DERR_RECREATE_TARGET => DrawOutcome::Recreate,
-                Err(_) => DrawOutcome::Ok,
-            }
+            canvas.replay(cmds, area);
+            end_draw(rt)
         }
     }
 
@@ -800,6 +1063,19 @@ impl HwndTarget {
     /// shown); the others are released.
     pub fn retain_images(&self, keep: impl Fn(u64) -> bool) {
         self.images.borrow_mut().retain(|id, _| keep(*id));
+    }
+}
+
+/// Ends a frame: a lost device asks for a new target.
+///
+/// # Safety
+/// `rt` must be inside `BeginDraw`.
+unsafe fn end_draw(rt: &ID2D1RenderTarget) -> DrawOutcome {
+    // SAFETY: the caller is inside BeginDraw.
+    match unsafe { rt.EndDraw(None, None) } {
+        Ok(()) => DrawOutcome::Ok,
+        Err(e) if e.code().0 == D2DERR_RECREATE_TARGET => DrawOutcome::Recreate,
+        Err(_) => DrawOutcome::Ok,
     }
 }
 
@@ -823,6 +1099,9 @@ impl BitmapTarget {
                 rt: self.rt.clone(),
                 brush: &self.brush,
                 images: None,
+                base: IDENTITY,
+                rec: None,
+                region: None,
             };
             f(&canvas);
             self.rt.EndDraw(None, None)?;

@@ -18,8 +18,16 @@
 //! own per-block overhead. Memory that C code (SQLite, the vendored codecs) and system
 //! DLLs (Direct2D, DirectWrite, WIC, WASAPI, WinHTTP) allocate on their own heaps is not
 //! seen; the process's private working set (`scripts/measure-ram.ps1`) covers it.
+//!
+//! **No-allocation zones** (README §19: "no allocation on the audio thread"): code
+//! that must not allocate runs inside a [`NoAllocZone`] guard (the audio thread's
+//! render cycle does). Every allocation call a thread makes while it is inside a zone
+//! is counted in [`zone_stats`] (`tests/audio_no_alloc.rs` plays a file and asserts
+//! that the count stays 0 after warm-up). The guard is a thread-local flag, so it
+//! costs a few nanoseconds; in release builds it does nothing.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -31,6 +39,21 @@ static CURRENT: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static BLOCKS: AtomicUsize = AtomicUsize::new(0);
 static ALLOCS: AtomicU64 = AtomicU64::new(0);
+/// Allocation / deallocation calls made inside a [`NoAllocZone`], and zone entries.
+static ZONE_ALLOCS: AtomicU64 = AtomicU64::new(0);
+static ZONE_FREES: AtomicU64 = AtomicU64::new(0);
+static ZONE_ENTRIES: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// Depth of the [`NoAllocZone`]s the current thread is in (const-initialised and
+    /// without a destructor: readable from the allocator at any time, even while the
+    /// thread exits).
+    static ZONE_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+fn in_zone() -> bool {
+    ZONE_DEPTH.try_with(|d| d.get() > 0).unwrap_or(false)
+}
 
 fn grow(bytes: usize) {
     let now = CURRENT.fetch_add(bytes, Ordering::Relaxed) + bytes;
@@ -45,6 +68,9 @@ fn allocated(bytes: usize) {
     ALLOCS.fetch_add(1, Ordering::Relaxed);
     BLOCKS.fetch_add(1, Ordering::Relaxed);
     grow(bytes);
+    if in_zone() {
+        ZONE_ALLOCS.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 // SAFETY: every method forwards to `System` with the caller's arguments unchanged, so
@@ -75,6 +101,9 @@ unsafe impl GlobalAlloc for Counting {
         unsafe { System.dealloc(ptr, layout) };
         BLOCKS.fetch_sub(1, Ordering::Relaxed);
         shrink(layout.size());
+        if in_zone() {
+            ZONE_FREES.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
@@ -89,8 +118,59 @@ unsafe impl GlobalAlloc for Counting {
             } else {
                 shrink(old - new_size);
             }
+            if in_zone() {
+                ZONE_ALLOCS.fetch_add(1, Ordering::Relaxed);
+            }
         }
         p
+    }
+}
+
+/// While alive, the current thread is in a no-allocation zone: allocation calls it
+/// makes are counted in [`zone_stats`] (debug builds; a no-op in release builds).
+/// Zones nest.
+#[must_use = "the zone ends when the guard is dropped"]
+pub struct NoAllocZone {
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+/// Enters a [`NoAllocZone`] on the current thread.
+pub fn no_alloc_zone() -> NoAllocZone {
+    if cfg!(debug_assertions) {
+        let _ = ZONE_DEPTH.try_with(|d| d.set(d.get() + 1));
+        ZONE_ENTRIES.fetch_add(1, Ordering::Relaxed);
+    }
+    NoAllocZone {
+        _not_send: std::marker::PhantomData,
+    }
+}
+
+impl Drop for NoAllocZone {
+    fn drop(&mut self) {
+        if cfg!(debug_assertions) {
+            let _ = ZONE_DEPTH.try_with(|d| d.set(d.get().saturating_sub(1)));
+        }
+    }
+}
+
+/// What happened inside [`NoAllocZone`]s so far (all threads). Only counted when a
+/// [`Counting`] allocator is installed (debug `lorem.exe`, the allocation tests).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ZoneStats {
+    /// Allocation calls (`alloc`, `alloc_zeroed`, `realloc`) made inside a zone.
+    pub allocs: u64,
+    /// Deallocation calls made inside a zone.
+    pub frees: u64,
+    /// Times a zone was entered.
+    pub entries: u64,
+}
+
+/// The no-allocation zone counters now.
+pub fn zone_stats() -> ZoneStats {
+    ZoneStats {
+        allocs: ZONE_ALLOCS.load(Ordering::Relaxed),
+        frees: ZONE_FREES.load(Ordering::Relaxed),
+        entries: ZONE_ENTRIES.load(Ordering::Relaxed),
     }
 }
 
@@ -241,5 +321,45 @@ mod tests {
         assert!(after.peak >= before.current + 8192);
         reset_peak();
         assert_eq!(stats().peak, after.current);
+    }
+
+    #[test]
+    fn zones_count_this_threads_allocations() {
+        let a = Counting;
+        let layout = Layout::from_size_align(64, 8).expect("layout");
+        let before = zone_stats();
+        // SAFETY: non-zero layout; freed at once.
+        unsafe { a.dealloc(a.alloc(layout), layout) };
+        assert_eq!(zone_stats().allocs, before.allocs, "outside a zone");
+        {
+            let _outer = no_alloc_zone();
+            let _inner = no_alloc_zone();
+            // SAFETY: non-zero layout; the block is reallocated and freed below.
+            let p = unsafe { a.alloc(layout) };
+            assert!(!p.is_null());
+            // SAFETY: `p` came from `a.alloc(layout)`; the new size is non-zero.
+            let q = unsafe { a.realloc(p, layout, 128) };
+            assert!(!q.is_null());
+            let grown = Layout::from_size_align(128, 8).expect("layout");
+            // SAFETY: `q` came from `a.realloc` with size 128 and the same alignment.
+            unsafe { a.dealloc(q, grown) };
+            // Another thread's allocations are not this zone's.
+            std::thread::spawn(move || {
+                // SAFETY: non-zero layout; freed at once.
+                unsafe { Counting.dealloc(Counting.alloc(layout), layout) };
+            })
+            .join()
+            .expect("thread");
+        }
+        // SAFETY: non-zero layout; freed at once.
+        unsafe { a.dealloc(a.alloc(layout), layout) };
+        let after = zone_stats();
+        if cfg!(debug_assertions) {
+            assert_eq!(after.allocs, before.allocs + 2);
+            assert_eq!(after.frees, before.frees + 1);
+            assert_eq!(after.entries, before.entries + 2);
+        } else {
+            assert_eq!(after, before, "zones do nothing in release builds");
+        }
     }
 }

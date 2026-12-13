@@ -17,10 +17,11 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW,
-    InvalidateRect, MonitorFromPoint, MonitorFromRect, ScreenToClient, SetBkColor, SetTextColor,
-    HBRUSH, HDC, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
-    PAINTSTRUCT,
+    BeginPaint, ClientToScreen, CreateRectRgn, CreateSolidBrush, DeleteObject, EndPaint,
+    GetMonitorInfoW, GetRegionData, GetUpdateRgn, InvalidateRect, MonitorFromPoint,
+    MonitorFromRect, ScreenToClient, SetBkColor, SetTextColor, COMPLEXREGION, HBRUSH, HDC, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, PAINTSTRUCT, RGNDATA,
+    RGNDATAHEADER, SIMPLEREGION,
 };
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -319,11 +320,77 @@ thread_local! {
     static CLASSES_REGISTERED: Cell<bool> = const { Cell::new(false) };
     /// Update rectangle of the `WM_PAINT` being dispatched.
     static PAINT_RECT: Cell<Option<Rect>> = const { Cell::new(None) };
+    /// Window and `BeginPaint` device context of the `WM_PAINT` being dispatched.
+    static PAINT_DC: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
+    /// Rectangles of that paint's update region (client pixels).
+    static PAINT_RECTS: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The rectangle that needs repainting during [`Event::Paint`] (client pixels).
 pub fn paint_rect() -> Option<Rect> {
     PAINT_RECT.with(|c| c.get())
+}
+
+/// The `WM_PAINT` being dispatched for one window.
+pub(crate) struct PaintDc {
+    pub hdc: HDC,
+    /// The update region's rectangles (client pixels); nothing outside them
+    /// reaches the screen (the device context is clipped to the region).
+    pub rects: Vec<Rect>,
+}
+
+/// The `BeginPaint` device context while `hwnd`'s `WM_PAINT` is dispatched (`None`
+/// outside it, or while another window paints: a queued event may run inside a
+/// foreign `WM_PAINT`).
+pub(crate) fn paint_dc(hwnd: HWND) -> Option<PaintDc> {
+    let (w, dc) = PAINT_DC.with(|c| c.get());
+    if dc == 0 || w != hwnd.0 as isize {
+        return None;
+    }
+    let bounds = paint_rect()?;
+    let mut rects = PAINT_RECTS.with(|r| r.borrow().clone());
+    if rects.is_empty() {
+        rects.push(bounds);
+    }
+    Some(PaintDc {
+        hdc: HDC(dc as *mut core::ffi::c_void),
+        rects,
+    })
+}
+
+/// The rectangles of `hwnd`'s update region (call before `BeginPaint` validates it);
+/// empty when it cannot be read.
+fn update_rects(hwnd: HWND, out: &mut Vec<Rect>) {
+    out.clear();
+    // SAFETY: the region is created, read into a buffer of the size GetRegionData
+    // reports (u32-aligned: RGNDATAHEADER then RECTs) and deleted here.
+    unsafe {
+        let rgn = CreateRectRgn(0, 0, 0, 0);
+        if rgn.is_invalid() {
+            return;
+        }
+        let kind = GetUpdateRgn(hwnd, rgn, false);
+        if kind == SIMPLEREGION || kind == COMPLEXREGION {
+            let size = GetRegionData(rgn, 0, None) as usize;
+            let head = std::mem::size_of::<RGNDATAHEADER>();
+            if size >= head {
+                let mut buf = vec![0u32; size.div_ceil(4)];
+                let got = GetRegionData(rgn, size as u32, Some(buf.as_mut_ptr() as *mut RGNDATA));
+                if got as usize == size {
+                    let header = &*(buf.as_ptr() as *const RGNDATAHEADER);
+                    let count = header.nCount as usize;
+                    if head + count * std::mem::size_of::<RECT>() <= size {
+                        let first = (buf.as_ptr() as *const u8).add(head) as *const RECT;
+                        for i in 0..count {
+                            let r = std::ptr::read_unaligned(first.add(i));
+                            out.push(Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = DeleteObject(rgn);
+    }
 }
 
 /// Internal message used for tray icon callbacks.
@@ -1550,8 +1617,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_PAINT => {
+            // The region's rectangles, read before BeginPaint validates it.
+            let mut rects = Vec::new();
+            update_rects(hwnd, &mut rects);
             let mut ps = PAINTSTRUCT::default();
-            let _hdc = BeginPaint(hwnd, &mut ps);
+            let hdc = BeginPaint(hwnd, &mut ps);
             if !IsIconic(hwnd).as_bool() {
                 let r = ps.rcPaint;
                 PAINT_RECT.with(|c| {
@@ -1562,7 +1632,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         r.bottom - r.top,
                     )))
                 });
+                // Restored afterwards: another window may paint inside this paint.
+                let dc = PAINT_DC.with(|c| c.replace((hwnd.0 as isize, hdc.0 as isize)));
+                let region = PAINT_RECTS.with(|c| c.replace(rects));
                 dispatch(id, Event::Paint);
+                PAINT_RECTS.with(|c| c.replace(region));
+                PAINT_DC.with(|c| c.set(dc));
                 PAINT_RECT.with(|c| c.set(None));
             }
             let _ = EndPaint(hwnd, &ps);

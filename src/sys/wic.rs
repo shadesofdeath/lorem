@@ -16,7 +16,7 @@ pub(crate) fn encode_png_from_source(gfx: &Gfx, src: &IWICBitmap) -> SysResult<V
     unsafe {
         let stream: IStream = CreateStreamOnHGlobal(None, true)?;
         let enc = gfx
-            .wic
+            .wic()?
             .CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
         enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
         let mut frame: Option<IWICBitmapFrameEncode> = None;
@@ -29,7 +29,7 @@ pub(crate) fn encode_png_from_source(gfx: &Gfx, src: &IWICBitmap) -> SysResult<V
         let mut fmt: GUID = GUID_WICPixelFormat32bppBGRA;
         frame.SetPixelFormat(&mut fmt)?;
         // Convert premultiplied → straight alpha as PNG expects.
-        let conv = gfx.wic.CreateFormatConverter()?;
+        let conv = gfx.wic()?.CreateFormatConverter()?;
         conv.Initialize(
             src,
             &GUID_WICPixelFormat32bppBGRA,
@@ -73,7 +73,7 @@ pub fn encode_png_bgra(gfx: &Gfx, w: u32, h: u32, bgra: &[u8]) -> SysResult<Vec<
     }
     // SAFETY: buffer is large enough; WIC copies the memory.
     unsafe {
-        let bmp = gfx.wic.CreateBitmapFromMemory(
+        let bmp = gfx.wic()?.CreateBitmapFromMemory(
             w,
             h,
             &GUID_WICPixelFormat32bppBGRA,
@@ -109,13 +109,13 @@ fn decode_frame(gfx: &Gfx, dec: &IWICBitmapDecoder, max_px: u32, id: u64) -> Sys
             (w, h)
         };
         let source: IWICBitmapSource = if (tw, th) != (w, h) {
-            let scaler = gfx.wic.CreateBitmapScaler()?;
+            let scaler = gfx.wic()?.CreateBitmapScaler()?;
             scaler.Initialize(&frame, tw, th, WICBitmapInterpolationModeHighQualityCubic)?;
             windows::core::Interface::cast(&scaler)?
         } else {
             windows::core::Interface::cast(&frame)?
         };
-        let conv = gfx.wic.CreateFormatConverter()?;
+        let conv = gfx.wic()?.CreateFormatConverter()?;
         conv.Initialize(
             &source,
             &GUID_WICPixelFormat32bppPBGRA,
@@ -141,9 +141,9 @@ fn decode_frame(gfx: &Gfx, dec: &IWICBitmapDecoder, max_px: u32, id: u64) -> Sys
 pub fn decode_bytes(gfx: &Gfx, bytes: &[u8], max_px: u32, id: u64) -> SysResult<PixelImage> {
     // SAFETY: the WIC stream reads from `bytes`, which outlives the decoder use.
     unsafe {
-        let stream = gfx.wic.CreateStream()?;
+        let stream = gfx.wic()?.CreateStream()?;
         stream.InitializeFromMemory(bytes)?;
-        let dec = gfx.wic.CreateDecoderFromStream(
+        let dec = gfx.wic()?.CreateDecoderFromStream(
             &stream,
             std::ptr::null(),
             WICDecodeMetadataCacheOnDemand,
@@ -162,7 +162,7 @@ pub fn decode_file(
     let p = wide(&path.to_string_lossy());
     // SAFETY: NUL-terminated path.
     unsafe {
-        let dec = gfx.wic.CreateDecoderFromFilename(
+        let dec = gfx.wic()?.CreateDecoderFromFilename(
             PCWSTR(p.as_ptr()),
             None,
             GENERIC_READ,
@@ -176,9 +176,9 @@ pub fn decode_file(
 pub fn image_size(gfx: &Gfx, bytes: &[u8]) -> SysResult<(u32, u32)> {
     // SAFETY: as in decode_bytes.
     unsafe {
-        let stream = gfx.wic.CreateStream()?;
+        let stream = gfx.wic()?.CreateStream()?;
         stream.InitializeFromMemory(bytes)?;
-        let dec = gfx.wic.CreateDecoderFromStream(
+        let dec = gfx.wic()?.CreateDecoderFromStream(
             &stream,
             std::ptr::null(),
             WICDecodeMetadataCacheOnDemand,
@@ -192,10 +192,12 @@ pub fn image_size(gfx: &Gfx, bytes: &[u8]) -> SysResult<(u32, u32)> {
 
 /// Whether a WebP decoder is installed.
 pub fn has_webp(gfx: &Gfx) -> bool {
+    let Ok(wic) = gfx.wic() else {
+        return false;
+    };
     // SAFETY: creating (and dropping) a decoder instance has no side effects.
     unsafe {
-        gfx.wic
-            .CreateDecoder(&GUID_ContainerFormatWebp, std::ptr::null())
+        wic.CreateDecoder(&GUID_ContainerFormatWebp, std::ptr::null())
             .is_ok()
     }
 }
