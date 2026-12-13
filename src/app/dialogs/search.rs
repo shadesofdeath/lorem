@@ -16,6 +16,7 @@ use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
 use crate::sys::edit::Edit;
 use crate::sys::window::{self, Event, MouseButton, WindowId};
 use crate::sys::SysResult;
+use crate::t;
 use crate::ui::draw::Ctx;
 use crate::ui::state::{build_cache, ListCache};
 use crate::ui::tokens::Tokens;
@@ -43,8 +44,18 @@ const GROUP_H: i32 = crate::ui::layout_a::GROUP_H;
 const HEADER_H: i32 = crate::ui::layout::m::HEADER_H;
 const SCROLLBAR: i32 = crate::ui::layout_a::SCROLLBAR;
 
-const LABELS: [&str; 3] = ["Send to playlist", "Add to playlist", "New playlist"];
 const MODES: [SendMode; 3] = [SendMode::Send, SendMode::Add, SendMode::New];
+
+/// Send to playlist, Add to playlist, New playlist (one per [`MODES`]). Read
+/// at layout time (§18), so a language change shows after
+/// [`SearchWindow::relabel`].
+fn labels() -> [&'static str; 3] {
+    [
+        t!("dialog.search.send"),
+        t!("dialog.search.add"),
+        t!("dialog.search.new"),
+    ]
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Focus {
@@ -90,7 +101,14 @@ impl SearchWindow {
         cols: &[ColumnSpec],
         group_format: &str,
     ) -> Option<SearchWindow> {
-        let d = DialogWin::create(owner, "Library Search", (760, 500), (560, 360), true, env.t)?;
+        let d = DialogWin::create(
+            owner,
+            t!("dialog.search.title"),
+            (760, 500),
+            (560, 360),
+            true,
+            env.t,
+        )?;
         let mut model = Model::new();
         model.playlists = vec![Playlist::new("Library Search")];
         let mut w = SearchWindow {
@@ -102,7 +120,7 @@ impl SearchWindow {
             group_format: group_format.to_string(),
             seq: 0,
             error: None,
-            buttons: Buttons::new(&LABELS, Some(0)),
+            buttons: Buttons::new(&labels(), Some(0)),
             focus: Focus::Query,
             cues: false,
             hover_row: None,
@@ -121,7 +139,7 @@ impl SearchWindow {
             Ok(mut e) => {
                 style_edit(&mut e, w.d.win, env.t, w.d.scale, env.t.search_bg);
                 e.set_limit(1024);
-                e.set_cue("artist HAS lane AND year GREATER 2015");
+                e.set_cue(t!("dialog.search.cue"));
                 w.edit = Some(e);
             }
             Err(e) => crate::log_error!("search box: {e}"),
@@ -152,6 +170,19 @@ impl SearchWindow {
             style_edit(e, self.d.win, env.t, self.d.scale, env.t.search_bg);
         }
         self.d.retheme(env.t);
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the native texts set at creation
+    /// (window title, the box's cue banner) and the buttons, whose widths follow
+    /// their labels. Also done by [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("dialog.search.title"));
+        if let Some(e) = &self.edit {
+            e.set_cue(t!("dialog.search.cue"));
+        }
+        self.layout(env);
+        self.d.win.invalidate();
     }
 
     fn layout(&mut self, env: &Env) {
@@ -215,7 +246,7 @@ impl SearchWindow {
 
     fn update_buttons(&mut self) {
         let empty = self.playlist().is_empty();
-        self.buttons.disabled = vec![empty; LABELS.len()];
+        self.buttons.disabled = vec![empty; MODES.len()];
     }
 
     /// Selected results, or all of them when nothing is selected.
@@ -308,7 +339,7 @@ impl SearchWindow {
     fn next_focus(&mut self, back: bool) {
         self.cues = true;
         let mut order = vec![Focus::Query, Focus::List];
-        for i in 0..LABELS.len() {
+        for i in 0..MODES.len() {
             if !self.buttons.disabled.get(i).copied().unwrap_or(false) {
                 order.push(Focus::Button(i));
             }
@@ -658,6 +689,7 @@ fn compute_layout(gfx: &Gfx, w: i32, h: i32, s: f32, buttons: &mut Buttons) -> L
     let error = Rect::new(pad, query.bottom() + px(4, s), query.w, px(16, s));
     let bh = px(BUTTON_H, s);
     let row = Rect::new(pad, h - pad - bh, (w - 2 * pad).max(0), bh);
+    buttons.labels = labels().to_vec();
     buttons.layout(gfx, row, s);
     let top = error.bottom() + px(4, s);
     let frame = Rect::new(pad, top, query.w, (row.y - pad - top).max(0));
@@ -760,7 +792,7 @@ pub fn snapshot(
     group_format: &str,
 ) -> SysResult<BitmapTarget> {
     let (w, h) = (px(760, scale), px(500, scale));
-    let mut buttons = Buttons::new(&LABELS, Some(0));
+    let mut buttons = Buttons::new(&labels(), Some(0));
     let l = compute_layout(gfx, w, h, scale, &mut buttons);
     let error = match query::compile(query_text, 0) {
         Err(e) if !query_text.trim().is_empty() => Some(e.to_string()),
@@ -781,7 +813,7 @@ pub fn snapshot(
         px(GROUP_H, scale) as u32,
     );
     let empty = model.playlists[0].is_empty();
-    buttons.disabled = vec![empty; LABELS.len()];
+    buttons.disabled = vec![empty; MODES.len()];
     let thumb = listview::thumb_rect(
         l.scrollbar,
         cache.groups.total_height(),

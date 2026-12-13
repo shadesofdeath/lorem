@@ -2,13 +2,39 @@
 
 use super::track::TrackInfo;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
 #[derive(Default)]
 pub struct TrackStore {
-    by_id: HashMap<u32, Arc<TrackInfo>>,
+    by_id: HashMap<u32, Arc<TrackInfo>, BuildHasherDefault<IdHasher>>,
     by_key: HashMap<String, u32>,
     next_id: u32,
+}
+
+/// Hasher of track ids. They are handed out here (or are library row ids), so one
+/// multiplication spreads them well; the default SipHash costs more than the rest of
+/// a lookup, and a 150,000-track playlist is looked up whole for its group headers and
+/// for the status bar's total time.
+#[derive(Default)]
+struct IdHasher(u64);
+
+const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ u64::from(b)).wrapping_mul(GOLDEN);
+        }
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.0 = (self.0 ^ u64::from(n)).wrapping_mul(GOLDEN);
+    }
 }
 
 impl TrackStore {
@@ -78,6 +104,22 @@ fn key(path: &str, subsong: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ids_hash_apart() {
+        use std::hash::BuildHasher;
+        let b = BuildHasherDefault::<IdHasher>::default();
+        let hashes: std::collections::HashSet<u64> =
+            (0..10_000u32).map(|i| b.hash_one(i)).collect();
+        assert_eq!(hashes.len(), 10_000);
+        // Neighbouring ids take different buckets (low bits) and mostly different
+        // tags (top seven bits) of a small table.
+        let low: std::collections::HashSet<u64> = (0..64u32).map(|i| b.hash_one(i) & 63).collect();
+        assert_eq!(low.len(), 64);
+        let tags: std::collections::HashSet<u64> =
+            (0..64u32).map(|i| b.hash_one(i) >> 57).collect();
+        assert!(tags.len() > 32, "{} of 64", tags.len());
+    }
 
     #[test]
     fn upsert_dedupes_by_path() {

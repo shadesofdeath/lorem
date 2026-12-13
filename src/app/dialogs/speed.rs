@@ -13,6 +13,7 @@ use crate::geom::{px, Rect};
 use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
 use crate::sys::window::{self, Event, MouseButton, WindowId};
 use crate::sys::SysResult;
+use crate::t;
 use crate::ui::draw::Ctx;
 use crate::ui::layout::{slider_frac_at, slider_parts};
 use crate::ui::tokens::Tokens;
@@ -29,7 +30,10 @@ pub const MIN: u16 = 50;
 pub const MAX: u16 = 200;
 pub const STEP: u16 = 5;
 const PAGE: u16 = 25;
-const BUTTONS: [&str; 2] = ["OK", "Cancel"];
+/// OK, Cancel; read at layout time (§18).
+fn button_labels() -> [&'static str; 2] {
+    [t!("common.ok"), t!("common.cancel")]
+}
 const VK_TAB: u32 = 0x09;
 const VK_RETURN: u32 = 0x0D;
 const VK_ESCAPE: u32 = 0x1B;
@@ -96,13 +100,20 @@ pub struct SpeedDialog {
 impl SpeedDialog {
     /// Opens the window at `speed` (1.00 = 1×).
     pub fn open(owner: WindowId, env: &Env, speed: f32) -> Option<SpeedDialog> {
-        let d = DialogWin::create(owner, "Playback Speed", CLIENT, CLIENT, false, env.t)?;
+        let d = DialogWin::create(
+            owner,
+            t!("dialog.speed.title"),
+            CLIENT,
+            CLIENT,
+            false,
+            env.t,
+        )?;
         let value = snap((speed * 100.0).round() as i32);
         let mut dlg = SpeedDialog {
             d,
             value,
             original: value,
-            buttons: Buttons::new(&BUTTONS, Some(0)),
+            buttons: Buttons::new(&button_labels(), Some(0)),
             focus: Focus::Slider,
             cues: false,
             hover: false,
@@ -127,13 +138,24 @@ impl SpeedDialog {
 
     pub fn retheme(&mut self, env: &Env) {
         self.d.retheme(env.t);
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the window title (a native text,
+    /// set at creation) and the buttons, whose widths follow their labels. Also
+    /// done by [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("dialog.speed.title"));
+        self.layout(env);
     }
 
     fn layout(&mut self, env: &Env) {
         let s = self.d.scale;
-        let widths = BUTTONS.map(|b| controls::button_width(env.gfx, b, s));
+        let labels = button_labels();
+        let widths = labels.map(|b| controls::button_width(env.gfx, b, s));
         let (value, slider, range, buttons) = compute_layout(s, widths);
         self.rows = (value, slider, range);
+        self.buttons.labels = labels.to_vec();
         self.buttons.rects = buttons.to_vec();
         self.d.win.invalidate();
     }
@@ -347,7 +369,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     let (w, h) = (px(CLIENT.0, p.scale), px(CLIENT.1, p.scale));
     c.fill(Rect::new(0, 0, w, h), t.chrome_bg);
     let (value, slider, range) = p.rows;
-    cx.text("Speed", value, t.text);
+    cx.text(t!("dialog.speed.speed"), value, t.text);
     cx.text_right(&label(p.value), value, t.text);
     draw_slider(&cx, slider, frac(p.value), p.thumb);
     if p.slider_focus {
@@ -373,9 +395,9 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
 /// keyboard focus on the slider.
 pub fn snapshot(gfx: &Gfx, t: &Tokens, scale: f32, p: u16) -> SysResult<BitmapTarget> {
     let (w, h) = (px(CLIENT.0, scale), px(CLIENT.1, scale));
-    let widths = BUTTONS.map(|b| controls::button_width(gfx, b, scale));
+    let widths = button_labels().map(|b| controls::button_width(gfx, b, scale));
     let (value, slider, range, rects) = compute_layout(scale, widths);
-    let mut buttons = Buttons::new(&BUTTONS, Some(0));
+    let mut buttons = Buttons::new(&button_labels(), Some(0));
     buttons.rects = rects.to_vec();
     let paint_data = Paint {
         rows: (value, slider, range),

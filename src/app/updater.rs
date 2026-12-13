@@ -17,6 +17,7 @@ use crate::integrations::update::{self, Release, UpdateError};
 use crate::net::http::{Http, NetError};
 use crate::sys::window::{self, MessageKind, Poster, WindowId};
 use crate::sys::{dialogs, shell};
+use crate::t;
 
 /// Window message: a check finished ([`Updater::take`] the results).
 pub const APP_UPDATE: u32 = 15;
@@ -41,16 +42,14 @@ pub enum Report {
 }
 
 impl Report {
+    /// The message box text, in the interface language (§18).
     pub fn text(&self) -> String {
         match self {
-            Report::UpToDate { current } => format!("Lorem v{} is up to date.", bare(current)),
-            Report::Available { tag, .. } => {
-                format!(
-                    "Lorem v{} is available.\n\nOpen the release page?",
-                    bare(tag)
-                )
+            Report::UpToDate { current } => {
+                t!("updater.up_to_date", version = bare(current))
             }
-            Report::Failed { reason } => format!("Cannot check for updates: {reason}"),
+            Report::Available { tag, .. } => t!("updater.available", version = bare(tag)),
+            Report::Failed { reason } => t!("updater.failed", reason = reason),
         }
     }
 
@@ -60,15 +59,15 @@ impl Report {
         let text = self.text();
         match self {
             Report::Available { url, .. } => {
-                if dialogs::ask(Some(owner), "Lorem", &text) {
+                if dialogs::ask(Some(owner), t!("app.name"), &text) {
                     open_page(url);
                 }
             }
             Report::UpToDate { .. } => {
-                window::message_box(Some(owner), "Lorem", &text, MessageKind::Info);
+                window::message_box(Some(owner), t!("app.name"), &text, MessageKind::Info);
             }
             Report::Failed { .. } => {
-                window::message_box(Some(owner), "Lorem", &text, MessageKind::Warning);
+                window::message_box(Some(owner), t!("app.name"), &text, MessageKind::Warning);
             }
         }
     }
@@ -81,9 +80,10 @@ pub fn open_page(url: &str) {
     }
 }
 
-/// `Update available: v0.2.0` for a release tag.
+/// `Update available: v0.2.0` for a release tag, in the interface language
+/// (§18): after a language change ask [`Updater::notice`] again.
 pub fn notice_text(tag: &str) -> String {
-    format!("Update available: v{}", bare(tag))
+    t!("updater.notice", version = bare(tag))
 }
 
 /// `0.2.0` from `v0.2.0` / `V0.2.0` / `0.2.0`.
@@ -92,12 +92,13 @@ fn bare(version: &str) -> &str {
     v.strip_prefix(['v', 'V']).unwrap_or(v)
 }
 
-/// Short reason for "Cannot check for updates: …".
+/// Short reason for "Cannot check for updates: …" (network errors as the
+/// network layer words them).
 fn reason(e: &UpdateError) -> String {
     match e {
         UpdateError::Net(e) => e.to_string(),
-        UpdateError::Status(status) => format!("GitHub answered HTTP {status}"),
-        UpdateError::Parse(_) => "invalid response from GitHub".to_owned(),
+        UpdateError::Status(status) => t!("updater.http_status", status = status),
+        UpdateError::Parse(_) => t!("updater.invalid_response").to_owned(),
     }
 }
 

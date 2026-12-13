@@ -1,0 +1,278 @@
+# Interface texts, English (README §18). Keys are `section.name`; plural forms
+# end in `.one` / `.other`; `{name}` is filled in by the code.
+
+[app]
+name = "Lorem"
+
+[common]
+ok = "OK"
+cancel = "Cancel"
+apply = "Apply"
+tracks.one = "{n} track"
+tracks.other = "{n} tracks"
+searching = "Searching…"
+search = "Search"
+save = "Save"
+
+# Main window status bar and title (§6.3: the format itself is fixed).
+[status]
+stopped = "Stopped."
+paused = "(paused)"
+tracks.one = "{count} track"
+tracks.other = "{count} tracks"
+
+# Layout A side panels and layout B right pane.
+[panel]
+no_album_art = "No album art"
+
+# Lyrics panel (§13.4) and layout A's Lyrics window.
+[lyrics]
+title = "Lyrics"
+none = "No lyrics for this track"
+instrumental = "Instrumental"
+synced = "synced"
+embedded = "embedded"
+cache = "cache"
+
+# Layout B library tree.
+[tree]
+no_matches = "No matches"
+
+# Tag field names (tags::fields::STANDARD); tags keep the English names.
+[field]
+artist = "Artist"
+title = "Title"
+album = "Album"
+date = "Date"
+genre = "Genre"
+track_number = "Track number"
+total_tracks = "Total tracks"
+album_artist = "Album artist"
+disc_number = "Disc number"
+total_discs = "Total discs"
+composer = "Composer"
+comment = "Comment"
+
+# Properties panel (layout A) and Properties › Details.
+[props]
+multiple = "«multiple values»"
+name = "Name"
+value = "Value"
+no_selection = "No items selected"
+metadata = "Metadata"
+location = "Location"
+general = "General"
+file_name = "File name"
+folder = "Folder"
+file_size = "File size"
+duration = "Duration"
+sample_rate = "Sample rate"
+channels = "Channels"
+bits_per_sample = "Bits per sample"
+bitrate = "Bitrate"
+codec = "Codec"
+encoding = "Encoding"
+lossless = "lossless"
+lossy = "lossy"
+
+# Properties window (§7.7, §11).
+[dialog.properties]
+title = "Properties"
+details = "Details"
+add_field = "Add field"
+remove_field = "Remove field"
+tools = "Tools ▸"
+reading = "Reading tags…"
+auto_track_number = "&Auto track number"
+format_from_file_name = "&Format from file name…"
+capitalize = "&Capitalize"
+track_gain = "Track gain"
+track_peak = "Track peak"
+album_gain = "Album gain"
+album_peak = "Album peak"
+
+# Library search window (§7.7, §10.3; the query language stays English).
+[dialog.search]
+title = "Library Search"
+send = "Send to playlist"
+add = "Add to playlist"
+new = "New playlist"
+cue = "artist HAS lane AND year GREATER 2015"
+
+# Search lyrics window (§7.7, §13.2).
+[dialog.lyrics_search]
+title = "Search Lyrics"
+artist = "Artist:"
+title_label = "Title:"
+album = "Album:"
+duration = "Duration:"
+source = "Source"
+synced = "Synced"
+use = "Use"
+preview = "Preview"
+hint = "Enter a title and press Search"
+no_results = "No results"
+no_lyrics = "No lyrics"
+
+# Edit lyrics window (§7.7).
+[dialog.lyrics_editor]
+title = "Edit Lyrics"
+
+# Add location window (§7.7).
+[dialog.location]
+title = "Add Location"
+url = "URL:"
+hint = "Enter an http:// or https:// address"
+
+# Playback speed window (§7.7).
+[dialog.speed]
+title = "Playback Speed"
+speed = "Speed"
+
+# New autoplaylist window (§7.7, §10.3; the query and sort syntax stay English).
+[dialog.autoplaylist]
+title = "New Autoplaylist"
+query = "Query:"
+sort = "Sort by:"
+query_cue = "genre IS jazz AND rating GREATER 3"
+sort_cue = "album artist, or e.g. \"year desc\""
+
+# Equalizer window (§7.7, §8.1). Built-in preset names are stored in English and only shown translated.
+[dialog.equalizer]
+title = "Equalizer"
+enabled = "Enabled"
+preset = "Preset:"
+name_cue = "Preset name"
+save_preset = "Save preset…"
+reset = "Reset"
+preamp = "Preamp"
+custom = "Custom"
+flat = "Flat"
+bass_boost = "Bass boost"
+treble_boost = "Treble boost"
+vocal = "Vocal"
+
+# Format from file name window (§7.7, §11; the %field% pattern syntax stays English).
+[dialog.format]
+title = "Format from File Name"
+pattern = "Pattern:"
+fields = "Fields"
+no_match = "(no match)"
+
+# Preferences › Integrations page (§17.2, §16). The group titles are the services' names.
+[dialog.integrations]
+lastfm_check = "Scrobble to Last.fm"
+lb_check = "Submit listens to ListenBrainz"
+discord_check = "Show the playing track on Discord"
+connect = "Connect"
+authorized = "I have authorized"
+disconnect = "Disconnect"
+validate = "Validate"
+no_key = "API key not set"
+token_cue = "From listenbrainz.org/settings"
+client_cue = "Discord application ID"
+user_token = "User token:"
+client_id = "Client ID:"
+not_connected = "Not connected"
+requesting = "Contacting Last.fm…"
+authorizing = "Allow access in the browser, then click “I have authorized”"
+checking_authorization = "Checking the authorization…"
+connected = "Connected"
+connected_as = "Connected as {user}"
+lastfm_rejected = "Last.fm rejected the session: connect again"
+checking = "Checking…"
+valid = "Valid token"
+valid_for = "Valid token for {user}"
+invalid = "Invalid token"
+lb_rejected = "ListenBrainz rejected the token: check it"
+
+# Radio browser window (§14.2, §7.7).
+[dialog.radio]
+title = "Radio Browser"
+search_cue = "Station name"
+tag_cue = "Tag"
+all_countries = "All countries"
+favorites = "Favorites"
+top_clicks = "Top clicks"
+top_votes = "Top votes"
+recent = "Recently played"
+clicks = "Clicks"
+votes = "Votes"
+order = "Order: {name}"
+country = "Country"
+tags = "Tags"
+stations.one = "{count} station"
+stations.other = "{count} stations"
+menu_play = "&Play"
+menu_add = "&Add to current playlist"
+menu_favorite = "Add to &favorites"
+menu_unfavorite = "&Remove from favorites"
+menu_homepage = "Open &homepage"
+menu_copy_url = "&Copy stream URL"
+
+# Taskbar thumbnail buttons (§16) and the Explorer texts written when file types are registered (in the language of that moment).
+[shell]
+previous = "Previous"
+play = "Play"
+pause = "Pause"
+next = "Next"
+file_type = "Lorem Audio File"
+play_in = "Play in Lorem"
+enqueue_in = "Enqueue in Lorem"
+
+# Update check (§16): status bar notice and Help › Check for updates… answers.
+[updater]
+notice = "Update available: v{version}"
+up_to_date = "Lorem v{version} is up to date."
+available = "Lorem v{version} is available.\n\nOpen the release page?"
+failed = "Cannot check for updates: {reason}"
+http_status = "GitHub answered HTTP {status}"
+invalid_response = "invalid response from GitHub"
+
+# Discord activity (§16).
+[presence]
+by_artist = "by {artist}"
+
+# Playlists the program makes and names itself.
+[playlist]
+default = "Default"
+library_selection = "Library Selection"
+radio = "Radio"
+file_invalid = "playlists.toml was invalid ({reason}); backup: playlists.toml.bak"
+
+# Tag writing messages (§11).
+[tags]
+queued = "Tag update queued (file in use)"
+cannot_write = "Cannot write tags: {name} ({reason})"
+and_more = "{text} and {count} more"
+
+# Radio messages (§14).
+[radio]
+hls_unsupported = "HLS streams are not supported"
+save_favorites_failed = "Cannot save favorites: {error}"
+clear_recent_failed = "Cannot clear recent stations: {error}"
+no_connection = "No connection"
+service_offline = "Radio Browser: no connection"
+
+# Library messages (§10).
+[library]
+unknown_sort_field = "unknown sort field: {field}"
+database_unavailable = "Library database unavailable: {error}"
+add_folder_failed = "Cannot add folder: {error}"
+remove_folder_failed = "Cannot remove folder: {error}"
+scan_failed = "Library scan failed: {error}"
+
+# Last.fm / ListenBrainz messages (§16).
+[scrobble]
+connected = "Connected to Last.fm"
+connected_as = "Connected to Last.fm as {user}"
+not_authorized = "Not authorized yet: allow access in the browser first"
+connect_failed = "Could not connect: {message}"
+check_failed = "Could not check the token: {error}"
+rejected = "{message}. Scrobbling to {service} stopped: see Preferences › Integrations"
+offline = "No network connection"
+
+# Reasons inside other messages.
+[error]
+file_not_found = "file not found"
+not_measured = "not measured"

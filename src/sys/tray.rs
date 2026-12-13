@@ -202,7 +202,10 @@ impl TrayIcon {
             hIcon: self.icon,
             ..Default::default()
         };
-        fill_tip(&mut nid.szTip, &self.tip);
+        // NOTIFYICONDATAW is packed(1) on 32-bit x86: assign the field, never borrow it.
+        let mut tip = [0u16; 128];
+        fill_tip(&mut tip, &self.tip);
+        nid.szTip = tip;
         nid
     }
 

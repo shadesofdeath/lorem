@@ -7,9 +7,11 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod bench;
 mod fixtures;
 mod fixtures_mf;
 mod icon;
+mod package;
 mod snapshots;
 
 fn repo_root() -> PathBuf {
@@ -22,8 +24,10 @@ fn main() -> ExitCode {
     let cmd = args.first().map(String::as_str).unwrap_or("");
     let rest = if args.len() > 1 { &args[1..] } else { &[][..] };
     let result = match cmd {
+        "bench-library" => bench::run(&repo_root(), rest),
         "gen-fixtures" => fixtures::run(&repo_root(), rest),
         "icon" => icon::run(&repo_root(), rest),
+        "package" => package::run(&repo_root(), rest),
         "snapshots" => snapshots::run(&repo_root(), rest),
         _ => {
             eprintln!("usage: cargo xtask <gen-fixtures|icon|snapshots>");

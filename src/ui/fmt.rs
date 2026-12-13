@@ -39,16 +39,19 @@ pub fn artist_title(m: &Model) -> Option<String> {
 pub fn window_title(m: &Model) -> String {
     match (m.status, artist_title(m)) {
         (PlayStatus::Playing, Some(at)) => format!("{at} \u{2014} Lorem"),
-        (PlayStatus::Paused, Some(at)) => format!("{at} (paused) \u{2014} Lorem"),
+        (PlayStatus::Paused, Some(at)) => {
+            format!("{at} {} \u{2014} Lorem", crate::t!("status.paused"))
+        }
         _ => "Lorem".to_string(),
     }
 }
 
-/// Left status bar text (§6.3).
+/// Left status bar text (§6.3). The fields and their format are the same in
+/// every language (§18); only "Stopped." and "(paused)" are translated.
 pub fn status_left(m: &Model) -> String {
     let n = match (&m.now, m.status) {
         (Some(n), PlayStatus::Playing | PlayStatus::Paused) => n,
-        _ => return "Stopped.".to_string(),
+        _ => return crate::t!("status.stopped").to_string(),
     };
     let t = &n.info;
     let mut parts: Vec<String> = Vec::new();
@@ -72,7 +75,8 @@ pub fn status_left(m: &Model) -> String {
     }
     let mut s = parts.join(" | ");
     if m.status == PlayStatus::Paused {
-        s.push_str(" (paused)");
+        s.push(' ');
+        s.push_str(crate::t!("status.paused"));
     }
     if (m.speed - 1.0).abs() > 0.001 {
         s.push_str(&format!(" | {:.2}\u{00D7}", m.speed));
@@ -86,10 +90,9 @@ pub fn status_right(m: &Model) -> String {
         return String::new();
     };
     let n = p.len();
-    let noun = if n == 1 { "track" } else { "tracks" };
     format!(
-        "{} {noun} | {}",
-        format_count(n as u64),
+        "{} | {}",
+        crate::tn!("status.tracks", n, count = format_count(n as u64)),
         format_duration(m.playlist_duration(p))
     )
 }

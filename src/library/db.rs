@@ -45,6 +45,9 @@ pub const SCHEMA_VERSION: i32 = 2;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Ids per `IN (…)` list in [`Db::tracks_by_ids`].
 const ID_CHUNK: usize = 500;
+/// From this many keys on, [`Db::stats_for`] reads the statistics table in one pass
+/// instead of one or two queries per key (most tracks have no statistics).
+const STATS_BULK: usize = 2_000;
 const DAY: i64 = 86_400;
 
 /// One migration step: upgrades the schema by one version inside the transaction.
@@ -624,6 +627,9 @@ impl Db {
     /// A key whose path differs only in case from a stored track finds that track's
     /// statistics.
     pub fn stats_for(&self, keys: &[String]) -> Result<HashMap<String, Stats>, String> {
+        if keys.len() >= STATS_BULK {
+            return self.stats_for_many(keys);
+        }
         let mut stmt = self
             .conn
             .prepare_cached(
@@ -641,6 +647,50 @@ impl Db {
                         .db()?;
                 }
             }
+            if let Some(stats) = found {
+                out.insert(key.clone(), stats);
+            }
+        }
+        Ok(out)
+    }
+
+    /// [`Db::stats_for`] for many keys (a 150,000-track playlist): the whole table is
+    /// read once. A key without statistics of its own looks for the stored spelling of
+    /// its path, as there, only when a statistics key equals it apart from ASCII case
+    /// (the stored spelling differs only so: the path column is `COLLATE NOCASE`).
+    fn stats_for_many(&self, keys: &[String]) -> Result<HashMap<String, Stats>, String> {
+        let mut all: HashMap<String, Stats> = HashMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare_cached(
+                    "SELECT play_count, first_played, last_played, rating, key FROM stats",
+                )
+                .db()?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((r.get::<_, Option<String>>(4)?, stats_from_row(r)?))
+                })
+                .db()?;
+            for row in rows {
+                if let (Some(key), stats) = row.db()? {
+                    all.insert(key, stats);
+                }
+            }
+        }
+        let spellings: std::collections::HashSet<String> =
+            all.keys().map(|k| k.to_ascii_lowercase()).collect();
+        let mut out = HashMap::new();
+        for key in keys {
+            let found = match all.get(key) {
+                Some(stats) => Some(*stats),
+                None => match any_case_key(key) {
+                    Some(probe) if spellings.contains(&probe) => self
+                        .canonical_key(key)?
+                        .and_then(|canonical| all.get(&canonical).copied()),
+                    _ => None,
+                },
+            };
             if let Some(stats) = found {
                 out.insert(key.clone(), stats);
             }
@@ -1882,6 +1932,15 @@ fn track_from_row(r: &Row<'_>) -> rusqlite::Result<(i64, TrackInfo)> {
     Ok((r.get(0)?, track))
 }
 
+/// `path#subsong` with the path in ASCII lower case and the subsong as a number: the
+/// same for every spelling of a key that the path column's NOCASE comparison joins
+/// (see [`Db::stats_for_many`]).
+fn any_case_key(key: &str) -> Option<String> {
+    let (path, subsong) = key.rsplit_once('#')?;
+    let subsong = subsong.parse::<u32>().ok()?;
+    Some(format!("{}#{subsong}", path.to_ascii_lowercase()))
+}
+
 fn stats_from_row(r: &Row<'_>) -> rusqlite::Result<Stats> {
     let int = |i: usize| -> rusqlite::Result<i64> { Ok(r.get::<_, Option<i64>>(i)?.unwrap_or(0)) };
     Ok(Stats {
@@ -2381,6 +2440,51 @@ mod tests {
         let loose = r"D:\loose.mp3#0".to_owned();
         db.record_play(&loose, NOW).expect("play");
         assert!(db.stats_for(&[loose]).expect("stats").len() == 1);
+    }
+
+    #[test]
+    fn statistics_in_one_pass_match_the_queries() {
+        let mut db = mem();
+        let tracks: Vec<TrackInfo> = (0..40)
+            .map(|i| {
+                track(
+                    &format!(r"C:\Music\Song {i}.flac"),
+                    "Song",
+                    "X",
+                    "Al",
+                    "Rock",
+                )
+            })
+            .collect();
+        insert(&mut db, &tracks);
+        for (i, t) in tracks.iter().enumerate() {
+            match i % 4 {
+                0 => drop(db.record_play(&t.key(), NOW).expect("play")),
+                // Statistics under another spelling of the path.
+                1 => drop(db.record_play(&t.key().to_uppercase(), NOW).expect("play")),
+                2 => db.set_rating(&t.key(), 4).expect("rate"),
+                _ => {}
+            }
+        }
+        db.record_play(r"D:\loose.mp3#0", NOW).expect("play");
+        let mut keys: Vec<String> = tracks.iter().map(|t| t.key()).collect();
+        keys.extend(tracks.iter().take(8).map(|t| t.key().to_lowercase()));
+        keys.extend([
+            r"D:\loose.mp3#0".to_owned(),
+            r"d:\LOOSE.mp3#0".to_owned(),
+            r"C:\Music\Song 1.flac#00".to_owned(),
+            r"C:\Music\Song 1.flac".to_owned(),
+            r"C:\Nowhere.flac#0".to_owned(),
+            String::new(),
+        ]);
+        let one_by_one = db.stats_for(&keys).expect("stats");
+        assert!(one_by_one.len() > 30, "{} found", one_by_one.len());
+        assert_eq!(db.stats_for_many(&keys), Ok(one_by_one));
+        assert_eq!(
+            any_case_key(r"C:\A#B.flac#02").as_deref(),
+            Some(r"c:\a#b.flac#2")
+        );
+        assert_eq!(any_case_key("no subsong"), None);
     }
 
     #[test]

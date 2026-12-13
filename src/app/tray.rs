@@ -142,7 +142,7 @@ pub fn tooltip(m: &Model) -> String {
         .collect();
     let text = text.trim();
     if text.is_empty() {
-        return "Lorem".to_string();
+        return crate::t!("app.name").to_string();
     }
     fit_utf16(text, TIP_MAX)
 }

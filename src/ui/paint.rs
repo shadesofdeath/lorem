@@ -306,7 +306,7 @@ fn paint_right_pane(cx: &Ctx, m: &Model, u: &UiState, b: &layout_b::Rects) {
     match u.art.as_ref() {
         Some(img) => cx.c.image(img, art::fit_square(img, b.art_image)),
         None => cx.c.text(
-            "No album art",
+            crate::t!("panel.no_album_art"),
             b.art,
             &cx.style(t.text_secondary).align(Align::Center),
         ),
@@ -317,10 +317,14 @@ fn paint_right_pane(cx: &Ctx, m: &Model, u: &UiState, b: &layout_b::Rects) {
     if lh.h <= 0 {
         return;
     }
-    cx.c.text("Lyrics", text_r, &cx.style_w(t.text_secondary, W_SEMIBOLD));
+    cx.c.text(
+        crate::t!("lyrics.title"),
+        text_r,
+        &cx.style_w(t.text_secondary, W_SEMIBOLD),
+    );
     if !u.lyrics.label.is_empty() {
         cx.c.text(
-            &u.lyrics.label,
+            &crate::ui::lyrics::label_text(&u.lyrics.label),
             text_r,
             &cx.style(t.text_secondary).align(Align::Right),
         );

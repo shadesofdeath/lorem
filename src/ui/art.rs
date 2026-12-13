@@ -15,7 +15,7 @@ pub fn draw_panel(cx: &Ctx, frame: Rect, image_rect: Rect, img: Option<&PixelIma
         None => {
             let inner = frame.inset_all(1);
             cx.c.text(
-                "No album art",
+                crate::t!("panel.no_album_art"),
                 inner,
                 &cx.style(t.text_secondary).align(Align::Center),
             );

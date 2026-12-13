@@ -10,6 +10,7 @@ use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
 use crate::sys::edit::Edit;
 use crate::sys::window::{self, Event, MouseButton, WindowId};
 use crate::sys::SysResult;
+use crate::t;
 use crate::ui::draw::Ctx;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, BUTTON_H, EDIT_H};
@@ -25,6 +26,35 @@ const VK_ESCAPE: u32 = 0x1B;
 const VK_SPACE: u32 = 0x20;
 /// Longest query text used as the playlist name.
 const NAME_MAX: usize = 40;
+
+/// OK, Cancel; like the other texts read at layout and paint time (§18).
+fn button_labels() -> [&'static str; 2] {
+    [t!("common.ok"), t!("common.cancel")]
+}
+
+/// Query:, Sort by:.
+fn labels() -> [&'static str; 2] {
+    [
+        t!("dialog.autoplaylist.query"),
+        t!("dialog.autoplaylist.sort"),
+    ]
+}
+
+/// Width of the label column: [`LABEL_W`], wider when a label (a longer
+/// translation, §18) would not fit before its box.
+fn label_w(gfx: &Gfx, s: f32) -> i32 {
+    let base = px(LABEL_W, s);
+    let font = crate::ui::draw::font(s, crate::ui::draw::W_REGULAR);
+    let text = labels()
+        .iter()
+        .map(|l| gfx.measure(l, font))
+        .fold(0.0f32, f32::max);
+    if text <= (base - px(4, s)) as f32 {
+        base
+    } else {
+        text.ceil() as i32 + px(8, s)
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Focus {
@@ -62,7 +92,7 @@ impl AutoplaylistDialog {
     pub fn open(owner: WindowId, env: &Env) -> Option<AutoplaylistDialog> {
         let d = DialogWin::create(
             owner,
-            "New Autoplaylist",
+            t!("dialog.autoplaylist.title"),
             (480, 130),
             (480, 130),
             false,
@@ -73,7 +103,7 @@ impl AutoplaylistDialog {
             query: None,
             sort: None,
             error: None,
-            buttons: Buttons::new(&["OK", "Cancel"], Some(0)),
+            buttons: Buttons::new(&button_labels(), Some(0)),
             focus: Focus::Query,
             cues: false,
             query_r: Rect::default(),
@@ -83,8 +113,8 @@ impl AutoplaylistDialog {
         dlg.layout(env);
         let s = dlg.d.scale;
         for (id, r, cue) in [
-            (QUERY_ID, dlg.query_r, "genre IS jazz AND rating GREATER 3"),
-            (SORT_ID, dlg.sort_r, "album artist, or e.g. \"year desc\""),
+            (QUERY_ID, dlg.query_r, t!("dialog.autoplaylist.query_cue")),
+            (SORT_ID, dlg.sort_r, t!("dialog.autoplaylist.sort_cue")),
         ] {
             match Edit::create(dlg.d.win, id, controls::edit_child_rect(r, s), false, 12) {
                 Ok(mut e) => {
@@ -128,6 +158,23 @@ impl AutoplaylistDialog {
             style_edit(e, self.d.win, env.t, s, env.t.control_bg);
         }
         self.d.retheme(env.t);
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the native texts set at creation
+    /// (window title, cue banners), the error line (checked again) and a new
+    /// layout, since the label column and the buttons follow their texts. Also
+    /// done by [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("dialog.autoplaylist.title"));
+        if let Some(e) = &self.query {
+            e.set_cue(t!("dialog.autoplaylist.query_cue"));
+        }
+        if let Some(e) = &self.sort {
+            e.set_cue(t!("dialog.autoplaylist.sort_cue"));
+        }
+        self.validate();
+        self.layout(env);
     }
 
     fn layout(&mut self, env: &Env) {
@@ -380,12 +427,13 @@ fn compute_layout(
     buttons: &mut Buttons,
 ) -> (Rect, Rect, Rect) {
     let pad = px(PAD, s);
-    let x = pad + px(LABEL_W, s);
+    let x = pad + label_w(gfx, s);
     let ew = (w - x - pad).max(0);
     let query = Rect::new(x, pad, ew, px(EDIT_H, s));
     let error = Rect::new(x, query.bottom() + px(3, s), ew, px(16, s));
     let sort = Rect::new(x, error.bottom() + px(3, s), ew, px(EDIT_H, s));
     let bh = px(BUTTON_H, s);
+    buttons.labels = button_labels().to_vec();
     buttons.layout(
         gfx,
         Rect::new(pad, h - pad - bh, (w - 2 * pad).max(0), bh),
@@ -418,8 +466,9 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     let label = |r: Rect, text: &str| {
         cx.text(text, Rect::new(pad, r.y, r.x - pad, r.h), t.text);
     };
-    label(p.query_r, "Query:");
-    label(p.sort_r, "Sort by:");
+    let [query, sort] = labels();
+    label(p.query_r, query);
+    label(p.sort_r, sort);
     controls::draw_edit_frame(&cx, p.query_r, p.query_focus);
     controls::draw_edit_frame(&cx, p.sort_r, p.sort_focus);
     if let Some((q, sort)) = p.texts {
@@ -444,7 +493,7 @@ pub fn snapshot(
     sort: &str,
 ) -> SysResult<BitmapTarget> {
     let (w, h) = (px(480, scale), px(130, scale));
-    let mut buttons = Buttons::new(&["OK", "Cancel"], Some(0));
+    let mut buttons = Buttons::new(&button_labels(), Some(0));
     let (query_r, error_r, sort_r) = compute_layout(gfx, (w, h), scale, &mut buttons);
     let error = if query_text.trim().is_empty() {
         None

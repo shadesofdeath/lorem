@@ -27,7 +27,14 @@ impl LyricsWindow {
     /// Opens the window at its saved rect (`saved`, physical pixels at
     /// `saved.dpi`), else beside the owner's right edge.
     pub fn open(owner: WindowId, t: &Tokens, saved: &WindowState) -> Option<LyricsWindow> {
-        let d = DialogWin::create_kind(owner, "Lyrics", SIZE, MIN, WindowKind::Tool, t)?;
+        let d = DialogWin::create_kind(
+            owner,
+            crate::t!("lyrics.title"),
+            SIZE,
+            MIN,
+            WindowKind::Tool,
+            t,
+        )?;
         let win = d.win;
         let rect = match saved.rect() {
             Some(r) => {
@@ -73,6 +80,15 @@ impl LyricsWindow {
 
     pub fn retheme(&self, t: &Tokens) {
         self.d.retheme(t);
+        self.relabel();
+    }
+
+    /// The interface language changed (§18): the window title (a native text,
+    /// set at creation); the panel's texts are read when it paints. Also done
+    /// by [`Self::retheme`].
+    pub fn relabel(&self) {
+        self.d.win.set_title(crate::t!("lyrics.title"));
+        self.d.win.invalidate();
     }
 
     pub fn paint(

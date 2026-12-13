@@ -3264,6 +3264,12 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     } else {
         (Settings::default(), Vec::new())
     };
+    // Interface language (§18); the demo fixture stays English (scripts, golden images).
+    crate::i18n::set_lang(if saving {
+        crate::i18n::Lang::resolve(settings.general.language)
+    } else {
+        crate::i18n::Lang::En
+    });
     let state = if saving {
         State::load(&paths.state_file())
     } else {

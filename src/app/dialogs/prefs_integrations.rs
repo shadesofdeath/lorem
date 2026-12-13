@@ -10,7 +10,8 @@ use crate::geom::{px, Rect};
 use crate::sys::d2d::Gfx;
 use crate::sys::edit::Edit;
 use crate::sys::window::WindowId;
-use crate::ui::draw::{Ctx, W_SEMIBOLD};
+use crate::t;
+use crate::ui::draw::{font, Ctx, W_REGULAR, W_SEMIBOLD};
 use crate::ui::widgets::controls::{self, CheckLook, BUTTON_H, CHECK_ROW, EDIT_H};
 
 /// Control ids of the text boxes.
@@ -28,17 +29,39 @@ const LABEL_W: i32 = 76;
 /// Widest text box.
 const EDIT_W: i32 = 290;
 
-const LASTFM_CHECK: &str = "Scrobble to Last.fm";
-const LB_CHECK: &str = "Submit listens to ListenBrainz";
-const DISCORD_CHECK: &str = "Show the playing track on Discord";
-const CONNECT: &str = "Connect";
-const AUTHORIZED: &str = "I have authorized";
-const DISCONNECT: &str = "Disconnect";
-const VALIDATE: &str = "Validate";
-/// The note of the disabled Last.fm group.
-pub const NO_KEY: &str = "API key not set";
-const TOKEN_CUE: &str = "From listenbrainz.org/settings";
-const CLIENT_CUE: &str = "Discord application ID";
+// The page's texts are read when it lays out and paints (§18); the group
+// titles are the services' names and stay as they are.
+
+fn validate_label() -> &'static str {
+    t!("dialog.integrations.validate")
+}
+
+fn token_cue() -> &'static str {
+    t!("dialog.integrations.token_cue")
+}
+
+fn client_cue() -> &'static str {
+    t!("dialog.integrations.client_cue")
+}
+
+/// What the Last.fm account button does.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Account {
+    Connect,
+    Authorized,
+    Disconnect,
+}
+
+impl Account {
+    /// Connect, I have authorized, Disconnect.
+    pub fn label(self) -> &'static str {
+        match self {
+            Account::Connect => t!("dialog.integrations.connect"),
+            Account::Authorized => t!("dialog.integrations.authorized"),
+            Account::Disconnect => t!("dialog.integrations.disconnect"),
+        }
+    }
+}
 
 /// Last.fm connection as the page shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -61,29 +84,35 @@ pub enum LastFmStatus {
 }
 
 impl LastFmStatus {
+    /// What the account button does and whether it can be pressed.
+    pub fn account(&self) -> (Account, bool) {
+        match self {
+            Self::NotConnected | Self::Rejected | Self::Failed(_, false) => {
+                (Account::Connect, true)
+            }
+            Self::Requesting => (Account::Connect, false),
+            Self::Authorizing | Self::Failed(_, true) => (Account::Authorized, true),
+            Self::Checking => (Account::Authorized, false),
+            Self::Connected(_) => (Account::Disconnect, true),
+        }
+    }
+
     /// Label of the account button and whether it can be pressed.
     pub fn button(&self) -> (&'static str, bool) {
-        match self {
-            Self::NotConnected | Self::Rejected | Self::Failed(_, false) => (CONNECT, true),
-            Self::Requesting => (CONNECT, false),
-            Self::Authorizing | Self::Failed(_, true) => (AUTHORIZED, true),
-            Self::Checking => (AUTHORIZED, false),
-            Self::Connected(_) => (DISCONNECT, true),
-        }
+        let (account, enabled) = self.account();
+        (account.label(), enabled)
     }
 
     /// The status line.
     pub fn text(&self) -> String {
         match self {
-            Self::NotConnected => "Not connected".into(),
-            Self::Requesting => "Contacting Last.fm\u{2026}".into(),
-            Self::Authorizing => {
-                "Allow access in the browser, then click \u{201C}I have authorized\u{201D}".into()
-            }
-            Self::Checking => "Checking the authorization\u{2026}".into(),
-            Self::Connected(user) if user.is_empty() => "Connected".into(),
-            Self::Connected(user) => format!("Connected as {user}"),
-            Self::Rejected => "Last.fm rejected the session: connect again".into(),
+            Self::NotConnected => t!("dialog.integrations.not_connected").into(),
+            Self::Requesting => t!("dialog.integrations.requesting").into(),
+            Self::Authorizing => t!("dialog.integrations.authorizing").into(),
+            Self::Checking => t!("dialog.integrations.checking_authorization").into(),
+            Self::Connected(user) if user.is_empty() => t!("dialog.integrations.connected").into(),
+            Self::Connected(user) => t!("dialog.integrations.connected_as", user = user),
+            Self::Rejected => t!("dialog.integrations.lastfm_rejected").into(),
             Self::Failed(message, _) => message.clone(),
         }
     }
@@ -109,12 +138,12 @@ impl LbStatus {
     pub fn text(&self) -> String {
         match self {
             Self::Unknown => String::new(),
-            Self::Checking => "Checking\u{2026}".into(),
-            Self::Valid(user) if user.is_empty() => "Valid token".into(),
-            Self::Valid(user) => format!("Valid token for {user}"),
-            Self::Invalid => "Invalid token".into(),
+            Self::Checking => t!("dialog.integrations.checking").into(),
+            Self::Valid(user) if user.is_empty() => t!("dialog.integrations.valid").into(),
+            Self::Valid(user) => t!("dialog.integrations.valid_for", user = user),
+            Self::Invalid => t!("dialog.integrations.invalid").into(),
             Self::Failed(message) => message.clone(),
-            Self::Rejected => "ListenBrainz rejected the token: check it".into(),
+            Self::Rejected => t!("dialog.integrations.lb_rejected").into(),
         }
     }
 }
@@ -220,8 +249,8 @@ impl IntegrationsPage {
                 None
             }
         };
-        page.token = make(TOKEN_ID, 128, TOKEN_CUE);
-        page.client = make(CLIENT_ID, 32, CLIENT_CUE);
+        page.token = make(TOKEN_ID, 128, token_cue());
+        page.client = make(CLIENT_ID, 32, client_cue());
         page
     }
 
@@ -233,7 +262,7 @@ impl IntegrationsPage {
             status: Status::default(),
             token: None,
             client: None,
-            buttons: Buttons::new(&[CONNECT, VALIDATE], None),
+            buttons: Buttons::new(&[Account::Connect.label(), validate_label()], None),
             hover: None,
             l: PageLayout::default(),
         }
@@ -272,7 +301,7 @@ impl IntegrationsPage {
 
     fn update_buttons(&mut self) {
         let (label, enabled) = self.status.lastfm.button();
-        self.buttons.labels = vec![label, VALIDATE];
+        self.buttons.labels = vec![label, validate_label()];
         self.buttons.disabled = vec![
             !(enabled && self.status.has_key),
             self.values.lb_token.trim().is_empty() || self.lb_status() == LbStatus::Checking,
@@ -293,6 +322,21 @@ impl IntegrationsPage {
         {
             style_edit(e, win, env.t, scale, env.t.control_bg);
         }
+        self.relabel();
+    }
+
+    /// The interface language changed (§18): the boxes' cue banners (native
+    /// texts set at creation) and the button labels. Also done by
+    /// [`Self::retheme`]; the window lays the page out again afterwards, since
+    /// the label column and the buttons follow their texts.
+    pub fn relabel(&mut self) {
+        if let Some(e) = &self.token {
+            e.set_cue(token_cue());
+        }
+        if let Some(e) = &self.client {
+            e.set_cue(client_cue());
+        }
+        self.update_buttons();
     }
 
     /// Lays the page out in `area` (the right side of the window).
@@ -304,13 +348,25 @@ impl IntegrationsPage {
         let eh = px(EDIT_H, s);
         let check = px(CHECK_ROW, s);
         let group_gap = px(GROUP_GAP, s);
-        let lw = px(LABEL_W, s);
-        let bw = [CONNECT, AUTHORIZED, DISCONNECT]
+        // The label column grows when a label (a longer translation) does not fit.
+        let label = [
+            t!("dialog.integrations.user_token"),
+            t!("dialog.integrations.client_id"),
+        ]
+        .iter()
+        .map(|l| gfx.measure(l, font(s, W_REGULAR)))
+        .fold(0.0f32, f32::max);
+        let lw = if label <= (px(LABEL_W, s) - gap) as f32 {
+            px(LABEL_W, s)
+        } else {
+            label.ceil() as i32 + gap
+        };
+        let bw = [Account::Connect, Account::Authorized, Account::Disconnect]
             .iter()
-            .map(|l| controls::button_width(gfx, l, s))
+            .map(|a| controls::button_width(gfx, a.label(), s))
             .max()
             .unwrap_or(0);
-        let vw = controls::button_width(gfx, VALIDATE, s);
+        let vw = controls::button_width(gfx, validate_label(), s);
         let ew = px(EDIT_W, s).min((w - lw - gap - vw).max(0));
 
         let mut y = area.y;
@@ -456,10 +512,10 @@ impl IntegrationsPage {
             Item::LastFm if self.status.has_key => {
                 self.values.lastfm_enabled = !self.values.lastfm_enabled;
             }
-            Item::Account if enabled(0) => out.push(match self.status.lastfm.button().0 {
-                AUTHORIZED => IntegrationAction::Authorized,
-                DISCONNECT => IntegrationAction::Disconnect,
-                _ => IntegrationAction::Connect,
+            Item::Account if enabled(0) => out.push(match self.status.lastfm.account().0 {
+                Account::Authorized => IntegrationAction::Authorized,
+                Account::Disconnect => IntegrationAction::Disconnect,
+                Account::Connect => IntegrationAction::Connect,
             }),
             Item::ListenBrainz => self.values.lb_enabled = !self.values.lb_enabled,
             Item::Validate if enabled(1) => {
@@ -569,7 +625,7 @@ impl IntegrationsPage {
         cx.c.text("Last.fm", l.lastfm_title, &title);
         checkbox(
             l.lastfm,
-            LASTFM_CHECK,
+            t!("dialog.integrations.lastfm_check"),
             Item::LastFm,
             self.values.lastfm_enabled && st.has_key,
             !st.has_key,
@@ -581,19 +637,22 @@ impl IntegrationsPage {
             };
             (st.lastfm.text(), color)
         } else {
-            (NO_KEY.to_string(), t.text_secondary)
+            (
+                t!("dialog.integrations.no_key").to_string(),
+                t.text_secondary,
+            )
         };
         cx.text(&status, l.account_status, color);
         // ListenBrainz.
         cx.c.text("ListenBrainz", l.lb_title, &title);
         checkbox(
             l.lb,
-            LB_CHECK,
+            t!("dialog.integrations.lb_check"),
             Item::ListenBrainz,
             self.values.lb_enabled,
             false,
         );
-        cx.text("User token:", l.token_label, t.text);
+        cx.text(t!("dialog.integrations.user_token"), l.token_label, t.text);
         self.edit_frame(cx, l.token, self.token.as_ref(), focus == Some(Item::Token));
         let lb = self.lb_status();
         let color = match lb {
@@ -605,12 +664,12 @@ impl IntegrationsPage {
         cx.c.text("Discord", l.discord_title, &title);
         checkbox(
             l.discord,
-            DISCORD_CHECK,
+            t!("dialog.integrations.discord_check"),
             Item::Discord,
             self.values.discord_enabled,
             false,
         );
-        cx.text("Client ID:", l.client_label, t.text);
+        cx.text(t!("dialog.integrations.client_id"), l.client_label, t.text);
         self.edit_frame(
             cx,
             l.client,
@@ -620,8 +679,8 @@ impl IntegrationsPage {
         if texts {
             let s = cx.s;
             for (text, cue, r) in [
-                (&self.values.lb_token, TOKEN_CUE, l.token),
-                (&self.values.discord_client_id, CLIENT_CUE, l.client),
+                (&self.values.lb_token, token_cue(), l.token),
+                (&self.values.discord_client_id, client_cue(), l.client),
             ] {
                 let er = controls::edit_child_rect(r, s).inset(0, 0, 0, px(3, s));
                 if text.is_empty() {

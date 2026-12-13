@@ -12,6 +12,11 @@
 //!   context menu whichever program is the default;
 //! - `Applications\lorem.exe`: friendly name, open command and `SupportedTypes`.
 //!
+//! The texts (type name and verbs) are written in the interface language at the
+//! time of registering (§18); the installer switches, which run before any
+//! window, take `[general] language` from config.toml. Registering again after a
+//! language change rewrites them.
+//!
 //! The default program is never set: Windows leaves that choice to the user (no
 //! `UserChoice` writes). Unregistering removes exactly what registering adds:
 //! Lorem's own keys whole, its value under each shared `OpenWithProgids` key, and
@@ -26,6 +31,8 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::args::FileTypesAction;
+use crate::config::settings::Language;
+use crate::i18n::{self, Lang};
 use crate::sys::registry::{self, Hkcu, Registry};
 use crate::sys::{SysError, SysResult};
 use crate::tags::read::AUDIO_EXTENSIONS;
@@ -42,10 +49,16 @@ pub const APP_KEY: &str = "lorem.exe";
 /// Per-user classes root, relative to HKCU.
 pub const CLASSES: &str = r"Software\Classes";
 
-const TYPE_NAME: &str = "Lorem Audio File";
-const PLAY_TEXT: &str = "Play in Lorem";
-const ENQUEUE_TEXT: &str = "Enqueue in Lorem";
 const APP_NAME: &str = "Lorem";
+
+/// Type name, "Play in Lorem" and "Enqueue in Lorem" in `lang`.
+fn texts(lang: Lang) -> (&'static str, &'static str, &'static str) {
+    (
+        i18n::text_in(lang, "shell.file_type"),
+        i18n::text_in(lang, "shell.play_in"),
+        i18n::text_in(lang, "shell.enqueue_in"),
+    )
+}
 
 /// One string value: key path (relative to HKCU), value name (empty = the key's
 /// default value) and data.
@@ -124,21 +137,28 @@ impl Associations {
         format!("\"{}\",0", self.exe)
     }
 
-    /// Every value that registering writes, in order.
+    /// Every value that registering writes, in order, with the texts in the
+    /// interface language.
     pub fn entries(&self) -> Vec<Entry> {
+        self.entries_in(i18n::lang())
+    }
+
+    /// [`Self::entries`] with the texts in `lang`.
+    pub fn entries_in(&self, lang: Lang) -> Vec<Entry> {
+        let (type_name, play_text, enqueue_text) = texts(lang);
         let prog = self.prog_id_key();
         let app = self.app_key();
         let enqueue = format!("{prog}\\shell\\{ENQUEUE_VERB}");
         let mut v = vec![
-            Entry::new(&prog, "", TYPE_NAME),
+            Entry::new(&prog, "", type_name),
             Entry::new(format!("{prog}\\DefaultIcon"), "", self.icon()),
-            Entry::new(format!("{prog}\\shell\\open"), "", PLAY_TEXT),
+            Entry::new(format!("{prog}\\shell\\open"), "", play_text),
             Entry::new(
                 format!("{prog}\\shell\\open\\command"),
                 "",
                 self.play_command(),
             ),
-            Entry::new(&enqueue, "", ENQUEUE_TEXT),
+            Entry::new(&enqueue, "", enqueue_text),
             Entry::new(format!("{enqueue}\\command"), "", self.enqueue_command()),
             Entry::new(&app, "FriendlyAppName", APP_NAME),
             Entry::new(
@@ -156,7 +176,7 @@ impl Associations {
         for ext in &self.extensions {
             let verb = self.enqueue_verb_key(ext);
             v.push(Entry::new(self.progids_key(ext), PROG_ID, ""));
-            v.push(Entry::new(&verb, "", ENQUEUE_TEXT));
+            v.push(Entry::new(&verb, "", enqueue_text));
             v.push(Entry::new(
                 format!("{verb}\\command"),
                 "",
@@ -222,11 +242,17 @@ impl Associations {
         first.map_or(Ok(()), Err)
     }
 
-    /// True when every value of [`Self::entries`] is present with its data.
+    /// True when every value of [`Self::entries`] is present with its data; the
+    /// texts may be in any interface language (written before a language
+    /// change).
     pub fn is_registered(&self, reg: &dyn Registry) -> bool {
-        self.entries()
-            .iter()
-            .all(|e| reg.get_string(&e.key, &e.name).as_deref() == Some(e.data.as_str()))
+        let en = self.entries_in(Lang::En);
+        let tr = self.entries_in(Lang::Tr);
+        en.iter().zip(&tr).all(|(a, b)| {
+            let data = reg.get_string(&a.key, &a.name);
+            let data = data.as_deref();
+            data == Some(a.data.as_str()) || data == Some(b.data.as_str())
+        })
     }
 }
 
@@ -264,6 +290,7 @@ pub fn file_types_registered() -> bool {
 /// Runs an installer switch without any window; returns the exit code (0 success,
 /// 1 failure).
 pub fn run_switch(action: FileTypesAction) -> i32 {
+    i18n::set_lang(switch_language());
     let (what, r) = match action {
         FileTypesAction::Register => ("register", register_file_types()),
         FileTypesAction::Unregister => ("unregister", unregister_file_types()),
@@ -278,6 +305,24 @@ pub fn run_switch(action: FileTypesAction) -> i32 {
             1
         }
     }
+}
+
+/// The language of the texts an installer switch writes: `[general] language`
+/// of config.toml (`auto` when there is none or it cannot be read). Only reads
+/// the file: the settings themselves are loaded (and repaired) by the window.
+fn switch_language() -> Lang {
+    let path = crate::config::paths::Paths::resolve().config_file();
+    let setting = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|src| language_in(&src))
+        .unwrap_or_default();
+    Lang::resolve(setting)
+}
+
+/// `[general] language` of a config.toml text.
+fn language_in(src: &str) -> Option<Language> {
+    let table = src.parse::<toml::Table>().ok()?;
+    Language::parse(table.get("general")?.get("language")?.as_str()?)
 }
 
 /// The running executable as the shell should see it (absolute, no `\\?\` prefix).
@@ -625,7 +670,7 @@ mod tests {
                 "{ext}"
             );
             let verb = format!(r"{c}\SystemFileAssociations\.{ext}\shell\Lorem.Enqueue");
-            assert!(has(verb.clone(), "", ENQUEUE_TEXT), "{ext}");
+            assert!(has(verb.clone(), "", "Enqueue in Lorem"), "{ext}");
             assert!(has(format!(r"{verb}\command"), "", ENQUEUE), "{ext}");
         }
     }
@@ -732,6 +777,51 @@ mod tests {
         assert!(!a.is_registered(&partial));
         a.unregister(&mut reg).unwrap();
         assert!(!a.is_registered(&reg));
+    }
+
+    #[test]
+    fn texts_follow_the_language_and_either_counts_as_registered() {
+        let c = CLASSES;
+        let a = Associations::new(EXE);
+        let en = a.entries_in(Lang::En);
+        let tr = a.entries_in(Lang::Tr);
+        let data = |entries: &[Entry], key: String| {
+            entries
+                .iter()
+                .find(|e| e.key == key && e.name.is_empty())
+                .map(|e| e.data.clone())
+        };
+        let open = format!(r"{c}\{PROG_ID}\shell\open");
+        assert_eq!(data(&en, open.clone()).as_deref(), Some("Play in Lorem"));
+        let turkish = data(&tr, open).unwrap_or_default();
+        assert!(!turkish.is_empty() && turkish != "Play in Lorem");
+        // Same keys in the same order; only the texts differ.
+        assert_eq!(en.len(), tr.len());
+        assert!(en
+            .iter()
+            .zip(&tr)
+            .all(|(x, y)| (&x.key, &x.name) == (&y.key, &y.name)));
+        // Registered in Turkish (before a language change): still registered.
+        let mut reg = other_programs();
+        for e in &tr {
+            reg.set_string(&e.key, &e.name, &e.data).unwrap();
+        }
+        assert!(a.is_registered(&reg));
+    }
+
+    #[test]
+    fn installer_switches_read_the_language_setting() {
+        assert_eq!(
+            language_in("[general]\nlanguage = \"tr\"\n"),
+            Some(Language::Tr)
+        );
+        assert_eq!(
+            language_in("[general]\nlanguage = \"EN\"\n"),
+            Some(Language::En)
+        );
+        assert_eq!(language_in("[general]\nlayout = \"classic\"\n"), None);
+        assert_eq!(language_in("[general]\nlanguage = \"xx\"\n"), None);
+        assert_eq!(language_in("not toml ["), None);
     }
 
     /// Fails writes after `writes_left` of them, and deleting the ProgID when

@@ -94,9 +94,9 @@ impl Gui {
                     self.integrations.lastfm = LastFmStatus::Connected(user.clone());
                     self.reconfigure_scrobbler();
                     self.ctl.message(if user.is_empty() {
-                        "Connected to Last.fm".to_string()
+                        crate::t!("scrobble.connected").to_string()
                     } else {
-                        format!("Connected to Last.fm as {user}")
+                        crate::t!("scrobble.connected_as", user = user)
                     });
                 }
                 ScrobblerEvent::ConnectFailed {
@@ -104,13 +104,13 @@ impl Gui {
                     not_approved,
                 } => {
                     self.integrations.lastfm = if not_approved {
-                        LastFmStatus::Failed(
-                            "Not authorized yet: allow access in the browser first".into(),
-                            true,
-                        )
+                        LastFmStatus::Failed(crate::t!("scrobble.not_authorized").into(), true)
                     } else {
                         self.integrations.token = None;
-                        LastFmStatus::Failed(format!("Could not connect: {message}"), false)
+                        LastFmStatus::Failed(
+                            crate::t!("scrobble.connect_failed", message = message),
+                            false,
+                        )
                     };
                 }
                 ScrobblerEvent::Validated { token, result } => {
@@ -118,7 +118,7 @@ impl Gui {
                     self.integrations.lb = match result {
                         Ok(Some(user)) => LbStatus::Valid(user),
                         Ok(None) => LbStatus::Invalid,
-                        Err(e) => LbStatus::Failed(format!("Could not check the token: {e}")),
+                        Err(e) => LbStatus::Failed(crate::t!("scrobble.check_failed", error = e)),
                     };
                 }
                 ScrobblerEvent::Rejected { service, message } => {
@@ -130,9 +130,10 @@ impl Gui {
                                 self.settings.listenbrainz.token.trim().to_string();
                         }
                     }
-                    self.ctl.message(format!(
-                        "{message}. Scrobbling to {} stopped: see Preferences \u{203A} Integrations",
-                        service.name()
+                    self.ctl.message(crate::t!(
+                        "scrobble.rejected",
+                        message = message,
+                        service = service.name()
                     ));
                 }
             }
@@ -151,7 +152,7 @@ impl Gui {
 
     /// Preferences › Integrations asked for something.
     pub(super) fn integrations_action(&mut self, a: IntegrationAction) {
-        let offline = "No network connection".to_string();
+        let offline = crate::t!("scrobble.offline").to_string();
         match a {
             IntegrationAction::Save(v) => self.save_integrations(v),
             IntegrationAction::Connect => {

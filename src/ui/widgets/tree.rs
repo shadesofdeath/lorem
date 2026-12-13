@@ -56,7 +56,7 @@ pub fn draw(cx: &Ctx, area: Rect, v: &TreeView) {
         let (pt, pr, pb, pl) = EMPTY_PAD;
         let r = area.inset(cx.px(pt), cx.px(pr), cx.px(pb), cx.px(pl));
         cx.text(
-            "No matches",
+            crate::t!("tree.no_matches"),
             Rect::new(r.x, r.y, r.w, cx.px(ROW_H)),
             t.text_secondary,
         );

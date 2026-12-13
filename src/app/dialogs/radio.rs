@@ -45,13 +45,13 @@ use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, ComboLook, BUTTON_H, EDIT_H};
 use crate::ui::widgets::listview::{draw_scrollbar, thumb_rect, ScrollState};
 use crate::util::text::{format_thousands, natural_cmp};
+use crate::{t, tn};
 use std::collections::HashSet;
 
 /// Client size at 96 DPI (§7.7).
 pub const CLIENT: (i32, i32) = (900, 560);
 /// Minimum client size at 96 DPI (§7.7).
 pub const MIN_CLIENT: (i32, i32) = (700, 400);
-const TITLE: &str = "Radio Browser";
 /// Search row padding and gap (§14.2).
 const PAD: i32 = 8;
 const GAP: i32 = 8;
@@ -113,31 +113,74 @@ const VK_APPS: u32 = 0x5D;
 const VK_F4: u32 = 0x73;
 const VK_F10: u32 = 0x79;
 
-const SEARCH: &str = "Search";
-const SEARCH_CUE: &str = "Station name";
-const TAG_CUE: &str = "Tag";
-const ALL_COUNTRIES: &str = "All countries";
-const SEARCHING: &str = "Searching\u{2026}";
+// The window's texts are read when it lays out and paints (§18), so a language
+// change shows after `RadioBrowser::relabel`.
+
+fn search_label() -> &'static str {
+    t!("common.search")
+}
+
+fn search_cue() -> &'static str {
+    t!("dialog.radio.search_cue")
+}
+
+fn tag_cue() -> &'static str {
+    t!("dialog.radio.tag_cue")
+}
+
+fn all_countries() -> &'static str {
+    t!("dialog.radio.all_countries")
+}
+
 /// Favourite / not (the glyphs of the playlist's rating stars).
 const STAR_ON: &str = "\u{2605}";
 const STAR_OFF: &str = "\u{2606}";
 
 /// The left list.
-const NAV: [(RadioList, &str); 4] = [
-    (RadioList::Favorites, "Favorites"),
-    (RadioList::TopClicks, "Top clicks"),
-    (RadioList::TopVotes, "Top votes"),
-    (RadioList::Recent, "Recently played"),
+const NAV: [RadioList; 4] = [
+    RadioList::Favorites,
+    RadioList::TopClicks,
+    RadioList::TopVotes,
+    RadioList::Recent,
 ];
+
+/// Label of a left list entry.
+fn nav_label(list: RadioList) -> &'static str {
+    match list {
+        RadioList::Favorites => t!("dialog.radio.favorites"),
+        RadioList::TopClicks => t!("dialog.radio.top_clicks"),
+        RadioList::TopVotes => t!("dialog.radio.top_votes"),
+        RadioList::Recent => t!("dialog.radio.recent"),
+    }
+}
+
 /// The Order combo.
-const ORDERS: [(Order, &str); 4] = [
-    (Order::ClickCount, "Clicks"),
-    (Order::Votes, "Votes"),
-    (Order::Name, "Name"),
-    (Order::Bitrate, "Bitrate"),
-];
+const ORDERS: [Order; 4] = [Order::ClickCount, Order::Votes, Order::Name, Order::Bitrate];
+
+/// Name of an order in the Order combo.
+fn order_name(order: Order) -> &'static str {
+    match order {
+        Order::ClickCount => t!("dialog.radio.clicks"),
+        Order::Votes => t!("dialog.radio.votes"),
+        Order::Name => t!("props.name"),
+        Order::Bitrate => t!("props.bitrate"),
+    }
+}
+
 const COLS: usize = 7;
-const COLUMNS: [&str; COLS] = ["", "Name", "Country", "Tags", "Codec", "Bitrate", "Votes"];
+
+/// ★, Name, Country, Tags, Codec, Bitrate, Votes.
+fn columns_text() -> [&'static str; COLS] {
+    [
+        "",
+        t!("props.name"),
+        t!("dialog.radio.country"),
+        t!("dialog.radio.tags"),
+        t!("props.codec"),
+        t!("props.bitrate"),
+        t!("dialog.radio.votes"),
+    ]
+}
 const COLUMN_ALIGN: [Align; COLS] = [
     Align::Center,
     Align::Left,
@@ -324,20 +367,16 @@ fn row_cells(st: &Station) -> [String; COLS - 1] {
 
 /// `100 stations`, `1 station`.
 fn count_text(n: usize) -> String {
-    if n == 1 {
-        "1 station".to_string()
-    } else {
-        format!("{} stations", format_thousands(n as u64))
-    }
+    tn!(
+        "dialog.radio.stations",
+        n,
+        count = format_thousands(n as u64)
+    )
 }
 
 /// What the closed Order combo shows.
 fn order_label(order: Order) -> String {
-    let name = ORDERS
-        .iter()
-        .find(|(o, _)| *o == order)
-        .map_or("Clicks", |(_, n)| *n);
-    format!("Order: {name}")
+    t!("dialog.radio.order", name = order_name(order))
 }
 
 fn country_name(c: &Country) -> &str {
@@ -359,22 +398,28 @@ fn playable(st: &Station) -> bool {
 fn station_menu(st: &Station, favorite: bool) -> Menu {
     let play = playable(st);
     let fav_label = if favorite {
-        "&Remove from favorites"
+        t!("dialog.radio.menu_unfavorite")
     } else {
-        "Add to &favorites"
+        t!("dialog.radio.menu_favorite")
     };
     Menu::new(vec![
-        Item::cmd("&Play", Cmd::RadioMenu(MENU_PLAY))
+        Item::cmd(t!("dialog.radio.menu_play"), Cmd::RadioMenu(MENU_PLAY))
             .bold()
             .enabled(play),
-        Item::cmd("&Add to current playlist", Cmd::RadioMenu(MENU_ADD)).enabled(play),
+        Item::cmd(t!("dialog.radio.menu_add"), Cmd::RadioMenu(MENU_ADD)).enabled(play),
         Item::sep(),
         Item::cmd(fav_label, Cmd::RadioMenu(MENU_FAVORITE)),
         Item::sep(),
-        Item::cmd("Open &homepage", Cmd::RadioMenu(MENU_HOMEPAGE))
-            .enabled(!st.homepage.trim().is_empty()),
-        Item::cmd("&Copy stream URL", Cmd::RadioMenu(MENU_COPY_URL))
-            .enabled(!st.stream_url().is_empty()),
+        Item::cmd(
+            t!("dialog.radio.menu_homepage"),
+            Cmd::RadioMenu(MENU_HOMEPAGE),
+        )
+        .enabled(!st.homepage.trim().is_empty()),
+        Item::cmd(
+            t!("dialog.radio.menu_copy_url"),
+            Cmd::RadioMenu(MENU_COPY_URL),
+        )
+        .enabled(!st.stream_url().is_empty()),
     ])
 }
 
@@ -443,7 +488,7 @@ impl Model {
     /// Load a left list entry.
     fn pick_list(&mut self, list: RadioList) -> u64 {
         self.nav = Some(list);
-        if let Some(i) = NAV.iter().position(|(l, _)| *l == list) {
+        if let Some(i) = NAV.iter().position(|l| *l == list) {
             self.nav_cursor = i;
         }
         self.begin()
@@ -471,7 +516,7 @@ impl Model {
     fn status_text(&self) -> String {
         match &self.status {
             Status::Idle => String::new(),
-            Status::Searching => SEARCHING.to_string(),
+            Status::Searching => t!("common.searching").to_string(),
             Status::Done => count_text(self.stations.len()),
             Status::Error(e) => e.clone(),
         }
@@ -521,7 +566,7 @@ impl Model {
     fn country_label(&self) -> &str {
         self.country
             .and_then(|i| self.countries.get(i))
-            .map_or(ALL_COUNTRIES, country_name)
+            .map_or(all_countries(), country_name)
     }
 }
 
@@ -1092,15 +1137,22 @@ pub struct RadioBrowser {
 
 impl RadioBrowser {
     pub fn open(owner: WindowId, env: &Env) -> Option<RadioBrowser> {
-        let d = DialogWin::create(owner, TITLE, CLIENT, MIN_CLIENT, true, env.t)?;
+        let d = DialogWin::create(
+            owner,
+            t!("dialog.radio.title"),
+            CLIENT,
+            MIN_CLIENT,
+            true,
+            env.t,
+        )?;
         let s = d.scale;
         let mut w = RadioBrowser {
             d,
             search_edit: None,
             tag_edit: None,
             m: Model::default(),
-            button: Buttons::new(&[SEARCH], None),
-            button_w: controls::button_width(env.gfx, SEARCH, s),
+            button: Buttons::new(&[search_label()], None),
+            button_w: controls::button_width(env.gfx, search_label(), s),
             focus: Focus::Search,
             cues: false,
             scroll: 0,
@@ -1117,8 +1169,8 @@ impl RadioBrowser {
         };
         w.layout();
         for (id, frame, cue) in [
-            (SEARCH_ID, w.l.search, SEARCH_CUE),
-            (TAG_ID, w.l.tag, TAG_CUE),
+            (SEARCH_ID, w.l.search, search_cue()),
+            (TAG_ID, w.l.tag, tag_cue()),
         ] {
             match Edit::create(w.d.win, id, controls::edit_child_rect(frame, s), false, 12) {
                 Ok(mut e) => {
@@ -1145,7 +1197,7 @@ impl RadioBrowser {
     /// lists and the favourites ([`Action::RadioLists`]) and loads Top clicks.
     pub fn start(&mut self, out: &mut Vec<Action>) {
         out.push(Action::RadioLists);
-        if let Some(i) = NAV.iter().position(|(l, _)| *l == RadioList::TopClicks) {
+        if let Some(i) = NAV.iter().position(|l| *l == RadioList::TopClicks) {
             self.pick_nav(i, out);
         }
     }
@@ -1172,6 +1224,25 @@ impl RadioBrowser {
         if let Some(p) = self.popup() {
             p.invalidate();
         }
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the native texts set at creation
+    /// (window title, the boxes' cue banners) and the Search button, whose width
+    /// follows its label. An open menu or drop-down keeps its labels until it
+    /// closes. Also done by [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("dialog.radio.title"));
+        if let Some(e) = &self.search_edit {
+            e.set_cue(search_cue());
+        }
+        if let Some(e) = &self.tag_edit {
+            e.set_cue(tag_cue());
+        }
+        self.button.labels = vec![search_label()];
+        self.button_w = controls::button_width(env.gfx, search_label(), self.d.scale);
+        self.layout();
+        self.d.win.invalidate();
     }
 
     /// The open popup window (combo list, tag suggestions or station menu).
@@ -1365,7 +1436,7 @@ impl RadioBrowser {
     }
 
     fn pick_nav(&mut self, i: usize, out: &mut Vec<Action>) {
-        let Some(&(list, _)) = NAV.get(i) else {
+        let Some(&list) = NAV.get(i) else {
             return;
         };
         let seq = self.m.pick_list(list);
@@ -1423,10 +1494,7 @@ impl RadioBrowser {
     fn combo_index(&self, which: Combo) -> usize {
         match which {
             Combo::Country => self.m.country.map_or(0, |i| i + 1),
-            Combo::Order => ORDERS
-                .iter()
-                .position(|(o, _)| *o == self.m.order)
-                .unwrap_or(0),
+            Combo::Order => ORDERS.iter().position(|o| *o == self.m.order).unwrap_or(0),
         }
     }
 
@@ -1443,7 +1511,7 @@ impl RadioBrowser {
                 self.m.country = i.checked_sub(1).filter(|&k| k < self.m.countries.len());
             }
             Combo::Order => {
-                if let Some(&(o, _)) = ORDERS.get(i) {
+                if let Some(&o) = ORDERS.get(i) {
                     self.m.order = o;
                 }
             }
@@ -1453,10 +1521,10 @@ impl RadioBrowser {
 
     fn combo_labels(&self, which: Combo) -> Vec<&str> {
         match which {
-            Combo::Country => std::iter::once(ALL_COUNTRIES)
+            Combo::Country => std::iter::once(all_countries())
                 .chain(self.m.countries.iter().map(country_name))
                 .collect(),
-            Combo::Order => ORDERS.iter().map(|(_, n)| *n).collect(),
+            Combo::Order => ORDERS.iter().map(|&o| order_name(o)).collect(),
         }
     }
 
@@ -1489,7 +1557,7 @@ impl RadioBrowser {
         self.close_popups();
         let items: Vec<DropItem> = match which {
             Combo::Country => std::iter::once(DropItem {
-                label: ALL_COUNTRIES.to_string(),
+                label: all_countries().to_string(),
                 detail: String::new(),
             })
             .chain(self.m.countries.iter().map(|c| DropItem {
@@ -1503,8 +1571,8 @@ impl RadioBrowser {
             .collect(),
             Combo::Order => ORDERS
                 .iter()
-                .map(|(_, n)| DropItem {
-                    label: (*n).to_string(),
+                .map(|&o| DropItem {
+                    label: order_name(o).to_string(),
                     detail: String::new(),
                 })
                 .collect(),
@@ -1738,7 +1806,7 @@ impl RadioBrowser {
             Event::DpiChanged { dpi } => {
                 self.close_popups();
                 self.d.scale = dpi as f32 / 96.0;
-                self.button_w = controls::button_width(env.gfx, SEARCH, self.d.scale);
+                self.button_w = controls::button_width(env.gfx, search_label(), self.d.scale);
                 self.retheme(env);
                 self.layout();
                 None
@@ -1990,7 +2058,7 @@ impl RadioBrowser {
         let Some(next) = nav_step(cur, vk) else {
             return false;
         };
-        let shown = self.m.nav.is_some() && self.m.nav == NAV.get(next).map(|n| n.0);
+        let shown = self.m.nav.is_some() && self.m.nav == NAV.get(next).copied();
         if next != cur || !shown || matches!(vk, VK_RETURN | VK_SPACE) {
             self.pick_nav(next, out);
         }
@@ -2220,7 +2288,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     if let Some(texts) = p.texts {
         for ((text, cue), frame) in texts
             .into_iter()
-            .zip([SEARCH_CUE, TAG_CUE])
+            .zip([search_cue(), tag_cue()])
             .zip([l.search, l.tag])
         {
             let r = controls::edit_child_rect(frame, s).inset(0, 0, 0, px(3, s));
@@ -2265,7 +2333,7 @@ fn paint_nav(cx: &Ctx, p: &Paint) {
     let pad = px(CELL_PAD, s);
     let active = p.focused(Focus::Nav);
     c.push_clip(inner);
-    for (i, (list, label)) in NAV.iter().enumerate() {
+    for (i, list) in NAV.iter().enumerate() {
         let r = Rect::new(inner.x, inner.y + i as i32 * row, inner.w, row);
         let selected = p.m.nav == Some(*list);
         if selected {
@@ -2281,7 +2349,7 @@ fn paint_nav(cx: &Ctx, p: &Paint) {
         } else {
             t.text
         };
-        cx.text(label, r.inset(0, pad, 0, pad), color);
+        cx.text(nav_label(*list), r.inset(0, pad, 0, pad), color);
         if active && p.m.nav_cursor == i {
             draw_row_focus(cx, r, selected);
         }
@@ -2300,6 +2368,7 @@ fn paint_list(cx: &Ctx, p: &Paint) {
     c.fill(h, t.header_bg);
     c.hline(h.x, h.bottom() - 1, h.w, t.line_header);
     c.push_clip(h);
+    let columns = columns_text();
     for (i, &(x, w)) in l.cols.iter().enumerate() {
         let r = Rect::new(h.x + x, h.y, w, h.h);
         if r.x >= h.right() {
@@ -2314,7 +2383,7 @@ fn paint_list(cx: &Ctx, p: &Paint) {
         let right = (r.right() - pad).min(h.right() - pad);
         let tr = Rect::new(r.x + lead, r.y, (right - r.x - lead).max(0), r.h - 1);
         c.text(
-            COLUMNS[i],
+            columns[i],
             tr,
             &cx.style(t.text_header).align(COLUMN_ALIGN[i]),
         );
@@ -2418,8 +2487,12 @@ pub fn snapshot(
     m.finish(seq, Ok(stations));
     m.sel = selected.filter(|&i| i < m.stations.len());
     m.favorites = favorites.iter().map(|f| f.to_string()).collect();
-    let l = compute_layout((w, h), scale, controls::button_width(gfx, SEARCH, scale));
-    let mut button = Buttons::new(&[SEARCH], None);
+    let l = compute_layout(
+        (w, h),
+        scale,
+        controls::button_width(gfx, search_label(), scale),
+    );
+    let mut button = Buttons::new(&[search_label()], None);
     button.rects = vec![l.button];
     let thumb = thumb_rect(
         l.sb,

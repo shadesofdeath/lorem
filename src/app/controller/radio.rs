@@ -9,8 +9,23 @@ use crate::radio::browser::Station;
 use crate::sys::d2d::Gfx;
 
 /// The playlist stations started from the Radio browser and the tree play in
-/// (README §14.2: without touching the active playlist).
+/// (README §14.2: without touching the active playlist), as named in English.
+/// A new one is named in the interface language ([`radio_playlist_name`]).
 pub const RADIO_PLAYLIST: &str = "Radio";
+
+/// Name of a new "Radio" playlist, in the interface language (§18).
+pub fn radio_playlist_name() -> &'static str {
+    crate::t!("playlist.radio")
+}
+
+/// True for the "Radio" playlist's name in any interface language: it may have
+/// been made before a language change.
+fn is_radio_playlist(name: &str) -> bool {
+    name == RADIO_PLAYLIST
+        || [crate::i18n::Lang::En, crate::i18n::Lang::Tr]
+            .iter()
+            .any(|&l| crate::i18n::text_in(l, "playlist.radio") == name)
+}
 
 /// The playlist item of `s`: its stream URL titled with the station name.
 pub fn station_track(s: &Station) -> TrackInfo {
@@ -62,7 +77,7 @@ impl Controller {
     /// shown). False for HLS stations (a status message says why).
     pub fn play_station(&mut self, gfx: &Gfx, s: &Station) -> bool {
         if is_hls(s) {
-            self.message("HLS streams are not supported");
+            self.message(crate::t!("radio.hls_unsupported"));
             return false;
         }
         let id = self.m.store.upsert(station_track(s));
@@ -70,7 +85,7 @@ impl Controller {
             .m
             .playlists
             .iter()
-            .position(|p| p.name == RADIO_PLAYLIST && p.kind == Kind::Normal);
+            .position(|p| is_radio_playlist(&p.name) && p.kind == Kind::Normal);
         match existing {
             Some(i) => {
                 self.set_active_tab(gfx, i);
@@ -79,7 +94,7 @@ impl Controller {
                     p.scroll_y = 0;
                 }
             }
-            None => self.new_playlist(gfx, RADIO_PLAYLIST, vec![id]),
+            None => self.new_playlist(gfx, radio_playlist_name(), vec![id]),
         }
         self.play_row(gfx, 0);
         self.fx.radio_played = Some(s.clone());
@@ -90,7 +105,7 @@ impl Controller {
     /// Appends `s` to the current playlist (Radio browser › Add to current playlist).
     pub fn add_station(&mut self, gfx: &Gfx, s: &Station) {
         if is_hls(s) {
-            self.message("HLS streams are not supported");
+            self.message(crate::t!("radio.hls_unsupported"));
             return;
         }
         let id = self.m.store.upsert(station_track(s));

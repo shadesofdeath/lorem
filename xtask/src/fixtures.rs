@@ -8,11 +8,19 @@
 //!   `Artist\Year - Album\NN Title.wav` tree, for library scan tests.
 //! * CUE (WAV + .cue), always with the signal files: `cue-image.wav` (three tones)
 //!   and `cue-image.cue` describing them as three tracks (README §9).
+//! * `--flac-album`: the demo fixture's 46 tracks (Ek A: five albums) as tagged FLAC
+//!   files with an embedded 1000×1000 front cover, in
+//!   `Album artist\Year - Album\NN Title.flac` (README §19 T1: the sample playlist
+//!   playing with its cover). The first track lasts 300 s (CPU measurements), the
+//!   others 10 s; Media Foundation's FLAC encoder, else uncompressed FLAC frames.
+//!   `playlist.m3u8` lists them in order.
 //!
-//! Default output: `%TEMP%\lorem-fixtures` or `%TEMP%\lorem-many`.
+//! Default output: `%TEMP%\lorem-fixtures`, `%TEMP%\lorem-many` or `%TEMP%\lorem-flac46`.
 
+use lorem::audio::fixtures::{flac_add_metadata, write_flac};
 use lorem::audio::fixtures::{sweep, write_aiff, write_wav, write_wav_tagged, InfoTags, Pcm};
 use lorem::audio::fixtures::{write_ape, write_opus, write_wavpack, OpusFixture, WavPackFixture};
+use lorem::audio::fixtures_mf::{write_encoded, Encoded};
 use std::path::{Path, PathBuf};
 
 const FIRST: [&str; 10] = [
@@ -200,6 +208,7 @@ fn vendored(out: &Path) -> Result<(), String> {
 pub fn run(_root: &Path, rest: &[String]) -> Result<(), String> {
     let mut count = None;
     let mut out = None;
+    let mut album = false;
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -210,22 +219,156 @@ pub fn run(_root: &Path, rest: &[String]) -> Result<(), String> {
                     .ok_or("--many needs a number")?;
                 count = Some(n);
             }
+            "--flac-album" => album = true,
             "--out" => out = Some(PathBuf::from(it.next().ok_or("--out needs a folder")?)),
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    let default = if count.is_some() {
+    let default = if album {
+        "lorem-flac46"
+    } else if count.is_some() {
         "lorem-many"
     } else {
         "lorem-fixtures"
     };
     let out = out.unwrap_or_else(|| std::env::temp_dir().join(default));
+    if album {
+        return flac_album(&out);
+    }
     match count {
         Some(n) => many(&out, n),
         None => signals(&out)
             .and_then(|()| cue(&out))
             .and_then(|()| vendored(&out)),
     }
+}
+
+/// Length of the first `--flac-album` track (the one that plays) and of the others.
+const ALBUM_FIRST_SECS: usize = 300;
+const ALBUM_OTHER_SECS: usize = 10;
+const ALBUM_COVER_PX: u32 = 1000;
+
+/// Body of a FLAC PICTURE block: a front cover (type 3) PNG of `px`×`px`.
+fn flac_picture(png: &[u8], px: u32) -> Vec<u8> {
+    let mime = b"image/png";
+    let mut b = Vec::with_capacity(png.len() + 64);
+    b.extend_from_slice(&3u32.to_be_bytes());
+    b.extend_from_slice(&(mime.len() as u32).to_be_bytes());
+    b.extend_from_slice(mime);
+    b.extend_from_slice(&0u32.to_be_bytes()); // no description
+    for v in [px, px, 32, 0] {
+        b.extend_from_slice(&v.to_be_bytes());
+    }
+    b.extend_from_slice(&(png.len() as u32).to_be_bytes());
+    b.extend_from_slice(png);
+    b
+}
+
+/// Body of a VORBIS_COMMENT block.
+fn vorbis_comment(comments: &[(&str, String)]) -> Vec<u8> {
+    let vendor = b"Lorem fixtures";
+    let mut vc = (vendor.len() as u32).to_le_bytes().to_vec();
+    vc.extend_from_slice(vendor);
+    vc.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+    for (key, value) in comments {
+        let item = format!("{key}={value}");
+        vc.extend_from_slice(&(item.len() as u32).to_le_bytes());
+        vc.extend_from_slice(item.as_bytes());
+    }
+    vc
+}
+
+/// Whether the FLAC file at `path` has a VORBIS_COMMENT block.
+fn has_vorbis_comment(path: &Path) -> Result<bool, String> {
+    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut pos = 4;
+    while let Some(head) = data.get(pos..pos + 4) {
+        if head[0] & 0x7F == 4 {
+            return Ok(true);
+        }
+        if head[0] & 0x80 != 0 {
+            break;
+        }
+        let len = (usize::from(head[1]) << 16) | (usize::from(head[2]) << 8) | usize::from(head[3]);
+        pos += 4 + len;
+    }
+    Ok(false)
+}
+
+/// The demo fixture's five albums as FLAC files (see the module documentation).
+fn flac_album(out: &Path) -> Result<(), String> {
+    use lorem::app::fixture::ALBUMS;
+    let _com = lorem::sys::com::ComGuard::mta();
+    let gfx = lorem::sys::d2d::Gfx::new().map_err(|e| e.to_string())?;
+    let rate = 44_100u32;
+    let first = sweep(rate, 2, rate as usize * ALBUM_FIRST_SECS, 0.5);
+    let other = sweep(rate, 2, rate as usize * ALBUM_OTHER_SECS, 0.5);
+    let mut encoder_note = None;
+    let mut written = 0;
+    let mut m3u = String::from("#EXTM3U\r\n");
+    for a in ALBUMS.iter() {
+        let dir = out
+            .join(safe(a.album_artist))
+            .join(safe(&format!("{} - {}", a.year, a.album)));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let picture = match a.cover {
+            Some(spec) => {
+                let key = lorem::app::fixture::art_key(a.album_artist, a.album);
+                let img = lorem::ui::art::render_cover(&gfx, &spec, ALBUM_COVER_PX, key)
+                    .ok_or("cannot render a cover")?;
+                let png = lorem::sys::wic::encode_png_bgra(&gfx, img.w, img.h, &img.data)
+                    .map_err(|e| e.to_string())?;
+                Some(flac_picture(&png, ALBUM_COVER_PX))
+            }
+            None => None,
+        };
+        let total = a.tracks.len();
+        for (i, (title, _)) in a.tracks.iter().enumerate() {
+            let path = dir.join(safe(&format!("{:02} {title}.flac", i + 1)));
+            let signal = if written == 0 { &first } else { &other };
+            if let Err(e) = write_encoded(&path, Encoded::Flac, rate, 2, Pcm::I16, signal) {
+                encoder_note.get_or_insert(e);
+                write_flac(&path, rate, 2, Pcm::I16, signal)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+            let comments = [
+                ("TITLE", title.to_string()),
+                ("ARTIST", a.album_artist.to_string()),
+                ("ALBUMARTIST", a.album_artist.to_string()),
+                ("ALBUM", a.album.to_string()),
+                ("DATE", a.year.to_string()),
+                ("GENRE", a.genre.to_string()),
+                ("TRACKNUMBER", (i + 1).to_string()),
+                ("TRACKTOTAL", total.to_string()),
+            ];
+            // Media Foundation may write no VORBIS_COMMENT block: then it is added.
+            let has_vc = has_vorbis_comment(&path)?;
+            let refs: Vec<(&str, &str)> = if has_vc {
+                comments.iter().map(|(k, v)| (*k, v.as_str())).collect()
+            } else {
+                Vec::new()
+            };
+            let mut blocks: Vec<(u8, Vec<u8>)> = Vec::new();
+            if !has_vc {
+                blocks.push((4, vorbis_comment(&comments)));
+            }
+            if let Some(p) = &picture {
+                blocks.push((6, p.clone()));
+            }
+            flac_add_metadata(&path, &refs, &blocks)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            m3u.push_str(&format!("{}\r\n", path.display()));
+            written += 1;
+        }
+    }
+    // The playlist order (Ek A), for `scripts/measure-ram.ps1` and manual checks.
+    let list = out.join("playlist.m3u8");
+    std::fs::write(&list, m3u).map_err(|e| format!("{}: {e}", list.display()))?;
+    if let Some(e) = encoder_note {
+        println!("uncompressed FLAC frames: {e}");
+    }
+    println!("{written} FLAC files with covers in {}", out.display());
+    Ok(())
 }
 
 /// Sample rate of the CUE image.
@@ -290,6 +433,24 @@ mod tests {
         assert_ne!(artist(1), artist(2));
         assert_eq!(safe("a/b:c?"), "a_b_c_");
         assert_ne!(words(0, 1), words(1, 1));
+    }
+
+    #[test]
+    fn flac_metadata_blocks() {
+        let png = [1u8, 2, 3];
+        let p = flac_picture(&png, 1000);
+        assert_eq!(&p[..4], &3u32.to_be_bytes());
+        assert_eq!(&p[8..17], b"image/png");
+        assert_eq!(&p[p.len() - 3..], &png);
+        let vc = vorbis_comment(&[("TITLE", "Harbour Lights".to_string())]);
+        assert!(vc.ends_with(b"TITLE=Harbour Lights"));
+        let dir = std::env::temp_dir().join(format!("lorem-xtask-flac-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("a.flac");
+        write_flac(&path, 44_100, 2, Pcm::I16, &sweep(44_100, 2, 4410, 0.5)).expect("flac");
+        assert!(has_vorbis_comment(&path).expect("read"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

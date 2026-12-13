@@ -10,11 +10,13 @@ use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
 use crate::sys::edit::Edit;
 use crate::sys::window::{self, Event, MouseButton, WindowId};
 use crate::sys::SysResult;
+use crate::t;
 use crate::tags::filename::{parse_pattern, Pattern};
 use crate::ui::draw::Ctx;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, BUTTON_H, EDIT_H};
 use crate::ui::widgets::listview::{draw_scrollbar, thumb_rect, ScrollState};
+use crate::ui::widgets::props;
 
 const PAD: i32 = 12;
 const LABEL_W: i32 = 56;
@@ -30,6 +32,26 @@ const VK_ESCAPE: u32 = 0x1B;
 const VK_SPACE: u32 = 0x20;
 /// The pattern the window starts with (§7.7 example).
 pub const DEFAULT_PATTERN: &str = "%tracknumber% - %title%";
+
+/// OK, Cancel; like the other texts read at layout and paint time (§18).
+fn button_labels() -> [&'static str; 2] {
+    [t!("common.ok"), t!("common.cancel")]
+}
+
+/// Width of the label column: [`LABEL_W`], wider when the label (a longer
+/// translation, §18) would not fit before the box.
+fn label_w(gfx: &Gfx, s: f32) -> i32 {
+    let base = px(LABEL_W, s);
+    let text = gfx.measure(
+        t!("dialog.format.pattern"),
+        crate::ui::draw::font(s, crate::ui::draw::W_REGULAR),
+    );
+    if text <= (base - px(4, s)) as f32 {
+        base
+    } else {
+        text.ceil() as i32 + px(8, s)
+    }
+}
 
 /// Where the fields go.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -50,7 +72,8 @@ enum Focus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewRow {
     pub name: String,
-    /// `Track number: 03 · Title: Paper Boats`; `None` = no match.
+    /// `Track number: 03 · Title: Paper Boats` (field names in the interface
+    /// language, §18); `None` = no match.
     pub fields: Option<String>,
 }
 
@@ -64,7 +87,7 @@ pub fn preview(paths: &[String], pattern: &str) -> (Vec<PreviewRow>, Option<Stri
             let fields = parsed.as_ref().ok().and_then(|pat| {
                 fields_from_name(p, pat).map(|f| {
                     f.iter()
-                        .map(|(n, v)| format!("{n}: {v}"))
+                        .map(|(n, v)| format!("{}: {v}", props::field_label(n)))
                         .collect::<Vec<_>>()
                         .join(" \u{00B7} ")
                 })
@@ -110,7 +133,7 @@ impl FormatDialog {
     ) -> Option<FormatDialog> {
         let d = DialogWin::create(
             owner,
-            "Format from File Name",
+            t!("dialog.format.title"),
             (520, 360),
             (520, 360),
             false,
@@ -123,7 +146,7 @@ impl FormatDialog {
             pattern: None,
             rows: Vec::new(),
             error: None,
-            buttons: Buttons::new(&["OK", "Cancel"], Some(0)),
+            buttons: Buttons::new(&button_labels(), Some(0)),
             focus: Focus::Pattern,
             cues: false,
             scroll: 0,
@@ -168,6 +191,18 @@ impl FormatDialog {
             style_edit(e, self.d.win, env.t, s, env.t.control_bg);
         }
         self.d.retheme(env.t);
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the window title (a native text,
+    /// set at creation), the preview (it names the fields) and a new layout,
+    /// since the label column and the buttons follow their texts. Also done by
+    /// [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("dialog.format.title"));
+        self.update();
+        self.layout(env);
+        self.d.win.invalidate();
     }
 
     fn text(&self) -> String {
@@ -462,7 +497,7 @@ fn compute_layout(
     buttons: &mut Buttons,
 ) -> Layout {
     let pad = px(PAD, s);
-    let x = pad + px(LABEL_W, s);
+    let x = pad + label_w(gfx, s);
     let pattern = Rect::new(x, pad, (w - x - pad).max(0), px(EDIT_H, s));
     let error = Rect::new(
         x,
@@ -472,6 +507,7 @@ fn compute_layout(
     );
     let bh = px(BUTTON_H, s);
     let row = Rect::new(pad, h - pad - bh, (w - 2 * pad).max(0), bh);
+    buttons.labels = button_labels().to_vec();
     buttons.layout(gfx, row, s);
     let top = error.bottom() + px(6, s);
     let list = Rect::new(pad, top, (w - 2 * pad).max(0), (row.y - pad - top).max(0));
@@ -526,7 +562,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     let pad = px(PAD, s);
     c.fill(Rect::new(0, 0, p.size.0, p.size.1), t.chrome_bg);
     cx.text(
-        "Pattern:",
+        t!("dialog.format.pattern"),
         Rect::new(pad, l.pattern.y, l.pattern.x - pad, l.pattern.h),
         t.text,
     );
@@ -546,12 +582,12 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     c.hline(h.x, h.bottom() - 1, h.w, t.line_header);
     c.vline(h.x + l.name_w - 1, h.y, h.h - 1, t.line_header);
     cx.text(
-        "File name",
+        t!("props.file_name"),
         Rect::new(h.x + cp, h.y, (l.name_w - 2 * cp).max(0), h.h - 1),
         t.text_header,
     );
     cx.text(
-        "Fields",
+        t!("dialog.format.fields"),
         Rect::new(
             h.x + l.name_w + cp,
             h.y,
@@ -580,7 +616,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
         );
         match &r.fields {
             Some(f) => cx.text(f, vr, t.text),
-            None => cx.text("(no match)", vr, t.text_disabled),
+            None => cx.text(t!("dialog.format.no_match"), vr, t.text_disabled),
         }
     }
     c.pop_clip();
@@ -604,7 +640,7 @@ pub fn snapshot(
     pattern: &str,
 ) -> SysResult<BitmapTarget> {
     let (w, h) = (px(520, scale), px(360, scale));
-    let mut buttons = Buttons::new(&["OK", "Cancel"], Some(0));
+    let mut buttons = Buttons::new(&button_labels(), Some(0));
     let l = compute_layout(gfx, (w, h), scale, paths.len(), &mut buttons);
     let (rows, error) = preview(paths, pattern);
     buttons.disabled = vec![!rows.iter().any(|r| r.fields.is_some()), false];

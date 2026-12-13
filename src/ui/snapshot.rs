@@ -612,6 +612,14 @@ pub fn render(gfx: &Gfx, o: &SnapshotOpts) -> crate::sys::SysResult<crate::sys::
 
 /// Entry point of `--snapshot`; returns the process exit code.
 pub fn run(o: &SnapshotOpts) -> i32 {
+    // `--lang tr` (§20.4 Turkish snapshots); English otherwise. Process-wide, so it
+    // is set here and not in `render` (tests render in parallel threads).
+    crate::i18n::set_lang(
+        match o.lang.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            Some("tr") => crate::i18n::Lang::Tr,
+            _ => crate::i18n::Lang::En,
+        },
+    );
     let _com = crate::sys::com::ComGuard::mta();
     let gfx = match Gfx::new() {
         Ok(g) => g,

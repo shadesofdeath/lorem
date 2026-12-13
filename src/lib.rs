@@ -13,6 +13,7 @@ pub mod audio;
 pub mod build_info;
 pub mod config;
 pub mod geom;
+pub mod i18n;
 pub mod integrations;
 pub mod library;
 pub mod lyrics;

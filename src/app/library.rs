@@ -313,7 +313,7 @@ pub fn parse_sort(sort: &str) -> Result<Option<(String, bool)>, String> {
         },
     };
     if query::order_by(&field, desc).is_none() {
-        return Err(format!("unknown sort field: {field}"));
+        return Err(crate::t!("library.unknown_sort_field", field = field));
     }
     Ok(Some((field, desc)))
 }
@@ -369,8 +369,9 @@ fn writer(
         Ok(db) => db,
         Err(e) => {
             crate::log_error!("library database: {e}");
-            out.send(LibEvent::Error(format!(
-                "Library database unavailable: {e}"
+            out.send(LibEvent::Error(crate::t!(
+                "library.database_unavailable",
+                error = e
             )));
             return;
         }
@@ -401,12 +402,18 @@ fn writer(
                 match added {
                     // Only the new folder needs reading.
                     Ok(_) => run_scan(&mut db, &[PathBuf::from(&p)], &out, &cancel),
-                    Err(e) => out.send(LibEvent::Error(format!("Cannot add folder: {e}"))),
+                    Err(e) => out.send(LibEvent::Error(crate::t!(
+                        "library.add_folder_failed",
+                        error = e
+                    ))),
                 }
             }
             WriteCmd::RemoveFolder(p) => {
                 if let Err(e) = db.remove_folder(&p) {
-                    out.send(LibEvent::Error(format!("Cannot remove folder: {e}")));
+                    out.send(LibEvent::Error(crate::t!(
+                        "library.remove_folder_failed",
+                        error = e
+                    )));
                 }
                 restart_watch(&db, &mut watcher, &tx, &out);
                 out.send(LibEvent::Changed);
@@ -489,7 +496,8 @@ fn run_scan(db: &mut Db, roots: &[PathBuf], out: &Out, cancel: &AtomicBool) {
         out.send(LibEvent::Changed);
         return;
     }
-    let mut last = std::time::Instant::now();
+    let started = std::time::Instant::now();
+    let mut last = started;
     let mut progress = |p: Progress| {
         // At most ~10 updates a second reach the UI.
         if p.done == p.total || last.elapsed().as_millis() >= 100 {
@@ -500,13 +508,23 @@ fn run_scan(db: &mut Db, roots: &[PathBuf], out: &Out, cancel: &AtomicBool) {
     match scan::scan(db, roots, now_unix(), cancel, &mut progress) {
         Ok(r) => {
             log_scan_errors(&r);
+            // One line per scan (`scripts/measure-ram.ps1 -Scenario T3` waits for it).
+            crate::log_info!(
+                "library scan: {} new, {} updated, {} unchanged, {} missing, {} unreadable in {} ms",
+                r.added,
+                r.updated,
+                r.unchanged,
+                r.missing,
+                r.errors.len(),
+                started.elapsed().as_millis()
+            );
             out.send(LibEvent::Scanned(r));
         }
         // The application is closing.
         Err(e) if e == scan::CANCELLED => return,
         Err(e) => {
             crate::log_error!("library scan: {e}");
-            out.send(LibEvent::Error(format!("Library scan failed: {e}")));
+            out.send(LibEvent::Error(crate::t!("library.scan_failed", error = e)));
         }
     }
     out.send(LibEvent::Changed);

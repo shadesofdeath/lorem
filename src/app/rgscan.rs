@@ -170,7 +170,7 @@ fn edits(
                         .map(|v| v.texts()),
                 }),
                 Some(Some(Err(e))) => Err(e.clone()),
-                _ => Err("not measured".into()),
+                _ => Err(crate::t!("error.not_measured").into()),
             };
             (f.path.clone(), r)
         })

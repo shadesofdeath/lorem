@@ -279,6 +279,27 @@ impl LyricsPanel {
     }
 }
 
+/// The header label in the interface language (§18). The lookup labels the
+/// source in English (`synced · LRCLIB`, `embedded`, `cache`, `.lrc`); the
+/// words are translated here, at paint time, so a language change shows at
+/// once; file extensions and LRCLIB stay as they are.
+pub fn label_text(label: &str) -> String {
+    let (synced, source) = match label.strip_prefix("synced \u{00B7} ") {
+        Some(rest) => (true, rest),
+        None => (false, label),
+    };
+    let source = match source {
+        "embedded" => crate::t!("lyrics.embedded"),
+        "cache" => crate::t!("lyrics.cache"),
+        other => other,
+    };
+    if synced {
+        format!("{} \u{00B7} {source}", crate::t!("lyrics.synced"))
+    } else {
+        source.to_string()
+    }
+}
+
 /// Draws the panel body into `view` (the text area inside the padding).
 pub fn paint(cx: &Ctx, view: Rect, p: &LyricsPanel) {
     let t = cx.t;
@@ -287,12 +308,12 @@ pub fn paint(cx: &Ctx, view: Rect, p: &LyricsPanel) {
     };
     match p.content {
         Content::Empty => {}
-        Content::Searching => center("Searching\u{2026}"),
-        Content::NotFound => center("No lyrics for this track"),
-        Content::Instrumental => center("Instrumental"),
+        Content::Searching => center(crate::t!("common.searching")),
+        Content::NotFound => center(crate::t!("lyrics.none")),
+        Content::Instrumental => center(crate::t!("lyrics.instrumental")),
         Content::Text => {
             if p.lyrics.lines.is_empty() {
-                center("No lyrics for this track");
+                center(crate::t!("lyrics.none"));
                 return;
             }
             let row = LyricsPanel::row_h(cx.s);

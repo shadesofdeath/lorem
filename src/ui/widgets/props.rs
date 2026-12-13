@@ -1,13 +1,54 @@
 //! Properties panel of layout A (§7.4): Name/Value table of the selection.
 
-use crate::geom::Rect;
+use crate::geom::{px, Rect};
 use crate::library::track::{format_duration, TrackInfo};
 use crate::ui::draw::{Ctx, W_SEMIBOLD};
 use crate::ui::fmt::format_size;
+use crate::{t, tn};
 
 type FieldFn<'f> = &'f dyn Fn(&TrackInfo) -> String;
 
+/// The value of a field that differs between the selected files. This English
+/// form is the marker the tag editor keeps (`app::tagedit`); the interface shows
+/// [`multiple`].
 pub const MULTIPLE: &str = "\u{00AB}multiple values\u{00BB}";
+
+/// `«multiple values»` in the interface language (§18).
+pub fn multiple() -> &'static str {
+    t!("props.multiple")
+}
+
+/// The interface name of a tag field (§18): the standard fields
+/// (`tags::fields::STANDARD`) are translated, other names (custom fields such as
+/// `LABEL`) show as they are. Tags and the tag editor keep the English names.
+pub fn field_label(name: &str) -> &str {
+    match name {
+        "Artist" => t!("field.artist"),
+        "Title" => t!("field.title"),
+        "Album" => t!("field.album"),
+        "Date" => t!("field.date"),
+        "Genre" => t!("field.genre"),
+        "Track number" => t!("field.track_number"),
+        "Total tracks" => t!("field.total_tracks"),
+        "Album artist" => t!("field.album_artist"),
+        "Disc number" => t!("field.disc_number"),
+        "Total discs" => t!("field.total_discs"),
+        "Composer" => t!("field.composer"),
+        "Comment" => t!("field.comment"),
+        _ => name,
+    }
+}
+
+/// The standard field a typed name stands for in the interface language
+/// (Properties › Add field: "Sanatçı" → "Artist" in Turkish); case is ignored
+/// with the Turkish İ/ı rules. `None` for any other name.
+pub fn field_from_label(label: &str) -> Option<&'static str> {
+    let want = crate::i18n::to_lower(label.trim());
+    crate::tags::fields::STANDARD
+        .iter()
+        .copied()
+        .find(|n| crate::i18n::to_lower(field_label(n)) == want)
+}
 pub const NAME_COL: i32 = 88;
 pub const ROW_H: i32 = 19;
 pub const HEADER_H: i32 = 20;
@@ -26,7 +67,7 @@ fn same_or_multiple<'a>(tracks: &[&'a TrackInfo], f: impl Fn(&'a TrackInfo) -> S
     let v = f(first);
     for t in it {
         if f(t) != v {
-            return MULTIPLE.to_string();
+            return multiple().to_string();
         }
     }
     v
@@ -39,50 +80,50 @@ pub fn rows(tracks: &[&TrackInfo]) -> Vec<PropRow> {
     }
     let num = |n: u32| if n == 0 { String::new() } else { n.to_string() };
     let multi = tracks.len() > 1;
-    let mut out = vec![PropRow::Group("Metadata")];
+    let mut out = vec![PropRow::Group(t!("props.metadata"))];
     let fields: [(&'static str, FieldFn); 7] = [
-        ("Artist", &|t| t.artist.clone()),
-        ("Title", &|t| t.display_title()),
-        ("Album", &|t| t.album.clone()),
-        ("Date", &|t| t.date.clone()),
-        ("Genre", &|t| t.genre.clone()),
-        ("Track number", &|t| num(t.track_no)),
-        ("Total tracks", &|t| num(t.track_total)),
+        (t!("field.artist"), &|t| t.artist.clone()),
+        (t!("field.title"), &|t| t.display_title()),
+        (t!("field.album"), &|t| t.album.clone()),
+        (t!("field.date"), &|t| t.date.clone()),
+        (t!("field.genre"), &|t| t.genre.clone()),
+        (t!("field.track_number"), &|t| num(t.track_no)),
+        (t!("field.total_tracks"), &|t| num(t.track_total)),
     ];
     for (name, f) in fields {
         out.push(PropRow::Field(name, same_or_multiple(tracks, f)));
     }
-    out.push(PropRow::Group("Location"));
+    out.push(PropRow::Group(t!("props.location")));
     out.push(PropRow::Field(
-        "File name",
+        t!("props.file_name"),
         same_or_multiple(tracks, |t| t.file_name().to_string()),
     ));
     out.push(PropRow::Field(
-        "Folder",
+        t!("props.folder"),
         same_or_multiple(tracks, |t| t.folder().to_string()),
     ));
     let size: u64 = tracks.iter().map(|t| t.size).sum();
     let count_suffix = if multi {
-        format!(" ({} tracks)", tracks.len())
+        format!(" ({})", tn!("common.tracks", tracks.len()))
     } else {
         String::new()
     };
     out.push(PropRow::Field(
-        "File size",
+        t!("props.file_size"),
         if size > 0 {
             format!("{}{count_suffix}", format_size(size))
         } else {
             String::new()
         },
     ));
-    out.push(PropRow::Group("General"));
+    out.push(PropRow::Group(t!("props.general")));
     let dur: u64 = tracks.iter().map(|t| t.duration_ms).sum();
     out.push(PropRow::Field(
-        "Duration",
+        t!("props.duration"),
         format!("{}{count_suffix}", format_duration(dur)),
     ));
     out.push(PropRow::Field(
-        "Sample rate",
+        t!("props.sample_rate"),
         same_or_multiple(tracks, |t| {
             if t.samplerate > 0 {
                 format!("{} Hz", t.samplerate)
@@ -92,11 +133,11 @@ pub fn rows(tracks: &[&TrackInfo]) -> Vec<PropRow> {
         }),
     ));
     out.push(PropRow::Field(
-        "Channels",
+        t!("props.channels"),
         same_or_multiple(tracks, |t| num(t.channels as u32)),
     ));
     out.push(PropRow::Field(
-        "Bits per sample",
+        t!("props.bits_per_sample"),
         same_or_multiple(tracks, |t| {
             if t.bits == 0 || !t.lossless {
                 "\u{2014}".to_string()
@@ -106,7 +147,7 @@ pub fn rows(tracks: &[&TrackInfo]) -> Vec<PropRow> {
         }),
     ));
     out.push(PropRow::Field(
-        "Bitrate",
+        t!("props.bitrate"),
         same_or_multiple(tracks, |t| {
             if t.bitrate > 0 {
                 format!("{} kbps", t.bitrate)
@@ -116,18 +157,18 @@ pub fn rows(tracks: &[&TrackInfo]) -> Vec<PropRow> {
         }),
     ));
     out.push(PropRow::Field(
-        "Codec",
+        t!("props.codec"),
         same_or_multiple(tracks, |t| t.codec.clone()),
     ));
     out.push(PropRow::Field(
-        "Encoding",
+        t!("props.encoding"),
         same_or_multiple(tracks, |t| {
             if t.codec.is_empty() {
                 String::new()
             } else if t.lossless {
-                "lossless".to_string()
+                t!("props.lossless").to_string()
             } else {
-                "lossy".to_string()
+                t!("props.lossy").to_string()
             }
         }),
     ));
@@ -148,7 +189,7 @@ pub fn draw(cx: &Ctx, r: Rect, rows: &[PropRow], scroll: i32) {
     cx.c.fill(header, t.header_bg);
     cx.c.hline(header.x, header.bottom() - 1, header.w, t.line_header);
     let hdr_text = Rect::new(header.x + pad, header.y, name_w - 2 * pad, header.h - 1);
-    cx.text("Name", hdr_text, t.text_header);
+    cx.text(t!("props.name"), hdr_text, t.text_header);
     cx.c.vline(header.x + name_w - 1, header.y, header.h - 1, t.line_header);
     let val_text = Rect::new(
         header.x + name_w + pad,
@@ -156,7 +197,7 @@ pub fn draw(cx: &Ctx, r: Rect, rows: &[PropRow], scroll: i32) {
         (header.w - name_w - 2 * pad).max(0),
         header.h - 1,
     );
-    cx.text("Value", val_text, t.text_header);
+    cx.text(t!("props.value"), val_text, t.text_header);
     let body = Rect::new(
         inner.x,
         header.bottom(),
@@ -170,7 +211,7 @@ pub fn draw(cx: &Ctx, r: Rect, rows: &[PropRow], scroll: i32) {
             (body.w - 2 * pad).max(0),
             cx.px(16),
         );
-        cx.text("No items selected", hint, t.text_secondary);
+        cx.text(t!("props.no_selection"), hint, t.text_secondary);
         return;
     }
     let row_h = cx.px(ROW_H);
@@ -205,6 +246,43 @@ pub fn draw(cx: &Ctx, r: Rect, rows: &[PropRow], scroll: i32) {
         y += row_h;
     }
     cx.c.pop_clip();
+}
+
+/// The whole text of the name or value at (`x`, `y`) of the panel [`draw`]
+/// paints in `r`, when it is wider than its column and drawn with an ellipsis
+/// (§18: fixed-width fields get an ellipsis and a tooltip); `None` elsewhere.
+/// `measure` gives a text's width in pixels at `scale`.
+pub fn clipped_text_at(
+    r: Rect,
+    rows: &[PropRow],
+    scroll: i32,
+    scale: f32,
+    (x, y): (i32, i32),
+    measure: &dyn Fn(&str) -> i32,
+) -> Option<String> {
+    let inner = r.inset_all(1);
+    let header_h = px(HEADER_H, scale).min(inner.h);
+    let body = Rect::new(
+        inner.x,
+        inner.y + header_h,
+        inner.w,
+        (inner.h - header_h).max(0),
+    );
+    if !body.contains(x, y) {
+        return None;
+    }
+    let row_h = px(ROW_H, scale).max(1);
+    let i = usize::try_from((y - body.y + scroll) / row_h).ok()?;
+    let PropRow::Field(name, value) = rows.get(i)? else {
+        return None;
+    };
+    let (pad, name_w) = (px(6, scale), px(NAME_COL, scale));
+    let (text, w) = if x < body.x + name_w {
+        (*name, name_w - 2 * pad)
+    } else {
+        (value.as_str(), body.w - name_w - 2 * pad)
+    };
+    (!text.is_empty() && measure(text) > w).then(|| text.to_string())
 }
 
 #[cfg(test)]

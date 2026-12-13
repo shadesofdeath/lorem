@@ -16,6 +16,7 @@ use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
 use crate::sys::edit::Edit;
 use crate::sys::window::{self, Event, MouseButton, WindowId};
 use crate::sys::SysResult;
+use crate::t;
 use crate::tags::fields::Fields;
 use crate::ui::draw::{Ctx, W_SEMIBOLD};
 use crate::ui::menu::{Item, Menu, Outcome};
@@ -48,12 +49,33 @@ const VK_DOWN: u32 = 0x28;
 const VK_DELETE: u32 = 0x2E;
 const VK_F2: u32 = 0x71;
 
-const TABS: [&str; 2] = ["Metadata", "Details"];
-const BOTTOM: [&str; 3] = ["OK", "Cancel", "Apply"];
-const FIELD_BUTTONS: [&str; 2] = ["Add field", "Remove field"];
-const TOOLS: &str = "Tools \u{25B8}";
-/// Shown in the table until the tags have been read.
-const READING: &str = "Reading tags\u{2026}";
+const TAB_COUNT: usize = 2;
+
+/// Metadata, Details. The window's texts are read when it lays out and paints
+/// (§18), so a language change shows after [`PropertiesWindow::relabel`].
+fn tab_labels() -> Vec<String> {
+    vec![
+        t!("props.metadata").to_string(),
+        t!("dialog.properties.details").to_string(),
+    ]
+}
+
+/// OK, Cancel, Apply.
+fn bottom_labels() -> [&'static str; 3] {
+    [t!("common.ok"), t!("common.cancel"), t!("common.apply")]
+}
+
+/// Add field, Remove field.
+fn field_labels() -> [&'static str; 2] {
+    [
+        t!("dialog.properties.add_field"),
+        t!("dialog.properties.remove_field"),
+    ]
+}
+
+fn tools_label() -> &'static str {
+    t!("dialog.properties.tools")
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Focus {
@@ -121,7 +143,7 @@ fn detail_rows(tracks: &[Arc<TrackInfo>]) -> Vec<PropRow> {
     // The Metadata group is the other tab.
     let start = rows
         .iter()
-        .position(|r| *r == PropRow::Group("Location"))
+        .position(|r| *r == PropRow::Group(t!("props.location")))
         .unwrap_or(rows.len());
     let mut out: Vec<PropRow> = rows.into_iter().skip(start).collect();
     if refs.is_empty() {
@@ -134,24 +156,24 @@ fn detail_rows(tracks: &[Arc<TrackInfo>]) -> Vec<PropRow> {
         if refs.iter().all(|t| f(t) == first) {
             first
         } else {
-            props::MULTIPLE.to_string()
+            props::multiple().to_string()
         }
     };
     out.push(PropRow::Group("ReplayGain"));
     out.push(PropRow::Field(
-        "Track gain",
+        t!("dialog.properties.track_gain"),
         same(&|t| gain(t.rg_track_gain)),
     ));
     out.push(PropRow::Field(
-        "Track peak",
+        t!("dialog.properties.track_peak"),
         same(&|t| peak(t.rg_track_peak)),
     ));
     out.push(PropRow::Field(
-        "Album gain",
+        t!("dialog.properties.album_gain"),
         same(&|t| gain(t.rg_album_gain)),
     ));
     out.push(PropRow::Field(
-        "Album peak",
+        t!("dialog.properties.album_peak"),
         same(&|t| peak(t.rg_album_peak)),
     ));
     out
@@ -198,7 +220,14 @@ impl PropertiesWindow {
         tracks: Vec<Arc<TrackInfo>>,
         seq: u64,
     ) -> Option<PropertiesWindow> {
-        let d = DialogWin::create(owner, "Properties", (560, 520), (480, 400), true, env.t)?;
+        let d = DialogWin::create(
+            owner,
+            t!("dialog.properties.title"),
+            (560, 520),
+            (480, 400),
+            true,
+            env.t,
+        )?;
         let details = detail_rows(&tracks);
         let mut w = PropertiesWindow {
             d,
@@ -213,9 +242,9 @@ impl PropertiesWindow {
             edit: None,
             editing: None,
             error: None,
-            bottom: Buttons::new(&BOTTOM, Some(0)),
-            fields: Buttons::new(&FIELD_BUTTONS, None),
-            tools: Buttons::new(&[TOOLS], None),
+            bottom: Buttons::new(&bottom_labels(), Some(0)),
+            fields: Buttons::new(&field_labels(), None),
+            tools: Buttons::new(&[tools_label()], None),
             menu: None,
             focus: Focus::Table,
             cues: false,
@@ -254,6 +283,18 @@ impl PropertiesWindow {
             style_edit(e, self.d.win, env.t, s, env.t.control_bg);
         }
         self.d.retheme(env.t);
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the window title (a native text,
+    /// set at creation), the Details rows, and a new layout since the button
+    /// widths follow their texts. Everything else is read at paint time. Also
+    /// done by [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("dialog.properties.title"));
+        self.details = detail_rows(&self.tracks);
+        self.layout(env);
+        self.d.win.invalidate();
     }
 
     /// The tag reader answered read request `seq`.
@@ -489,12 +530,19 @@ impl PropertiesWindow {
     }
 
     fn begin_value(&mut self, env: &Env, row: usize) {
-        let Some(text) = self.model.as_ref().map(|m| m.edit_text(row)) else {
-            return;
+        let text = match self.model.as_ref() {
+            Some(m) if row < m.row_count() => {
+                let text = m.edit_text(row);
+                // The model keeps the English marker; the box shows it translated.
+                if text == props::MULTIPLE && m.rows().get(row).is_some_and(|r| r.multiple) {
+                    props::multiple().to_string()
+                } else {
+                    text
+                }
+            }
+            _ => return,
         };
-        if row < self.model.as_ref().map(|m| m.row_count()).unwrap_or(0) {
-            self.begin(env, Editing::Value(row), &text);
-        }
+        self.begin(env, Editing::Value(row), &text);
     }
 
     /// Ends in-place editing, keeping (`commit`) or dropping the text. A new
@@ -514,17 +562,29 @@ impl PropertiesWindow {
             if let Some(m) = self.model.as_mut() {
                 match what {
                     Editing::Value(row) => {
-                        if let Err(e) = m.set_text(row, &text) {
+                        // An unchanged translated «multiple values» keeps the
+                        // files' values, as the English marker does.
+                        let multiple = m.rows().get(row).is_some_and(|r| r.multiple);
+                        let text = if multiple && text.trim() == props::multiple() {
+                            props::MULTIPLE
+                        } else {
+                            text.as_str()
+                        };
+                        if let Err(e) = m.set_text(row, text) {
                             self.error = Some(e);
                         }
                     }
-                    Editing::NewName if !text.trim().is_empty() => match m.add_field(&text) {
-                        Ok(row) => {
-                            self.sel = Some(row);
-                            next = Some(row);
+                    // A standard field typed with its translated name is that
+                    // field ("Sanatçı" → Artist).
+                    Editing::NewName if !text.trim().is_empty() => {
+                        match m.add_field(props::field_from_label(&text).unwrap_or(&text)) {
+                            Ok(row) => {
+                                self.sel = Some(row);
+                                next = Some(row);
+                            }
+                            Err(e) => self.error = Some(e),
                         }
-                        Err(e) => self.error = Some(e),
-                    },
+                    }
                     Editing::NewName => {}
                 }
             }
@@ -607,9 +667,15 @@ impl PropertiesWindow {
             return;
         };
         let menu = Menu::new(vec![
-            Item::cmd("&Auto track number", Cmd::AutoTrackNumber),
-            Item::cmd("&Format from file name\u{2026}", Cmd::FormatFromFileName),
-            Item::cmd("&Capitalize", Cmd::Capitalize),
+            Item::cmd(
+                t!("dialog.properties.auto_track_number"),
+                Cmd::AutoTrackNumber,
+            ),
+            Item::cmd(
+                t!("dialog.properties.format_from_file_name"),
+                Cmd::FormatFromFileName,
+            ),
+            Item::cmd(t!("dialog.properties.capitalize"), Cmd::Capitalize),
         ]);
         self.end_edit(true);
         self.layout(env);
@@ -661,7 +727,7 @@ impl PropertiesWindow {
     }
 
     fn set_tab(&mut self, env: &Env, tab: usize) {
-        if tab != self.tab && tab < TABS.len() {
+        if tab != self.tab && tab < TAB_COUNT {
             self.end_edit(true);
             self.tab = tab;
             self.layout(env);
@@ -672,7 +738,7 @@ impl PropertiesWindow {
     fn focus_order(&self) -> Vec<Focus> {
         let mut order = vec![Focus::Table];
         if self.tab == 0 {
-            for i in 0..FIELD_BUTTONS.len() {
+            for i in 0..self.fields.labels.len() {
                 if !self.fields.disabled.get(i).copied().unwrap_or(true) {
                     order.push(Focus::Field(i));
                 }
@@ -681,7 +747,7 @@ impl PropertiesWindow {
         if !self.tools.disabled.first().copied().unwrap_or(true) {
             order.push(Focus::Tools);
         }
-        for i in 0..BOTTOM.len() {
+        for i in 0..self.bottom.labels.len() {
             if !self.bottom.disabled.get(i).copied().unwrap_or(false) {
                 order.push(Focus::Bottom(i));
             }
@@ -804,17 +870,17 @@ impl PropertiesWindow {
                     VK_ESCAPE => out.push(Action::Close),
                     VK_TAB if mods.ctrl => {
                         let next = if mods.shift {
-                            (self.tab + TABS.len() - 1) % TABS.len()
+                            (self.tab + TAB_COUNT - 1) % TAB_COUNT
                         } else {
-                            (self.tab + 1) % TABS.len()
+                            (self.tab + 1) % TAB_COUNT
                         };
                         self.set_tab(env, next);
                     }
                     VK_PRIOR | VK_NEXT if mods.ctrl => {
                         let next = if vk == VK_PRIOR {
-                            (self.tab + TABS.len() - 1) % TABS.len()
+                            (self.tab + TAB_COUNT - 1) % TAB_COUNT
                         } else {
-                            (self.tab + 1) % TABS.len()
+                            (self.tab + 1) % TAB_COUNT
                         };
                         self.set_tab(env, next);
                     }
@@ -1070,17 +1136,21 @@ fn compute_layout(
     let gap = px(BUTTON_GAP, s);
     let measure = |t: &str| gfx.measure(t, crate::ui::draw::font(s, crate::ui::draw::W_REGULAR));
     let tabs = Rect::new(pad, pad, (w - 2 * pad).max(0), px(TAB_H, s));
-    let labels: Vec<String> = TABS.iter().map(|t| t.to_string()).collect();
+    let labels = tab_labels();
     let tab_rects = tabs::tab_rects(TabStyle::A, tabs, s, &labels, tab, &measure);
     let row = Rect::new(pad, h - pad - bh, (w - 2 * pad).max(0), bh);
+    bottom.labels = bottom_labels().to_vec();
     bottom.layout(gfx, row, s);
-    let tw = controls::button_width(gfx, TOOLS, s);
+    tools.labels = vec![tools_label()];
+    let tw = controls::button_width(gfx, tools_label(), s);
     tools.rects = vec![Rect::new(pad, row.y, tw, bh)];
     let top = tabs.bottom() - 1;
     let (table_bottom, error) = if tab == 0 {
         let fy = row.y - px(12, s) - bh;
         let mut x = pad;
-        fields.rects = FIELD_BUTTONS
+        fields.labels = field_labels().to_vec();
+        fields.rects = fields
+            .labels
             .iter()
             .map(|l| {
                 let bw = controls::button_width(gfx, l, s);
@@ -1158,7 +1228,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     let cx = Ctx::new(c, t, s);
     let l = p.l;
     c.fill(Rect::new(0, 0, p.size.0, p.size.1), t.chrome_bg);
-    let labels: Vec<String> = TABS.iter().map(|x| x.to_string()).collect();
+    let labels = tab_labels();
     tabs::draw(
         &cx,
         TabStyle::A,
@@ -1186,7 +1256,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
         t.line_header,
     );
     cx.text(
-        "Name",
+        t!("props.name"),
         Rect::new(
             header.x + pad,
             header.y,
@@ -1196,7 +1266,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
         t.text_header,
     );
     cx.text(
-        "Value",
+        t!("props.value"),
         Rect::new(
             header.x + l.name_w + pad,
             header.y,
@@ -1222,7 +1292,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
                     (l.rows.w - 2 * pad).max(0),
                     px(16, s),
                 );
-                cx.text(READING, hint, t.text_secondary);
+                cx.text(t!("dialog.properties.reading"), hint, t.text_secondary);
             }
             Some(rows) => {
                 for (i, r) in rows.iter().enumerate() {
@@ -1251,7 +1321,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
                         (t.text, t.text)
                     };
                     let nr = Rect::new(rr.x + pad, y, (l.name_w - 2 * pad).max(0), row_h);
-                    cx.text(&r.name, nr, name_c);
+                    cx.text(props::field_label(&r.name), nr, name_c);
                     let vr = Rect::new(
                         rr.x + l.name_w + pad,
                         y,
@@ -1259,7 +1329,12 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
                         row_h,
                     );
                     if !editing_this {
-                        cx.text(&r.text, vr, value_c);
+                        let text = if r.multiple && r.text == props::MULTIPLE {
+                            props::multiple()
+                        } else {
+                            r.text.as_str()
+                        };
+                        cx.text(text, vr, value_c);
                     }
                     if selected && p.cues && p.focus == Some(Focus::Table) {
                         c.dotted_frame(
@@ -1345,7 +1420,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
             default: false,
             disabled: p.tools.disabled.first().copied().unwrap_or(false),
         };
-        controls::draw_button(&cx, *r, TOOLS, look);
+        controls::draw_button(&cx, *r, tools_label(), look);
     }
     let focused = match p.focus {
         Some(Focus::Bottom(i)) => Some(i),
@@ -1376,9 +1451,9 @@ pub fn snapshot(
             .collect(),
     );
     let details = detail_rows(tracks);
-    let mut bottom = Buttons::new(&BOTTOM, Some(0));
-    let mut fields = Buttons::new(&FIELD_BUTTONS, None);
-    let mut tools = Buttons::new(&[TOOLS], None);
+    let mut bottom = Buttons::new(&bottom_labels(), Some(0));
+    let mut fields = Buttons::new(&field_labels(), None);
+    let mut tools = Buttons::new(&[tools_label()], None);
     let tab = tab.min(1);
     let rows = if tab == 0 {
         model.row_count()

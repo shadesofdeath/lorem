@@ -8,6 +8,7 @@ use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
 use crate::sys::edit::Edit;
 use crate::sys::window::{self, Event, MouseButton, WindowId};
 use crate::sys::SysResult;
+use crate::t;
 use crate::ui::draw::Ctx;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, BUTTON_H, EDIT_H};
@@ -23,8 +24,26 @@ const VK_TAB: u32 = 0x09;
 const VK_RETURN: u32 = 0x0D;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_SPACE: u32 = 0x20;
-const BUTTONS: [&str; 2] = ["OK", "Cancel"];
-const HINT: &str = "Enter an http:// or https:// address";
+
+/// OK, Cancel; like the other texts read at layout and paint time (§18).
+fn button_labels() -> [&'static str; 2] {
+    [t!("common.ok"), t!("common.cancel")]
+}
+
+/// Width of the label column: [`LABEL_W`], wider when the label (a longer
+/// translation, §18) would not fit before the box.
+fn label_w(gfx: &Gfx, s: f32) -> i32 {
+    let base = px(LABEL_W, s);
+    let text = gfx.measure(
+        t!("dialog.location.url"),
+        crate::ui::draw::font(s, crate::ui::draw::W_REGULAR),
+    );
+    if text <= (base - px(4, s)) as f32 {
+        base
+    } else {
+        text.ceil() as i32 + px(8, s)
+    }
+}
 
 /// The address to add, or `None` when `text` is not an `http://` / `https://` URL
 /// with a host.
@@ -61,12 +80,19 @@ pub struct LocationDialog {
 
 impl LocationDialog {
     pub fn open(owner: WindowId, env: &Env) -> Option<LocationDialog> {
-        let d = DialogWin::create(owner, "Add Location", CLIENT, CLIENT, false, env.t)?;
+        let d = DialogWin::create(
+            owner,
+            t!("dialog.location.title"),
+            CLIENT,
+            CLIENT,
+            false,
+            env.t,
+        )?;
         let mut dlg = LocationDialog {
             d,
             url: None,
             hint: false,
-            buttons: Buttons::new(&BUTTONS, Some(0)),
+            buttons: Buttons::new(&button_labels(), Some(0)),
             focus: Focus::Url,
             cues: false,
             url_r: Rect::default(),
@@ -114,6 +140,16 @@ impl LocationDialog {
             style_edit(e, self.d.win, env.t, s, env.t.control_bg);
         }
         self.d.retheme(env.t);
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the window title (a native text,
+    /// set at creation) and a new layout, since the label column and the buttons
+    /// follow their texts. Also done by [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("dialog.location.title"));
+        self.layout(env);
+        self.d.win.invalidate();
     }
 
     fn layout(&mut self, env: &Env) {
@@ -169,7 +205,7 @@ impl LocationDialog {
     fn next_focus(&mut self, back: bool) {
         self.cues = true;
         let mut order = vec![Focus::Url];
-        for i in 0..BUTTONS.len() {
+        for i in 0..self.buttons.labels.len() {
             if !self.buttons.disabled.get(i).copied().unwrap_or(false) {
                 order.push(Focus::Button(i));
             }
@@ -321,11 +357,12 @@ impl LocationDialog {
 /// (address box, hint line); lays out the buttons.
 fn compute_layout(gfx: &Gfx, (w, h): (i32, i32), s: f32, buttons: &mut Buttons) -> (Rect, Rect) {
     let pad = px(PAD, s);
-    let x = pad + px(LABEL_W, s);
+    let x = pad + label_w(gfx, s);
     let ew = (w - x - pad).max(0);
     let url = Rect::new(x, pad, ew, px(EDIT_H, s));
     let hint = Rect::new(x, url.bottom() + px(3, s), ew, px(16, s));
     let bh = px(BUTTON_H, s);
+    buttons.labels = button_labels().to_vec();
     buttons.layout(
         gfx,
         Rect::new(pad, h - pad - bh, (w - 2 * pad).max(0), bh),
@@ -353,7 +390,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     let pad = px(PAD, s);
     c.fill(Rect::new(0, 0, p.size.0, p.size.1), t.chrome_bg);
     cx.text(
-        "URL:",
+        t!("dialog.location.url"),
         Rect::new(pad, p.url_r.y, p.url_r.x - pad, p.url_r.h),
         t.text,
     );
@@ -363,7 +400,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
         cx.text(text, er.inset(0, 0, 0, px(3, s)), t.text);
     }
     if p.hint {
-        cx.text(HINT, p.hint_r, t.text_secondary);
+        cx.text(t!("dialog.location.hint"), p.hint_r, t.text_secondary);
     }
     p.buttons.draw(&cx, p.button_focus);
 }
@@ -371,7 +408,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
 /// Snapshot mode (`--dialog add-location`, §20.2): the window with `text` typed.
 pub fn snapshot(gfx: &Gfx, t: &Tokens, scale: f32, text: &str) -> SysResult<BitmapTarget> {
     let (w, h) = (px(CLIENT.0, scale), px(CLIENT.1, scale));
-    let mut buttons = Buttons::new(&BUTTONS, Some(0));
+    let mut buttons = Buttons::new(&button_labels(), Some(0));
     let (url_r, hint_r) = compute_layout(gfx, (w, h), scale, &mut buttons);
     let valid = parse(text).is_some();
     buttons.disabled = vec![!valid, false];

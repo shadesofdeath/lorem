@@ -9,8 +9,23 @@ use crate::library::track::TrackInfo;
 use crate::library::tree::{Entry, Nav, Pick, View};
 use crate::ui::widgets::tree as tree_widget;
 
-/// Name of the playlist the tree fills on Enter / double click.
+/// Name of the playlist the tree fills on Enter / double click, in English. A
+/// new one is named in the interface language ([`library_selection_name`]).
 pub const LIBRARY_SELECTION: &str = "Library Selection";
+
+/// Name of a new "Library Selection" playlist, in the interface language (§18).
+pub fn library_selection_name() -> &'static str {
+    crate::t!("playlist.library_selection")
+}
+
+/// True for the "Library Selection" playlist's name in any interface language:
+/// it may have been made before a language change.
+fn is_library_selection(name: &str) -> bool {
+    name == LIBRARY_SELECTION
+        || [crate::i18n::Lang::En, crate::i18n::Lang::Tr]
+            .iter()
+            .any(|&l| crate::i18n::text_in(l, "playlist.library_selection") == name)
+}
 
 /// What to do with a node's tracks once they are known.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -333,7 +348,7 @@ impl Controller {
             .u
             .tree
             .selected_label()
-            .unwrap_or(LIBRARY_SELECTION)
+            .unwrap_or(library_selection_name())
             .to_string();
         self.tree_seq += 1;
         let seq = self.tree_seq;
@@ -380,7 +395,7 @@ impl Controller {
         self.want_stats(keys);
         let ids: Vec<u32> = tracks.into_iter().map(|t| self.m.store.upsert(t)).collect();
         let existing = self.m.playlists.iter().position(|p| {
-            p.name == LIBRARY_SELECTION && p.kind == crate::playlist::model::Kind::Normal
+            is_library_selection(&p.name) && p.kind == crate::playlist::model::Kind::Normal
         });
         match existing {
             Some(i) => {
@@ -391,7 +406,7 @@ impl Controller {
                 }
                 self.redraw_all();
             }
-            None => self.new_playlist(gfx, LIBRARY_SELECTION, ids),
+            None => self.new_playlist(gfx, library_selection_name(), ids),
         }
     }
 }

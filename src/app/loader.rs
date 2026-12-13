@@ -127,7 +127,7 @@ fn read_entry(
             return vec![t];
         }
         if !path.exists() && e.title.is_none() && e.duration_s.is_none() {
-            errors.push((e.location.clone(), "file not found".into()));
+            errors.push((e.location.clone(), crate::t!("error.file_not_found").into()));
         }
         return vec![stub()];
     }

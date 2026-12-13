@@ -1,0 +1,278 @@
+# Arayüz metinleri, Türkçe (README §18). Anahtarlar en.toml ile aynı; çoğul
+# biçim tek: `.other` (`.one` simetri için).
+
+[app]
+name = "Lorem"
+
+[common]
+ok = "Tamam"
+cancel = "İptal"
+apply = "Uygula"
+tracks.one = "{n} parça"
+tracks.other = "{n} parça"
+searching = "Aranıyor…"
+search = "Ara"
+save = "Kaydet"
+
+# Main window status bar and title (§6.3: the format itself is fixed).
+[status]
+stopped = "Durduruldu."
+paused = "(duraklatıldı)"
+tracks.one = "{count} parça"
+tracks.other = "{count} parça"
+
+# Layout A side panels and layout B right pane.
+[panel]
+no_album_art = "Albüm kapağı yok"
+
+# Lyrics panel (§13.4) and layout A's Lyrics window.
+[lyrics]
+title = "Şarkı sözleri"
+none = "Bu parça için şarkı sözü yok"
+instrumental = "Enstrümantal"
+synced = "eşzamanlı"
+embedded = "gömülü"
+cache = "önbellek"
+
+# Layout B library tree.
+[tree]
+no_matches = "Eşleşme yok"
+
+# Tag field names (tags::fields::STANDARD); tags keep the English names.
+[field]
+artist = "Sanatçı"
+title = "Başlık"
+album = "Albüm"
+date = "Tarih"
+genre = "Tür"
+track_number = "Parça no"
+total_tracks = "Toplam parça"
+album_artist = "Albüm sanatçısı"
+disc_number = "Disk no"
+total_discs = "Toplam disk"
+composer = "Besteci"
+comment = "Yorum"
+
+# Properties panel (layout A) and Properties › Details.
+[props]
+multiple = "«birden çok değer»"
+name = "Ad"
+value = "Değer"
+no_selection = "Seçili öğe yok"
+metadata = "Meta veriler"
+location = "Konum"
+general = "Genel"
+file_name = "Dosya adı"
+folder = "Klasör"
+file_size = "Dosya boyutu"
+duration = "Süre"
+sample_rate = "Örnekleme hızı"
+channels = "Kanal"
+bits_per_sample = "Örnek başına bit"
+bitrate = "Bit hızı"
+codec = "Kodek"
+encoding = "Kodlama"
+lossless = "kayıpsız"
+lossy = "kayıplı"
+
+# Properties window (§7.7, §11).
+[dialog.properties]
+title = "Özellikler"
+details = "Ayrıntılar"
+add_field = "Alan ekle"
+remove_field = "Alanı kaldır"
+tools = "Araçlar ▸"
+reading = "Etiketler okunuyor…"
+auto_track_number = "&Otomatik parça numarası"
+format_from_file_name = "Dosya adından &etiketle…"
+capitalize = "&Baş harfleri büyük yap"
+track_gain = "Parça kazancı"
+track_peak = "Parça tepe değeri"
+album_gain = "Albüm kazancı"
+album_peak = "Albüm tepe değeri"
+
+# Library search window (§7.7, §10.3; the query language stays English).
+[dialog.search]
+title = "Kitaplık araması"
+send = "Çalma listesine gönder"
+add = "Çalma listesine ekle"
+new = "Yeni çalma listesi"
+cue = "artist HAS lane AND year GREATER 2015"
+
+# Search lyrics window (§7.7, §13.2).
+[dialog.lyrics_search]
+title = "Şarkı sözü ara"
+artist = "Sanatçı:"
+title_label = "Başlık:"
+album = "Albüm:"
+duration = "Süre:"
+source = "Kaynak"
+synced = "Eşzamanlı"
+use = "Kullan"
+preview = "Önizleme"
+hint = "Bir başlık yazıp Ara'ya basın"
+no_results = "Sonuç yok"
+no_lyrics = "Şarkı sözü yok"
+
+# Edit lyrics window (§7.7).
+[dialog.lyrics_editor]
+title = "Şarkı sözlerini düzenle"
+
+# Add location window (§7.7).
+[dialog.location]
+title = "Konum ekle"
+url = "URL:"
+hint = "http:// veya https:// ile başlayan bir adres girin"
+
+# Playback speed window (§7.7).
+[dialog.speed]
+title = "Çalma hızı"
+speed = "Hız"
+
+# New autoplaylist window (§7.7, §10.3; the query and sort syntax stay English).
+[dialog.autoplaylist]
+title = "Yeni otomatik çalma listesi"
+query = "Sorgu:"
+sort = "Sıralama:"
+query_cue = "genre IS jazz AND rating GREATER 3"
+sort_cue = "album artist veya örneğin \"year desc\""
+
+# Equalizer window (§7.7, §8.1). Built-in preset names are stored in English and only shown translated.
+[dialog.equalizer]
+title = "Ekolayzer"
+enabled = "Etkin"
+preset = "Hazır ayar:"
+name_cue = "Hazır ayar adı"
+save_preset = "Hazır ayarı kaydet…"
+reset = "Sıfırla"
+preamp = "Ön kazanç"
+custom = "Özel"
+flat = "Düz"
+bass_boost = "Bas güçlendirme"
+treble_boost = "Tiz güçlendirme"
+vocal = "Vokal"
+
+# Format from file name window (§7.7, §11; the %field% pattern syntax stays English).
+[dialog.format]
+title = "Dosya adından etiketle"
+pattern = "Desen:"
+fields = "Alanlar"
+no_match = "(eşleşme yok)"
+
+# Preferences › Integrations page (§17.2, §16). The group titles are the services' names.
+[dialog.integrations]
+lastfm_check = "Last.fm'e scrobble gönder"
+lb_check = "Dinlemeleri ListenBrainz'e gönder"
+discord_check = "Çalan parçayı Discord'da göster"
+connect = "Bağlan"
+authorized = "Yetki verdim"
+disconnect = "Bağlantıyı kes"
+validate = "Doğrula"
+no_key = "API anahtarı ayarlanmamış"
+token_cue = "listenbrainz.org/settings adresinden"
+client_cue = "Discord uygulama kimliği"
+user_token = "Kullanıcı belirteci:"
+client_id = "İstemci kimliği:"
+not_connected = "Bağlı değil"
+requesting = "Last.fm'e bağlanılıyor…"
+authorizing = "Tarayıcıda erişime izin verin, sonra “Yetki verdim” düğmesine tıklayın"
+checking_authorization = "Yetki denetleniyor…"
+connected = "Bağlı"
+connected_as = "{user} olarak bağlı"
+lastfm_rejected = "Last.fm oturumu reddetti: yeniden bağlanın"
+checking = "Denetleniyor…"
+valid = "Geçerli belirteç"
+valid_for = "{user} için geçerli belirteç"
+invalid = "Geçersiz belirteç"
+lb_rejected = "ListenBrainz belirteci reddetti: belirteci denetleyin"
+
+# Radio browser window (§14.2, §7.7).
+[dialog.radio]
+title = "Radyo tarayıcısı"
+search_cue = "İstasyon adı"
+tag_cue = "Etiket"
+all_countries = "Tüm ülkeler"
+favorites = "Favoriler"
+top_clicks = "En çok tıklananlar"
+top_votes = "En çok oy alanlar"
+recent = "Son çalınanlar"
+clicks = "Tıklanma"
+votes = "Oy"
+order = "Sıra: {name}"
+country = "Ülke"
+tags = "Etiketler"
+stations.one = "{count} istasyon"
+stations.other = "{count} istasyon"
+menu_play = "&Çal"
+menu_add = "Geçerli çalma listesine &ekle"
+menu_favorite = "&Favorilere ekle"
+menu_unfavorite = "&Favorilerden kaldır"
+menu_homepage = "&Ana sayfayı aç"
+menu_copy_url = "Yayın adresini &kopyala"
+
+# Taskbar thumbnail buttons (§16) and the Explorer texts written when file types are registered (in the language of that moment).
+[shell]
+previous = "Önceki"
+play = "Çal"
+pause = "Duraklat"
+next = "Sonraki"
+file_type = "Lorem ses dosyası"
+play_in = "Lorem'de çal"
+enqueue_in = "Lorem'de sıraya ekle"
+
+# Update check (§16): status bar notice and Help › Check for updates… answers.
+[updater]
+notice = "Güncelleme var: v{version}"
+up_to_date = "Lorem v{version} güncel."
+available = "Lorem v{version} yayımlandı.\n\nSürüm sayfası açılsın mı?"
+failed = "Güncellemeler denetlenemiyor: {reason}"
+http_status = "GitHub HTTP {status} ile yanıt verdi"
+invalid_response = "GitHub'dan geçersiz yanıt"
+
+# Discord activity (§16).
+[presence]
+by_artist = "{artist} tarafından"
+
+# Playlists the program makes and names itself.
+[playlist]
+default = "Varsayılan"
+library_selection = "Kitaplık seçimi"
+radio = "Radyo"
+file_invalid = "playlists.toml geçersizdi ({reason}); yedek: playlists.toml.bak"
+
+# Tag writing messages (§11).
+[tags]
+queued = "Etiket güncellemesi sırada (dosya kullanımda)"
+cannot_write = "Etiketler yazılamıyor: {name} ({reason})"
+and_more = "{text} ve {count} dosya daha"
+
+# Radio messages (§14).
+[radio]
+hls_unsupported = "HLS yayınları desteklenmiyor"
+save_favorites_failed = "Favoriler kaydedilemiyor: {error}"
+clear_recent_failed = "Son çalınan istasyonlar temizlenemiyor: {error}"
+no_connection = "Bağlantı yok"
+service_offline = "Radio Browser: bağlantı yok"
+
+# Library messages (§10).
+[library]
+unknown_sort_field = "bilinmeyen sıralama alanı: {field}"
+database_unavailable = "Kitaplık veritabanı kullanılamıyor: {error}"
+add_folder_failed = "Klasör eklenemiyor: {error}"
+remove_folder_failed = "Klasör kaldırılamıyor: {error}"
+scan_failed = "Kitaplık taraması başarısız oldu: {error}"
+
+# Last.fm / ListenBrainz messages (§16).
+[scrobble]
+connected = "Last.fm'e bağlanıldı"
+connected_as = "Last.fm'e {user} olarak bağlanıldı"
+not_authorized = "Henüz yetki verilmedi: önce tarayıcıda erişime izin verin"
+connect_failed = "Bağlanılamadı: {message}"
+check_failed = "Belirteç denetlenemedi: {error}"
+rejected = "{message}. {service} hizmetine scrobble gönderimi durduruldu: bkz. Tercihler › Tümleştirmeler"
+offline = "Ağ bağlantısı yok"
+
+# Reasons inside other messages.
+[error]
+file_not_found = "dosya bulunamadı"
+not_measured = "ölçülmedi"

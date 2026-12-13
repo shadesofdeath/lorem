@@ -302,6 +302,73 @@ fn cmp_values(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// `folded` with every ASCII digit run written as the number of its significant
+/// digits (three digits) followed by them: plain string order of these keys is the
+/// order [`natural_cmp`] gives the folded texts, without folding both texts again on
+/// every comparison (a 150,000-track library sorts ~16,000 albums). `None` for a run
+/// of 1,000 significant digits or more.
+fn natural_key(folded: &str) -> Option<String> {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(folded.len() + 8);
+    let mut rest = folded;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        out.push_str(&rest[..start]);
+        let run = &rest[start..];
+        let len = run.find(|c: char| !c.is_ascii_digit()).unwrap_or(run.len());
+        let digits = run[..len].trim_start_matches('0');
+        if digits.len() > 999 {
+            return None;
+        }
+        // A digit run against any other character still compares like a digit: the
+        // key starts with one too.
+        let _ = write!(out, "{:03}{digits}", digits.len());
+        rest = &run[len..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Empty, [`natural_key`] of the folded text, raw text.
+type ValueKey<'a> = (bool, String, &'a str);
+
+/// Sort key of one grouping value, ordered like [`cmp_values`]: empty last, then
+/// natural order of the text folded as [`natural_cmp`] folds it, then the raw text
+/// (as it breaks ties).
+fn value_key(raw: &str) -> Option<ValueKey<'_>> {
+    let folded = crate::util::text::fold(raw);
+    Some((raw.is_empty(), natural_key(&folded)?, raw))
+}
+
+/// `entries` with a path, sorted level by level with [`cmp_values`] (a shorter path
+/// first when one is a prefix of the other).
+fn sorted_entries(entries: &[Entry]) -> Vec<&Entry> {
+    let mut sorted: Vec<&Entry> = entries.iter().filter(|e| !e.path.is_empty()).collect();
+    let keys: Option<Vec<Vec<ValueKey>>> = sorted
+        .iter()
+        .map(|e| e.path.iter().map(|v| value_key(v)).collect())
+        .collect();
+    match keys {
+        Some(keys) => {
+            // Keys computed once per entry (stable, like `sort_by`).
+            let mut order: Vec<usize> = (0..sorted.len()).collect();
+            order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
+            order.into_iter().map(|i| sorted[i]).collect()
+        }
+        None => {
+            sorted.sort_by(|a, b| {
+                for (x, y) in a.path.iter().zip(&b.path) {
+                    let o = cmp_values(x, y);
+                    if o.is_ne() {
+                        return o;
+                    }
+                }
+                a.path.len().cmp(&b.path.len())
+            });
+            sorted
+        }
+    }
+}
+
 /// Appends the Radio branch (README §14.3: favourites, then Browse…) to `nodes`;
 /// returns the Radio node.
 fn push_radio(nodes: &mut Vec<Node>, radio: &[(String, String)]) -> usize {
@@ -394,16 +461,7 @@ impl Tree {
 
     fn build(&mut self, entries: &[Entry], radio: &[(String, String)]) {
         let view = self.view;
-        let mut sorted: Vec<&Entry> = entries.iter().filter(|e| !e.path.is_empty()).collect();
-        sorted.sort_by(|a, b| {
-            for (x, y) in a.path.iter().zip(&b.path) {
-                let o = cmp_values(x, y);
-                if o.is_ne() {
-                    return o;
-                }
-            }
-            a.path.len().cmp(&b.path.len())
-        });
+        let sorted = sorted_entries(entries);
         let mut nodes = vec![Node {
             key: Key::All,
             label: "All Music".into(),
@@ -417,24 +475,31 @@ impl Tree {
             tracks: 0,
             library: true,
         }];
-        let mut index: HashMap<Key, usize> = HashMap::new();
+        // (parent node, folded value) → child: the node of a folded path, found without
+        // building the path for every level of every entry.
+        let mut index: HashMap<(usize, String), usize> = HashMap::new();
         for e in sorted {
             let mut parent = 0;
-            let mut folded_path = Vec::with_capacity(e.path.len());
             for (level, raw) in e.path.iter().enumerate() {
-                let label = if raw.trim().is_empty() {
-                    view.unknown(level).to_string()
-                } else {
-                    raw.clone()
-                };
-                folded_path.push(fold(raw.trim()));
-                let key = Key::Path(folded_path.clone());
-                let node = match index.get(&key) {
+                let at = (parent, fold(raw.trim()));
+                let node = match index.get(&at) {
                     Some(&n) => n,
                     None => {
                         let n = nodes.len();
+                        // The key is the folded path from the top (`Key::Path`),
+                        // allocated at its final length.
+                        let mut path = Vec::with_capacity(level + 1);
+                        if let Key::Path(p) = &nodes[parent].key {
+                            path.extend(p.iter().cloned());
+                        }
+                        path.push(at.1.clone());
+                        let label = if raw.trim().is_empty() {
+                            view.unknown(level).to_string()
+                        } else {
+                            raw.clone()
+                        };
                         nodes.push(Node {
-                            key: key.clone(),
+                            key: Key::Path(path),
                             folded: fold(&label),
                             label,
                             raw: raw.clone(),
@@ -447,7 +512,7 @@ impl Tree {
                             library: true,
                         });
                         nodes[parent].children.push(n);
-                        index.insert(key, n);
+                        index.insert(at, n);
                         n
                     }
                 };
@@ -887,6 +952,70 @@ mod tests {
                 format!("{}{}", "  ".repeat(r.level), r.label)
             })
             .collect()
+    }
+
+    #[test]
+    fn natural_keys_sort_like_natural_cmp() {
+        let values = [
+            "",
+            "0",
+            "00",
+            "007",
+            "7",
+            "07",
+            "10",
+            "9",
+            "a",
+            "A",
+            "a1",
+            "a01",
+            "a1b",
+            "a01c",
+            "a 1",
+            "a-1",
+            "a:1",
+            "a/1",
+            "a10",
+            "a9",
+            "a9b",
+            "Ä",
+            "ä1",
+            "İstanbul",
+            "ıstanbul",
+            "Istanbul",
+            "ß",
+            "ss",
+            "Track 2",
+            "Track 10",
+            "track 02",
+            "1999",
+            "2001",
+            "x\u{1F600}",
+            "12345678901234567890123",
+            "12345678901234567890124",
+            "9 b",
+            "10 a",
+        ];
+        for a in values {
+            for b in values {
+                let by_key = value_key(a).cmp(&value_key(b));
+                assert_eq!(by_key, cmp_values(a, b), "{a:?} vs {b:?}");
+            }
+        }
+        assert_eq!(
+            natural_key("cd 1 track 007").as_deref(),
+            Some("cd 0011 track 0017")
+        );
+        assert_eq!(natural_key(&"9".repeat(1000)), None);
+    }
+
+    #[test]
+    fn long_digit_runs_fall_back_to_the_comparator() {
+        let long = "1".repeat(1200);
+        let entries = vec![album(&long, "B", "", 1), album("2", "A", "", 1)];
+        let t = Tree::new(View::ArtistAlbum, &entries, &[]);
+        assert_eq!(t.row(1).map(|r| r.label), Some("2"));
+        assert_eq!(t.row(2).map(|r| r.label), Some(long.as_str()));
     }
 
     #[test]

@@ -4,6 +4,8 @@
 use std::cmp::Ordering;
 use std::fmt::Write as _;
 
+use crate::i18n::{self, Lang};
+
 /// Returns a case-insensitive comparison key for `s`.
 ///
 /// Every character is lowercased (Unicode), except that `I`, `İ`, `ı` and `i`
@@ -40,7 +42,16 @@ const SMALL_WORDS: [&str; 9] = ["a", "an", "the", "of", "in", "on", "and", "or",
 /// first or last word or open a sub-phrase: directly after `(`, `[` or `"`,
 /// or after `:`, `–`, `—` or a spaced ` - `. Words are separated by
 /// whitespace, and a new word also starts after `(`, `[`, `"` and `-`.
+///
+/// Letters are capitalized with the case rules of the interface language
+/// (§18: in Turkish `i` becomes `İ`); see [`title_case_in`].
 pub fn title_case(s: &str) -> String {
+    title_case_in(i18n::lang(), s)
+}
+
+/// [`title_case`] with the case rules of `lang` for the capitals. The small
+/// words are English and keep the English rules.
+pub fn title_case_in(lang: Lang, s: &str) -> String {
     let words = word_spans(s);
     let last = words.len().saturating_sub(1);
     let mut out = String::with_capacity(s.len());
@@ -54,7 +65,7 @@ pub fn title_case(s: &str) -> String {
         if small && i != 0 && i != last && !starts_phrase(before) {
             out.push_str(&word.to_lowercase());
         } else {
-            capitalize_into(word, &mut out);
+            capitalize_into(lang, word, &mut out);
         }
         cursor = end;
     }
@@ -105,12 +116,14 @@ fn starts_phrase(before: &str) -> bool {
         .is_some_and(|head| head.ends_with(char::is_whitespace))
 }
 
-/// Appends `word` with its first alphanumeric character uppercased if it is a letter.
-fn capitalize_into(word: &str, out: &mut String) {
+/// Appends `word` with its first alphanumeric character uppercased (with the
+/// case rules of `lang`) if it is a letter.
+fn capitalize_into(lang: Lang, word: &str, out: &mut String) {
     match word.char_indices().find(|(_, c)| c.is_alphanumeric()) {
         Some((i, c)) if c.is_alphabetic() => {
             out.push_str(word.get(..i).unwrap_or_default());
-            out.extend(c.to_uppercase());
+            let mut buf = [0u8; 4];
+            out.push_str(&i18n::to_upper_in(lang, c.encode_utf8(&mut buf)));
             out.push_str(word.get(i + c.len_utf8()..).unwrap_or_default());
         }
         _ => out.push_str(word),
@@ -272,6 +285,25 @@ mod tests {
         assert_eq!(title_case("an end on a high"), "An End on a High");
         assert_eq!(title_case("THE END OF THE WORLD"), "THE END of the WORLD");
         assert_eq!(title_case("Lights Of The City"), "Lights of the City");
+    }
+
+    #[test]
+    fn title_case_follows_the_language_case_rules() {
+        assert_eq!(
+            title_case_in(Lang::En, "istanbul ve izmir"),
+            "Istanbul Ve Izmir"
+        );
+        assert_eq!(
+            title_case_in(Lang::Tr, "istanbul ve izmir"),
+            "\u{130}stanbul Ve \u{130}zmir"
+        );
+        assert_eq!(title_case_in(Lang::Tr, "ılık rüzgâr"), "Ilık Rüzgâr");
+        // The English small words keep the English rules.
+        assert_eq!(title_case_in(Lang::Tr, "BACK IN BLACK"), "BACK in BLACK");
+        assert_eq!(
+            title_case_in(Lang::Tr, "lights of the city"),
+            "Lights of the City"
+        );
     }
 
     #[test]

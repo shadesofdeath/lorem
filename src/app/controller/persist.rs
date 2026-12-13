@@ -195,7 +195,7 @@ impl Controller {
                     playlists.push(p);
                 }
                 if playlists.is_empty() {
-                    playlists.push(Playlist::new("Default"));
+                    playlists.push(Playlist::new(crate::t!("playlist.default")));
                 }
                 self.m.active = saved.active.min(playlists.len() - 1);
                 self.m.playlists = playlists;
@@ -217,9 +217,7 @@ impl Controller {
             Err(reason) => {
                 let file = dir.join("playlists.toml");
                 let _ = std::fs::rename(&file, dir.join("playlists.toml.bak"));
-                Some(format!(
-                    "playlists.toml was invalid ({reason}); backup: playlists.toml.bak"
-                ))
+                Some(crate::t!("playlist.file_invalid", reason = reason))
             }
         }
     }

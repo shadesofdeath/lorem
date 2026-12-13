@@ -15,6 +15,7 @@ use crate::sys::d2d::{Align, BitmapTarget, Canvas, Gfx};
 use crate::sys::edit::Edit;
 use crate::sys::window::{self, Event, MouseButton, WindowId};
 use crate::sys::SysResult;
+use crate::t;
 use crate::ui::draw::Ctx;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, BUTTON_GAP, BUTTON_H, EDIT_H};
@@ -54,8 +55,29 @@ const VK_HOME: u32 = 0x24;
 const VK_UP: u32 = 0x26;
 const VK_DOWN: u32 = 0x28;
 
-const LABELS: [&str; 4] = ["Artist:", "Title:", "Album:", "Duration:"];
-const COLUMNS: [&str; 6] = ["Source", "Artist", "Title", "Album", "Duration", "Synced"];
+/// Artist:, Title:, Album:, Duration:. The dialog's texts are read when it lays
+/// out and paints (§18), so a language change shows after
+/// [`LyricsSearchDialog::relabel`].
+fn labels() -> [&'static str; 4] {
+    [
+        t!("dialog.lyrics_search.artist"),
+        t!("dialog.lyrics_search.title_label"),
+        t!("dialog.lyrics_search.album"),
+        t!("dialog.lyrics_search.duration"),
+    ]
+}
+
+/// Source, Artist, Title, Album, Duration, Synced.
+fn columns_text() -> [&'static str; 6] {
+    [
+        t!("dialog.lyrics_search.source"),
+        t!("field.artist"),
+        t!("field.title"),
+        t!("field.album"),
+        t!("props.duration"),
+        t!("dialog.lyrics_search.synced"),
+    ]
+}
 const COLUMN_ALIGN: [Align; 6] = [
     Align::Left,
     Align::Left,
@@ -64,16 +86,17 @@ const COLUMN_ALIGN: [Align; 6] = [
     Align::Right,
     Align::Center,
 ];
-const SEARCH: &str = "Search";
-const BUTTONS: [&str; 2] = ["Use", "Cancel"];
-const PREVIEW: &str = "Preview";
+fn search_label() -> &'static str {
+    t!("common.search")
+}
+
+/// Use, Cancel.
+fn button_labels() -> [&'static str; 2] {
+    [t!("dialog.lyrics_search.use"), t!("common.cancel")]
+}
+
 /// The only source the dialog searches.
 pub const SOURCE: &str = "LRCLIB";
-const HINT: &str = "Enter a title and press Search";
-const SEARCHING: &str = "Searching\u{2026}";
-const NO_RESULTS: &str = "No results";
-const INSTRUMENTAL: &str = "Instrumental";
-const NO_LYRICS: &str = "No lyrics";
 const CHECK: &str = "\u{2713}";
 
 /// What the fields start with (usually the selected track).
@@ -301,18 +324,53 @@ enum Pane {
     Preview,
 }
 
-/// Button widths (measured text) the layout needs.
+/// Widths from measured text the layout needs.
 #[derive(Copy, Clone, Debug)]
 struct Widths {
     search: i32,
     buttons: [i32; 2],
+    /// The field labels' column: [`LABEL_W`], wider for a label that does not
+    /// fit (a longer translation, §18).
+    label: i32,
+    /// Source, Duration and Synced: [`SOURCE_W`], [`DURATION_W`] and
+    /// [`SYNCED_W`], wider for a header text that does not fit.
+    fixed: [i32; 3],
 }
 
 impl Widths {
     fn measure(gfx: &Gfx, s: f32) -> Widths {
+        let text = |l: &str| gfx.measure(l, crate::ui::draw::font(s, crate::ui::draw::W_REGULAR));
+        // A width grows only when its text does not fit: the §7.7 layout stays.
+        let fit = |base: i32, label: &str, pad: i32| {
+            let w = text(label);
+            if w <= (base - pad) as f32 {
+                base
+            } else {
+                w.ceil() as i32 + pad
+            }
+        };
+        let label = labels()
+            .iter()
+            .map(|l| fit(px(LABEL_W, s), l, px(2, s)))
+            .max()
+            .unwrap_or(0)
+            .max(px(LABEL_W, s));
+        let cols = columns_text();
+        let cp = px(CELL_PAD, s);
         Widths {
-            search: controls::button_width(gfx, SEARCH, s),
-            buttons: BUTTONS.map(|b| controls::button_width(gfx, b, s)),
+            search: controls::button_width(gfx, search_label(), s),
+            buttons: button_labels().map(|b| controls::button_width(gfx, b, s)),
+            label: if label > px(LABEL_W, s) {
+                label + px(6, s)
+            } else {
+                label
+            },
+            fixed: [
+                fit(px(SOURCE_W, s), cols[0], 2 * cp),
+                // Right-aligned: the left padding is 2 (see `paint_list`).
+                fit(px(DURATION_W, s), cols[4], cp + px(2, s)),
+                fit(px(SYNCED_W, s), cols[5], 2 * cp),
+            ],
         }
     }
 }
@@ -339,9 +397,10 @@ struct Layout {
     buttons: [Rect; 2],
 }
 
-/// Column offsets and widths for a list `width` pixels wide.
-fn columns(width: i32, s: f32) -> [(i32, i32); 6] {
-    let (source, duration, synced) = (px(SOURCE_W, s), px(DURATION_W, s), px(SYNCED_W, s));
+/// Column offsets and widths for a list `width` pixels wide; `fixed` are the
+/// Source, Duration and Synced widths.
+fn columns(width: i32, fixed: [i32; 3]) -> [(i32, i32); 6] {
+    let [source, duration, synced] = fixed;
     let flex = (width - source - duration - synced).max(0);
     let (artist, title) = (flex * 3 / 10, flex * 4 / 10);
     let widths = [
@@ -364,7 +423,7 @@ fn columns(width: i32, s: f32) -> [(i32, i32); 6] {
 /// `lines` preview lines decide where scrollbars appear.
 fn compute_layout((w, h): (i32, i32), s: f32, rows: usize, lines: usize, bw: Widths) -> Layout {
     let pad = px(PAD, s);
-    let lw = px(LABEL_W, s);
+    let lw = bw.label;
     let eh = px(EDIT_H, s);
     let bh = px(BUTTON_H, s);
     let gap = px(BUTTON_GAP, s);
@@ -425,7 +484,7 @@ fn compute_layout((w, h): (i32, i32), s: f32, rows: usize, lines: usize, bw: Wid
         header,
         rows: body,
         sb,
-        cols: columns(body.w, s),
+        cols: columns(body.w, bw.fixed),
         preview,
         pheader,
         pbody,
@@ -454,14 +513,21 @@ pub struct LyricsSearchDialog {
 
 impl LyricsSearchDialog {
     pub fn open(owner: WindowId, env: &Env, init: SearchInit) -> Option<LyricsSearchDialog> {
-        let d = DialogWin::create(owner, "Search Lyrics", (640, 440), (640, 440), false, env.t)?;
+        let d = DialogWin::create(
+            owner,
+            t!("dialog.lyrics_search.title"),
+            (640, 440),
+            (640, 440),
+            false,
+            env.t,
+        )?;
         let mut dlg = LyricsSearchDialog {
             d,
             fields: Default::default(),
             m: Model::default(),
             preview: Preview::Empty,
-            search_btn: Buttons::new(&[SEARCH], None),
-            buttons: Buttons::new(&BUTTONS, Some(0)),
+            search_btn: Buttons::new(&[search_label()], None),
+            buttons: Buttons::new(&button_labels(), Some(0)),
             focus: Focus::Field(0),
             cues: false,
             scroll: 0,
@@ -514,6 +580,15 @@ impl LyricsSearchDialog {
             style_edit(e, self.d.win, env.t, s, env.t.control_bg);
         }
         self.d.retheme(env.t);
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the window title (a native text,
+    /// set at creation) and a new layout, since label, column and button widths
+    /// follow their texts. Also done by [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("dialog.lyrics_search.title"));
+        self.layout(env);
     }
 
     /// The answer to the [`Action::LyricsSearch`] numbered `seq`: the records
@@ -546,7 +621,9 @@ impl LyricsSearchDialog {
             preview_len(&self.preview),
             Widths::measure(env.gfx, s),
         );
+        self.search_btn.labels = vec![search_label()];
         self.search_btn.rects = vec![self.l.search];
+        self.buttons.labels = button_labels().to_vec();
         self.buttons.rects = self.l.buttons.to_vec();
         for (e, r) in self.fields.iter().zip(self.l.fields) {
             if let Some(e) = e {
@@ -733,7 +810,7 @@ impl LyricsSearchDialog {
         if !self.m.records.is_empty() {
             order.push(Focus::List);
         }
-        for i in 0..BUTTONS.len() {
+        for i in 0..self.buttons.labels.len() {
             if !self.buttons.disabled.get(i).copied().unwrap_or(false) {
                 order.push(Focus::Button(i));
             }
@@ -1046,8 +1123,9 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     let cx = Ctx::new(c, t, s);
     let l = &p.l;
     c.fill(Rect::new(0, 0, p.size.0, p.size.1), t.chrome_bg);
+    let texts = labels();
     for (i, (&label, &field)) in l.labels.iter().zip(l.fields.iter()).enumerate() {
-        cx.text(LABELS[i], label, t.text);
+        cx.text(texts[i], label, t.text);
         controls::draw_edit_frame(&cx, field, p.field_focus == Some(i));
         if let Some(text) = p.texts.map(|texts| texts[i]) {
             let er = controls::edit_child_rect(field, s);
@@ -1084,6 +1162,7 @@ fn paint_list(cx: &Ctx, p: &Paint) {
     let h = l.header;
     c.fill(h, t.header_bg);
     c.hline(h.x, h.bottom() - 1, h.w, t.line_header);
+    let columns = columns_text();
     for (i, &(x, w)) in l.cols.iter().enumerate() {
         let cr = Rect::new(h.x + x, h.y, w, h.h - 1);
         if i + 1 < l.cols.len() {
@@ -1096,14 +1175,16 @@ fn paint_list(cx: &Ctx, p: &Paint) {
             cp
         };
         let style = cx.style(t.text_header).align(COLUMN_ALIGN[i]);
-        c.text(COLUMNS[i], cr.inset(0, cp, 0, lead), &style);
+        c.text(columns[i], cr.inset(0, cp, 0, lead), &style);
     }
     let rows = l.rows;
     match p.state {
-        ListState::Idle => message(cx, rows, HINT),
-        ListState::Searching => message(cx, rows, SEARCHING),
+        ListState::Idle => message(cx, rows, t!("dialog.lyrics_search.hint")),
+        ListState::Searching => message(cx, rows, t!("common.searching")),
         ListState::Error(e) => message(cx, rows, e),
-        ListState::Done if p.records.is_empty() => message(cx, rows, NO_RESULTS),
+        ListState::Done if p.records.is_empty() => {
+            message(cx, rows, t!("dialog.lyrics_search.no_results"))
+        }
         ListState::Done => {
             let row_h = px(ROW_H, s);
             c.push_clip(rows);
@@ -1165,12 +1246,16 @@ fn paint_preview(cx: &Ctx, p: &Paint) {
     let h = l.pheader;
     c.fill(h, t.header_bg);
     c.hline(h.x, h.bottom() - 1, h.w, t.line_header);
-    cx.text(PREVIEW, h.inset(0, cp, 1, cp), t.text_header);
+    cx.text(
+        t!("dialog.lyrics_search.preview"),
+        h.inset(0, cp, 1, cp),
+        t.text_header,
+    );
     let body = l.pbody;
     match p.preview {
         Preview::Empty => {}
-        Preview::Instrumental => message(cx, body, INSTRUMENTAL),
-        Preview::NoLyrics => message(cx, body, NO_LYRICS),
+        Preview::Instrumental => message(cx, body, t!("lyrics.instrumental")),
+        Preview::NoLyrics => message(cx, body, t!("dialog.lyrics_search.no_lyrics")),
         Preview::Lines(lines) => {
             let lh = px(LINE_H, s);
             let (pad_x, pad_y) = (px(PREVIEW_PAD_X, s), px(PREVIEW_PAD_Y, s));
@@ -1220,9 +1305,9 @@ pub fn snapshot(
         preview_len(&preview),
         Widths::measure(gfx, scale),
     );
-    let mut search_btn = Buttons::new(&[SEARCH], None);
+    let mut search_btn = Buttons::new(&[search_label()], None);
     search_btn.rects = vec![l.search];
-    let mut buttons = Buttons::new(&BUTTONS, Some(0));
+    let mut buttons = Buttons::new(&button_labels(), Some(0));
     buttons.rects = l.buttons.to_vec();
     buttons.disabled = vec![m.sel.is_none(), false];
     let thumb = l.sb.and_then(|sb| {
@@ -1457,6 +1542,8 @@ mod tests {
         let bw = Widths {
             search: 75,
             buttons: [75, 75],
+            label: LABEL_W,
+            fixed: [SOURCE_W, DURATION_W, SYNCED_W],
         };
         let l = compute_layout((640, 440), 1.0, 3, 33, bw);
         assert_eq!(l.fields[0], Rect::new(68, 12, 246, 22));
@@ -1488,6 +1575,8 @@ mod tests {
             let bw = Widths {
                 search: px(75, s),
                 buttons: [px(75, s), px(75, s)],
+                label: px(LABEL_W, s),
+                fixed: [px(SOURCE_W, s), px(DURATION_W, s), px(SYNCED_W, s)],
             };
             for (rows, lines) in [(0, 0), (3, 33), (60, 200)] {
                 let l = compute_layout((w, h), s, rows, lines, bw);

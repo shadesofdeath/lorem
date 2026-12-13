@@ -7,7 +7,8 @@ use crate::app::tagger::Batch;
 use crate::library::track::TrackInfo;
 use std::sync::Arc;
 
-/// Status text while a write waits for its file to stop playing (§11).
+/// Status text while a write waits for its file to stop playing (§11), in
+/// English; the message shown is in the interface language (`tags.queued`).
 pub const QUEUED: &str = "Tag update queued (file in use)";
 
 /// Tracks whose tags live in their own file: not streams and not regions of a
@@ -16,15 +17,16 @@ pub fn taggable(t: &TrackInfo) -> bool {
     !t.is_stream() && t.subsong == 0 && t.start_ms == 0 && t.end_ms.is_none()
 }
 
-/// `Cannot write tags: <file> (<reason>)`, with the number of other failures.
+/// `Cannot write tags: <file> (<reason>)`, with the number of other failures
+/// (in the interface language, §18; the reason as the tag writer words it).
 fn cannot_write(errors: &[(String, String)]) -> Option<String> {
     let (path, reason) = errors.first()?;
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
-    let mut msg = format!("Cannot write tags: {name} ({reason})");
-    if errors.len() > 1 {
-        msg.push_str(&format!(" and {} more", errors.len() - 1));
-    }
-    Some(msg)
+    let msg = crate::t!("tags.cannot_write", name = name, reason = reason);
+    Some(match errors.len() - 1 {
+        0 => msg,
+        more => crate::t!("tags.and_more", text = msg, count = more),
+    })
 }
 
 impl Controller {
@@ -75,7 +77,7 @@ impl Controller {
             }
         }
         if queued {
-            self.message(QUEUED.to_string());
+            self.message(crate::t!("tags.queued").to_string());
         }
         if !now.is_empty() {
             self.fx.tag_writes.push(now);

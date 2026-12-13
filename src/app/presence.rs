@@ -108,7 +108,10 @@ pub fn activity_for(m: &Model, now_ms: i64) -> Option<Activity> {
         .then(|| now_ms.saturating_add(scaled(np.duration_ms.saturating_sub(np.position_ms))));
     Some(Activity {
         details: info.display_title(),
-        state: artist.map(|a| format!("by {a}")).unwrap_or_default(),
+        // "by Artist" in the interface language (§18).
+        state: artist
+            .map(|a| crate::t!("presence.by_artist", artist = a))
+            .unwrap_or_default(),
         start_ms,
         end_ms,
     })

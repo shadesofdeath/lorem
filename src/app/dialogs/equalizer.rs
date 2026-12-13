@@ -19,7 +19,7 @@
 use super::{style_edit, Action, Buttons, DialogMenu, DialogWin, Env};
 use crate::app::commands::Cmd;
 use crate::audio::dsp::eq::{builtin_presets, Preset, BAND_COUNT, MAX_GAIN_DB};
-use crate::config::eq_presets::{self, CUSTOM, MAX_NAME_CHARS};
+use crate::config::eq_presets::{self, MAX_NAME_CHARS};
 use crate::config::settings::DspSettings;
 use crate::geom::{px, Rect};
 use crate::sys::d2d::{Align, BitmapTarget, Canvas, Gfx};
@@ -34,6 +34,7 @@ use crate::ui::widgets::controls::{
 };
 use crate::ui::widgets::toolbar::ThumbState;
 use crate::util::text::natural_cmp;
+use crate::{i18n, t};
 
 /// Client size at 96 DPI (the window is not resizable).
 pub const CLIENT: (i32, i32) = (520, 250);
@@ -45,10 +46,19 @@ pub const STEP_DB: f32 = 0.5;
 pub const PAGE_DB: f32 = 3.0;
 /// Steps from one end of a slider to the other.
 const SLIDER_STEPS: u32 = (2.0 * MAX_GAIN_DB / STEP_DB) as u32;
-/// Slider labels: Preamp, then the bands (`audio::dsp::eq::BANDS_HZ`).
-pub const LABELS: [&str; SLIDERS] = [
-    "Preamp", "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
+/// Labels of the band sliders (`audio::dsp::eq::BANDS_HZ`); the first slider
+/// is Preamp (see [`slider_label`]).
+pub const BAND_LABELS: [&str; BAND_COUNT] = [
+    "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
 ];
+
+/// Label above slider `i`: Preamp, then the bands. Read at paint time (§18).
+fn slider_label(i: usize) -> &'static str {
+    match i.checked_sub(1) {
+        None => t!("dialog.equalizer.preamp"),
+        Some(b) => BAND_LABELS.get(b).copied().unwrap_or(""),
+    }
+}
 
 const PAD: i32 = 12;
 /// Space between the groups of the top row.
@@ -102,14 +112,45 @@ const VK_RIGHT: u32 = 0x27;
 const VK_DOWN: u32 = 0x28;
 const VK_F4: u32 = 0x73;
 
-const TITLE: &str = "Equalizer";
-const ENABLED: &str = "Enabled";
-const PRESET: &str = "Preset:";
-const NAME_CUE: &str = "Preset name";
+/// Name of the built-in Flat preset: a stored value (`[dsp] eq_preset`), shown
+/// translated (see [`preset_label`]).
 const FLAT: &str = "Flat";
-const BUTTONS: [&str; 2] = ["Save preset\u{2026}", "Reset"];
 const SAVE: usize = 0;
 const RESET: usize = 1;
+
+/// Save preset…, Reset. The window's texts are read when it lays out and
+/// paints (§18), so a language change shows after [`EqualizerDialog::relabel`].
+fn button_labels() -> [&'static str; 2] {
+    [
+        t!("dialog.equalizer.save_preset"),
+        t!("dialog.equalizer.reset"),
+    ]
+}
+
+/// How the combo and its list show preset `name`: the built-in presets and
+/// Custom in the interface language (§18); the stored names stay English and a
+/// user preset keeps its own name.
+fn preset_label(name: &str, builtin: bool) -> &str {
+    if !builtin {
+        return name;
+    }
+    match name {
+        "Flat" => t!("dialog.equalizer.flat"),
+        "Bass boost" => t!("dialog.equalizer.bass_boost"),
+        "Treble boost" => t!("dialog.equalizer.treble_boost"),
+        "Vocal" => t!("dialog.equalizer.vocal"),
+        other => other,
+    }
+}
+
+/// Keys of the names the combo shows for the built-in presets and Custom.
+const SHOWN_RESERVED: [&str; 5] = [
+    "dialog.equalizer.custom",
+    "dialog.equalizer.flat",
+    "dialog.equalizer.bass_boost",
+    "dialog.equalizer.treble_boost",
+    "dialog.equalizer.vocal",
+];
 
 /// The equalizer settings the window shows (the `[dsp]` keys).
 #[derive(Clone, Debug, PartialEq)]
@@ -208,10 +249,16 @@ pub fn format_db(db: f32) -> String {
 }
 
 /// The name a preset is saved under (cleaned), or `None` when it is empty or
-/// reserved (a built-in preset or `Custom`).
+/// reserved (a built-in preset or `Custom`, also as the combo shows them in
+/// any interface language, §18).
 pub fn valid_name(text: &str) -> Option<String> {
     let name = eq_presets::clean_name(text);
-    (!name.is_empty() && !eq_presets::is_reserved(&name)).then_some(name)
+    let shown = [i18n::Lang::En, i18n::Lang::Tr].iter().any(|&lang| {
+        SHOWN_RESERVED
+            .iter()
+            .any(|&k| eq_presets::same_name(i18n::text_in(lang, k), &name))
+    });
+    (!name.is_empty() && !eq_presets::is_reserved(&name) && !shown).then_some(name)
 }
 
 /// Preset picked by a key on the closed combo: Up / Left previous, Down /
@@ -291,9 +338,9 @@ impl Widths {
     fn measure(gfx: &Gfx, s: f32) -> Widths {
         let text = |t: &str| gfx.measure(t, font(s, W_REGULAR)).ceil() as i32;
         Widths {
-            enabled: text(ENABLED),
-            preset: text(PRESET),
-            buttons: BUTTONS.map(|b| controls::button_width(gfx, b, s)),
+            enabled: text(t!("dialog.equalizer.enabled")),
+            preset: text(t!("dialog.equalizer.preset")),
+            buttons: button_labels().map(|b| controls::button_width(gfx, b, s)),
         }
     }
 }
@@ -442,10 +489,12 @@ impl Model {
             .map_or("", |p| p.name.as_str())
     }
 
+    /// What the combo shows: the preset's name (a built-in one translated,
+    /// §18), or Custom.
     fn combo_text(&self) -> &str {
         match self.preset_name() {
-            "" => CUSTOM,
-            name => name,
+            "" => t!("dialog.equalizer.custom"),
+            name => preset_label(name, self.selected.is_some_and(|i| i < self.builtin)),
         }
     }
 
@@ -542,7 +591,7 @@ impl Model {
                 items.push(Item::sep());
             }
             // `&` marks mnemonics in menu labels.
-            let label = p.name.replace('&', "&&");
+            let label = preset_label(&p.name, i < self.builtin).replace('&', "&&");
             items.push(Item::cmd(&label, Cmd::EqPreset(id)).checked(self.selected == Some(i)));
         }
         Menu::new(items)
@@ -601,11 +650,18 @@ impl EqualizerDialog {
         state: EqState,
         user_presets: Vec<Preset>,
     ) -> Option<EqualizerDialog> {
-        let d = DialogWin::create(owner, TITLE, CLIENT, CLIENT, false, env.t)?;
+        let d = DialogWin::create(
+            owner,
+            t!("dialog.equalizer.title"),
+            CLIENT,
+            CLIENT,
+            false,
+            env.t,
+        )?;
         let mut dlg = EqualizerDialog {
             d,
             m: Model::new(&state, &user_presets),
-            buttons: Buttons::new(&BUTTONS, Some(SAVE)),
+            buttons: Buttons::new(&button_labels(), Some(SAVE)),
             focus: Focus::Enabled,
             cues: false,
             hot: Hot::None,
@@ -656,6 +712,19 @@ impl EqualizerDialog {
             m.win().invalidate();
         }
         self.d.retheme(env.t);
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the native texts set at creation
+    /// (window title, the name box's cue banner) and a new layout, since the
+    /// top row follows its texts. An open preset list keeps its labels until it
+    /// closes. Also done by [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("dialog.equalizer.title"));
+        if let Some(e) = &self.name_edit {
+            e.set_cue(t!("dialog.equalizer.name_cue"));
+        }
+        self.layout(env);
     }
 
     /// The settings shown.
@@ -687,6 +756,7 @@ impl EqualizerDialog {
     fn layout(&mut self, env: &Env) {
         let s = self.d.scale;
         self.l = compute_layout(s, Widths::measure(env.gfx, s));
+        self.buttons.labels = button_labels().to_vec();
         self.buttons.rects = self.l.buttons.to_vec();
         if let Some(e) = &self.name_edit {
             e.set_rect(controls::edit_child_rect(self.l.combo, s));
@@ -759,7 +829,7 @@ impl EqualizerDialog {
                 Ok(mut e) => {
                     style_edit(&mut e, self.d.win, env.t, s, env.t.control_bg);
                     e.set_limit(MAX_NAME_CHARS);
-                    e.set_cue(NAME_CUE);
+                    e.set_cue(t!("dialog.equalizer.name_cue"));
                     self.name_edit = Some(e);
                 }
                 Err(e) => {
@@ -859,7 +929,7 @@ impl EqualizerDialog {
     fn next_focus(&mut self, back: bool, out: &mut Vec<Action>) {
         self.cues = true;
         let mut order = vec![Focus::Enabled, Focus::Combo];
-        for b in 0..BUTTONS.len() {
+        for b in 0..self.buttons.labels.len() {
             if !self.buttons.disabled.get(b).copied().unwrap_or(false) {
                 order.push(Focus::Button(b));
             }
@@ -1270,7 +1340,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     controls::draw_checkbox(
         &cx,
         l.check,
-        ENABLED,
+        t!("dialog.equalizer.enabled"),
         CheckLook {
             checked: p.enabled,
             hover: p.hot == Hot::Enabled,
@@ -1278,7 +1348,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
             disabled: false,
         },
     );
-    cx.text(PRESET, l.preset_label, t.text);
+    cx.text(t!("dialog.equalizer.preset"), l.preset_label, t.text);
     match p.naming {
         Some(n) => {
             controls::draw_edit_frame(&cx, l.combo, n.focused);
@@ -1302,8 +1372,8 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     p.buttons.draw(&cx, p.button_focus);
     let label_style = cx.style(t.text).align(Align::Center);
     let value_style = cx.style(t.text).align(Align::Center).tnum(true);
-    for (i, label) in LABELS.iter().enumerate() {
-        c.text(label, l.labels[i], &label_style);
+    for i in 0..SLIDERS {
+        c.text(slider_label(i), l.labels[i], &label_style);
         let st = if p.drag == Some(i) {
             ThumbState::Drag
         } else if p.drag.is_none() && p.hot == Hot::Slider(i) {
@@ -1360,7 +1430,7 @@ pub fn snapshot(
     let (w, h) = (px(CLIENT.0, scale), px(CLIENT.1, scale));
     let m = Model::new(state, user);
     let l = compute_layout(scale, Widths::measure(gfx, scale));
-    let mut buttons = Buttons::new(&BUTTONS, Some(SAVE));
+    let mut buttons = Buttons::new(&button_labels(), Some(SAVE));
     buttons.rects = l.buttons.to_vec();
     buttons.disabled = vec![naming.is_some_and(|n| valid_name(n).is_none()), false];
     let p = Paint {
@@ -1391,6 +1461,7 @@ pub fn snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::eq_presets::CUSTOM;
 
     fn preset(name: &str, preamp_db: f32, bands_db: [f32; BAND_COUNT]) -> Preset {
         Preset {
@@ -1535,6 +1606,22 @@ mod tests {
         assert_eq!(valid_name("VOCAL"), None);
         assert_eq!(valid_name("Custom"), None);
         assert_eq!(valid_name("Flat 2"), Some("Flat 2".to_string()));
+        // The names the combo shows in another language are reserved too (§18).
+        for key in SHOWN_RESERVED {
+            let shown = i18n::text_in(i18n::Lang::Tr, key);
+            assert_eq!(valid_name(shown), None, "{shown}");
+        }
+    }
+
+    #[test]
+    fn only_builtin_presets_are_translated() {
+        // Tests run in English: the labels are the stored names.
+        assert_eq!(preset_label("Bass boost", true), "Bass boost");
+        assert_eq!(preset_label("Flat", false), "Flat");
+        assert_eq!(preset_label("Late night", true), "Late night");
+        for p in builtin_presets() {
+            assert_eq!(preset_label(&p.name, true), p.name);
+        }
     }
 
     #[test]

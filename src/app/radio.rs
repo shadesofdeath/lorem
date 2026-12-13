@@ -308,7 +308,10 @@ fn write(db: &Db, job: Job, send: &impl Fn(RadioEvent), clicks: &mut VecDeque<St
             };
             match r.and_then(|()| db.radio_favorites()) {
                 Ok(f) => send(RadioEvent::Favorites(f)),
-                Err(e) => send(RadioEvent::Failed(format!("Cannot save favorites: {e}"))),
+                Err(e) => send(RadioEvent::Failed(crate::t!(
+                    "radio.save_favorites_failed",
+                    error = e
+                ))),
             }
         }
         Job::Played { station, now } => {
@@ -376,7 +379,7 @@ impl<'a> Net<'a> {
         f: impl FnOnce(&Client<'a>) -> Result<T, browser::RadioError>,
     ) -> Result<T, String> {
         let Some(http) = self.http else {
-            return Err("No connection".to_string());
+            return Err(crate::t!("radio.no_connection").to_string());
         };
         let client = match self.client.take() {
             Some(c) => c,
@@ -407,10 +410,11 @@ impl<'a> Net<'a> {
     }
 }
 
-/// Short status-line text for a radio-browser failure.
+/// Short status-line text for a radio-browser failure: the service's name, then
+/// what went wrong (in the interface language when it is the connection, §18).
 fn short(e: &browser::RadioError) -> String {
     match e {
-        browser::RadioError::Net(_) => "Radio Browser: no connection".to_string(),
+        browser::RadioError::Net(_) => crate::t!("radio.service_offline").to_string(),
         other => format!("Radio Browser: {other}"),
     }
 }

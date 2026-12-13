@@ -12,6 +12,7 @@ use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
 use crate::sys::edit::Edit;
 use crate::sys::window::{self, Event, MouseButton, WindowId};
 use crate::sys::SysResult;
+use crate::t;
 use crate::ui::draw::Ctx;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, BUTTON_GAP, BUTTON_H};
@@ -30,7 +31,11 @@ const VK_TAB: u32 = 0x09;
 const VK_RETURN: u32 = 0x0D;
 const VK_ESCAPE: u32 = 0x1B;
 const VK_SPACE: u32 = 0x20;
-const BUTTONS: [&str; 2] = ["Save", "Cancel"];
+
+/// Save, Cancel; read at layout time (§18).
+fn button_labels() -> [&'static str; 2] {
+    [t!("common.save"), t!("common.cancel")]
+}
 /// Snapshot mode: line height of the 12 px EDIT font and the width of the
 /// EDIT's vertical scrollbar.
 const LINE_H: i32 = 16;
@@ -77,11 +82,18 @@ pub struct LyricsEditorDialog {
 impl LyricsEditorDialog {
     /// Opens the editor with `text` (any line ends).
     pub fn open(owner: WindowId, env: &Env, text: &str) -> Option<LyricsEditorDialog> {
-        let d = DialogWin::create(owner, "Edit Lyrics", SIZE, MIN_SIZE, true, env.t)?;
+        let d = DialogWin::create(
+            owner,
+            t!("dialog.lyrics_editor.title"),
+            SIZE,
+            MIN_SIZE,
+            true,
+            env.t,
+        )?;
         let mut dlg = LyricsEditorDialog {
             d,
             edit: None,
-            buttons: Buttons::new(&BUTTONS, Some(0)),
+            buttons: Buttons::new(&button_labels(), Some(0)),
             focus: Focus::Text,
             cues: false,
             frame: Rect::default(),
@@ -130,6 +142,15 @@ impl LyricsEditorDialog {
             style_edit(e, self.d.win, env.t, s, env.t.surface);
         }
         self.d.retheme(env.t);
+        self.relabel(env);
+    }
+
+    /// The interface language changed (§18): the window title (a native text,
+    /// set at creation) and the buttons, whose widths follow their labels. Also
+    /// done by [`Self::retheme`].
+    pub fn relabel(&mut self, env: &Env) {
+        self.d.win.set_title(t!("dialog.lyrics_editor.title"));
+        self.layout(env);
     }
 
     /// The text as it is now (LF line ends).
@@ -142,9 +163,11 @@ impl LyricsEditorDialog {
 
     fn layout(&mut self, env: &Env) {
         let s = self.d.scale;
-        let widths = BUTTONS.map(|b| controls::button_width(env.gfx, b, s));
+        let labels = button_labels();
+        let widths = labels.map(|b| controls::button_width(env.gfx, b, s));
         let (frame, buttons) = compute_layout((self.d.w, self.d.h), s, widths);
         self.frame = frame;
+        self.buttons.labels = labels.to_vec();
         self.buttons.rects = buttons.to_vec();
         if let Some(e) = &self.edit {
             e.set_rect(controls::edit_inner(frame));
@@ -396,9 +419,9 @@ fn paint_text(cx: &Ctx, area: Rect, text: &str) {
 /// Snapshot mode (`--dialog lyrics-editor`, §20.2): `text` in the focused box.
 pub fn snapshot(gfx: &Gfx, t: &Tokens, scale: f32, text: &str) -> SysResult<BitmapTarget> {
     let (w, h) = (px(SIZE.0, scale), px(SIZE.1, scale));
-    let widths = BUTTONS.map(|b| controls::button_width(gfx, b, scale));
+    let widths = button_labels().map(|b| controls::button_width(gfx, b, scale));
     let (frame, rects) = compute_layout((w, h), scale, widths);
-    let mut buttons = Buttons::new(&BUTTONS, Some(0));
+    let mut buttons = Buttons::new(&button_labels(), Some(0));
     buttons.rects = rects.to_vec();
     let p = Paint {
         frame,

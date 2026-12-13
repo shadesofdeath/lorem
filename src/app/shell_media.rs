@@ -446,17 +446,18 @@ impl IconSet {
         })
     }
 
+    /// The buttons with their tooltips in the interface language (§18).
     fn buttons(&self, t: Thumbs) -> [ThumbButton<'_>; 3] {
         let (icon, tip) = if t.shows_pause {
-            (&self.pause, "Pause")
+            (&self.pause, crate::t!("shell.pause"))
         } else {
-            (&self.play, "Play")
+            (&self.play, crate::t!("shell.play"))
         };
         [
             ThumbButton {
                 id: THUMB_PREVIOUS.into(),
                 icon: &self.previous,
-                tip: "Previous",
+                tip: crate::t!("shell.previous"),
                 enabled: t.previous,
             },
             ThumbButton {
@@ -468,7 +469,7 @@ impl IconSet {
             ThumbButton {
                 id: THUMB_NEXT.into(),
                 icon: &self.next,
-                tip: "Next",
+                tip: crate::t!("shell.next"),
                 enabled: t.next,
             },
         ]
@@ -676,6 +677,14 @@ impl TaskbarSync {
         Ok(())
     }
 
+    /// The interface language changed: the tooltips again.
+    fn relabel(&mut self) -> SysResult<()> {
+        if let (true, Some(icons), Some(t)) = (self.ready, &self.icons, self.thumbs) {
+            self.bar.update_buttons(&icons.buttons(t))?;
+        }
+        Ok(())
+    }
+
     fn sync(&mut self, m: &Model) -> SysResult<()> {
         if !self.ready {
             return Ok(());
@@ -818,6 +827,14 @@ impl ShellMedia {
 
     pub fn dpi_changed(&mut self, gfx: &Gfx, dpi: u32) {
         self.restyle(gfx, dpi);
+    }
+
+    /// The interface language changed (§18): the thumbnail buttons' tooltips.
+    pub fn relabel(&mut self) {
+        if let Some(t) = self.taskbar.as_mut() {
+            let r = t.relabel();
+            report(&mut self.taskbar_failed, "taskbar", r);
+        }
     }
 
     fn restyle(&mut self, gfx: &Gfx, dpi: u32) {
