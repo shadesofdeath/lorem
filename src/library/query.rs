@@ -170,32 +170,40 @@ impl QueryError {
     }
 }
 
+/// The message in the current language. Keywords (`NOT`, `HAS`, `LAST`…) and field
+/// names are the query language's and stay as they are.
 impl fmt::Display for QueryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnclosedQuote { pos } => write!(f, "unclosed quote at position {pos}"),
-            Self::UnclosedParen { pos } => write!(f, "unclosed parenthesis at position {pos}"),
-            Self::UnmatchedParen { pos } => write!(f, "unmatched ')' at position {pos}"),
-            Self::EmptyParens { pos } => write!(f, "empty parentheses at position {pos}"),
+        let text = match self {
+            Self::UnclosedQuote { pos } => crate::t!("query.unclosed_quote", pos = pos),
+            Self::UnclosedParen { pos } => crate::t!("query.unclosed_paren", pos = pos),
+            Self::UnmatchedParen { pos } => crate::t!("query.unmatched_paren", pos = pos),
+            Self::EmptyParens { pos } => crate::t!("query.empty_parens", pos = pos),
             Self::DanglingOperator { op: "NOT", pos } => {
-                write!(f, "NOT at position {pos} needs a term after it")
+                crate::t!("query.not_needs_term", pos = pos)
             }
             Self::DanglingOperator { op, pos } => {
-                write!(f, "{op} at position {pos} needs a term on both sides")
+                crate::t!("query.needs_both_sides", op = op, pos = pos)
             }
-            Self::MissingValue { op, pos } => write!(f, "{op} at position {pos} needs a value"),
+            Self::MissingValue { op, pos } => crate::t!("query.needs_value", op = op, pos = pos),
             Self::ExpectedNumber { field, pos } => {
-                write!(f, "{field} needs a number at position {pos}")
+                crate::t!("query.needs_number", field = field, pos = pos)
             }
             Self::InvalidOperator { field, op, pos } => {
-                write!(f, "{op} cannot be used with {field} at position {pos}")
+                crate::t!("query.invalid_operator", op = op, field = field, pos = pos)
             }
             Self::ExpectedKeyword { expected, pos } => {
-                write!(f, "expected {expected} at position {pos}")
+                let expected = match *expected {
+                    "a search term" => crate::t!("query.a_search_term"),
+                    "DAYS or WEEKS" => crate::t!("query.days_or_weeks"),
+                    keyword => keyword,
+                };
+                crate::t!("query.expected", expected = expected, pos = pos)
             }
-            Self::NumberOutOfRange { pos } => write!(f, "number out of range at position {pos}"),
-            Self::TooComplex { pos } => write!(f, "query too complex at position {pos}"),
-        }
+            Self::NumberOutOfRange { pos } => crate::t!("query.number_out_of_range", pos = pos),
+            Self::TooComplex { pos } => crate::t!("query.too_complex", pos = pos),
+        };
+        f.write_str(&text)
     }
 }
 
@@ -262,6 +270,18 @@ pub fn order_by(field: &str, descending: bool) -> Option<String> {
     Some(format!("{key} {dir}, {TIE_BREAK}"))
 }
 
+/// The column expression [`order_by`] sorts `field` by and whether it is compared
+/// folded (text fields: [`fold`] of the value, NULL first) rather than as stored;
+/// `None` for `random` and unknown fields. Lets the database sort large results
+/// outside SQL with the same order (see `Db::search_ids`).
+pub fn sort_column(field: &str) -> Option<(&'static str, bool)> {
+    if normalize_name(field) == "random" {
+        return None;
+    }
+    let f = Field::lookup(field)?;
+    Some((f.sql(), f.kind() == Kind::Text))
+}
+
 /// Whether [`order_by`] for `field` references the stats table `s`.
 pub fn sort_uses_stats(field: &str) -> bool {
     Field::lookup(field).is_some_and(Field::uses_stats)
@@ -301,6 +321,16 @@ pub fn fold(s: &str) -> String {
         after_i = false;
     }
     out
+}
+
+/// [`fold`] of `s` appended to `out` (sorting folds every value of a large result
+/// into one buffer instead of one string each).
+pub fn fold_into(s: &str, out: &mut Vec<u8>) {
+    if s.is_ascii() {
+        out.extend(s.bytes().map(|b| b.to_ascii_lowercase()));
+    } else {
+        out.extend_from_slice(fold(s).as_bytes());
+    }
 }
 
 /// The file-name part of a Windows path: the text after the last `\` or

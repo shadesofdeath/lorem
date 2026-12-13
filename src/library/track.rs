@@ -75,16 +75,21 @@ impl TrackInfo {
     /// Title, or the file name without extension when untagged (the whole address
     /// for an untitled stream).
     pub fn display_title(&self) -> String {
+        self.title_or_file_name().to_string()
+    }
+
+    /// [`TrackInfo::display_title`] without a copy.
+    pub fn title_or_file_name(&self) -> &str {
         if !self.title.is_empty() {
-            return self.title.clone();
+            return &self.title;
         }
         if self.is_stream() {
-            return self.path.clone();
+            return &self.path;
         }
         let f = self.file_name();
         match f.rfind('.') {
-            Some(i) if i > 0 && !self.is_stream() => f[..i].to_string(),
-            _ => f.to_string(),
+            Some(i) if i > 0 => &f[..i],
+            _ => f,
         }
     }
 
@@ -146,6 +151,93 @@ impl TrackInfo {
 
 pub use crate::util::text::format_duration;
 
+/// A name [`TrackInfo::field`] knows, resolved once. Group headers compare
+/// neighbouring tracks by the fields their format uses and format only where those
+/// differ (a 150,000-track playlist has ~16,000 headers).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldId {
+    Title,
+    Artist,
+    AlbumArtist,
+    Album,
+    Date,
+    Genre,
+    Comment,
+    TrackNo,
+    TrackTotal,
+    DiscNo,
+    DiscTotal,
+    Codec,
+    Bitrate,
+    SampleRate,
+    Channels,
+    Duration,
+    FileName,
+    Path,
+    Rating,
+    PlayCount,
+    /// Any other name, compared through [`TrackInfo::field`] itself.
+    Other(String),
+}
+
+impl FieldId {
+    /// The field of a lowercase name as [`TrackInfo::field`] takes it.
+    pub fn of(name: &str) -> FieldId {
+        match name {
+            "title" => FieldId::Title,
+            "artist" => FieldId::Artist,
+            "album artist" | "albumartist" => FieldId::AlbumArtist,
+            "album" => FieldId::Album,
+            "date" | "year" => FieldId::Date,
+            "genre" => FieldId::Genre,
+            "comment" => FieldId::Comment,
+            "tracknumber" | "track" => FieldId::TrackNo,
+            "totaltracks" => FieldId::TrackTotal,
+            "discnumber" | "disc" => FieldId::DiscNo,
+            "totaldiscs" => FieldId::DiscTotal,
+            "codec" => FieldId::Codec,
+            "bitrate" => FieldId::Bitrate,
+            "samplerate" => FieldId::SampleRate,
+            "channels" => FieldId::Channels,
+            "length" | "duration" => FieldId::Duration,
+            "filename" => FieldId::FileName,
+            "path" => FieldId::Path,
+            "rating" => FieldId::Rating,
+            "playcount" => FieldId::PlayCount,
+            other => FieldId::Other(other.to_string()),
+        }
+    }
+
+    /// Whether `a` and `b` give the same [`TrackInfo::field`] value; without
+    /// copying text, except for [`FieldId::Other`].
+    pub fn same(&self, a: &TrackInfo, b: &TrackInfo) -> bool {
+        match self {
+            FieldId::Title => a.title_or_file_name() == b.title_or_file_name(),
+            FieldId::Artist => a.artist == b.artist,
+            FieldId::AlbumArtist => a.album_artist_or_artist() == b.album_artist_or_artist(),
+            FieldId::Album => a.album == b.album,
+            FieldId::Date => a.date == b.date,
+            FieldId::Genre => a.genre == b.genre,
+            FieldId::Comment => a.comment == b.comment,
+            FieldId::TrackNo => a.track_no == b.track_no,
+            FieldId::TrackTotal => a.track_total == b.track_total,
+            FieldId::DiscNo => a.disc_no == b.disc_no,
+            FieldId::DiscTotal => a.disc_total == b.disc_total,
+            FieldId::Codec => a.codec == b.codec,
+            FieldId::Bitrate => a.bitrate == b.bitrate,
+            FieldId::SampleRate => a.samplerate == b.samplerate,
+            FieldId::Channels => a.channels == b.channels,
+            // Shown in whole seconds.
+            FieldId::Duration => a.duration_ms / 1000 == b.duration_ms / 1000,
+            FieldId::FileName => a.file_name() == b.file_name(),
+            FieldId::Path => a.path == b.path,
+            FieldId::Rating => a.rating == b.rating,
+            FieldId::PlayCount => a.play_count == b.play_count,
+            FieldId::Other(name) => a.field(name) == b.field(name),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +261,131 @@ mod tests {
         };
         assert!(r.is_stream());
         assert_eq!(r.display_title(), "https://stream.example/live");
+        assert_eq!(r.title_or_file_name(), "https://stream.example/live");
+        let dotless = TrackInfo {
+            path: "C:\\Music\\.hidden".into(),
+            ..Default::default()
+        };
+        assert_eq!(dotless.display_title(), ".hidden");
+    }
+
+    #[test]
+    fn same_fields_mean_same_values() {
+        let names = [
+            "title",
+            "artist",
+            "album artist",
+            "albumartist",
+            "album",
+            "date",
+            "year",
+            "genre",
+            "comment",
+            "tracknumber",
+            "track",
+            "totaltracks",
+            "discnumber",
+            "disc",
+            "totaldiscs",
+            "codec",
+            "bitrate",
+            "samplerate",
+            "channels",
+            "length",
+            "duration",
+            "filename",
+            "path",
+            "rating",
+            "playcount",
+            "composer",
+            "",
+        ];
+        let base = TrackInfo {
+            path: "C:\\M\\A\\01 One.flac".into(),
+            title: "One".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            date: "2001".into(),
+            genre: "Rock".into(),
+            comment: "c".into(),
+            track_no: 1,
+            track_total: 9,
+            disc_no: 1,
+            disc_total: 2,
+            duration_ms: 61_500,
+            codec: "FLAC".into(),
+            bitrate: 900,
+            samplerate: 44_100,
+            channels: 2,
+            rating: 3,
+            play_count: 4,
+            ..Default::default()
+        };
+        // Each variant changes something; `same` may only say yes for equal values.
+        let variants = [
+            base.clone(),
+            TrackInfo {
+                title: String::new(),
+                ..base.clone()
+            },
+            TrackInfo {
+                path: "C:\\M\\B\\01 One.flac".into(),
+                ..base.clone()
+            },
+            TrackInfo {
+                path: "C:\\M\\A\\02 Two.mp3".into(),
+                title: String::new(),
+                ..base.clone()
+            },
+            TrackInfo {
+                album_artist: "Artist".into(),
+                ..base.clone()
+            },
+            TrackInfo {
+                album_artist: "Other".into(),
+                ..base.clone()
+            },
+            TrackInfo {
+                artist: "Other".into(),
+                ..base.clone()
+            },
+            TrackInfo {
+                duration_ms: 61_999,
+                ..base.clone()
+            },
+            TrackInfo {
+                duration_ms: 62_000,
+                ..base.clone()
+            },
+            TrackInfo {
+                track_no: 2,
+                disc_no: 0,
+                rating: 0,
+                play_count: 0,
+                ..base.clone()
+            },
+            TrackInfo {
+                codec: "MP3".into(),
+                bitrate: 320,
+                samplerate: 48_000,
+                channels: 1,
+                ..base.clone()
+            },
+            TrackInfo {
+                date: String::new(),
+                genre: " ".into(),
+                comment: String::new(),
+                ..base.clone()
+            },
+        ];
+        for name in names {
+            let id = FieldId::of(name);
+            for a in &variants {
+                for b in &variants {
+                    assert_eq!(id.same(a, b), a.field(name) == b.field(name), "{name}");
+                }
+            }
+        }
+        assert_eq!(FieldId::of("composer"), FieldId::Other("composer".into()));
     }
 }

@@ -2,7 +2,7 @@
 
 use crate::app::model::{Model, PlayStatus};
 use crate::geom::{px, Color, Rect};
-use crate::library::track::{format_duration, TrackInfo};
+use crate::library::track::TrackInfo;
 use crate::playlist::groups::{RowAt, Span};
 use crate::sys::d2d::{Align, PixelImage};
 use crate::ui::draw::{Ctx, W_REGULAR, W_SEMIBOLD};
@@ -48,26 +48,27 @@ impl Col {
         Col::Path,
     ];
 
+    /// Header text in the current language (`#` is the same everywhere).
     pub fn label(self) -> &'static str {
         match self {
             Col::Mark => "",
             Col::Number => "#",
-            Col::Title => "Title",
-            Col::Artist => "Artist",
-            Col::Album => "Album",
-            Col::Duration => "Duration",
-            Col::AlbumArtist => "Album artist",
-            Col::Date => "Date",
-            Col::Genre => "Genre",
-            Col::Disc => "Disc",
-            Col::Codec => "Codec",
-            Col::Bitrate => "Bitrate",
-            Col::SampleRate => "Sample rate",
-            Col::Rating => "Rating",
-            Col::PlayCount => "Play count",
-            Col::LastPlayed => "Last played",
-            Col::FileName => "File name",
-            Col::Path => "Path",
+            Col::Title => crate::t!("list.col_title"),
+            Col::Artist => crate::t!("list.col_artist"),
+            Col::Album => crate::t!("list.col_album"),
+            Col::Duration => crate::t!("list.col_duration"),
+            Col::AlbumArtist => crate::t!("list.col_album_artist"),
+            Col::Date => crate::t!("list.col_date"),
+            Col::Genre => crate::t!("list.col_genre"),
+            Col::Disc => crate::t!("list.col_disc"),
+            Col::Codec => crate::t!("list.col_codec"),
+            Col::Bitrate => crate::t!("list.col_bitrate"),
+            Col::SampleRate => crate::t!("list.col_sample_rate"),
+            Col::Rating => crate::t!("list.col_rating"),
+            Col::PlayCount => crate::t!("list.col_play_count"),
+            Col::LastPlayed => crate::t!("list.col_last_played"),
+            Col::FileName => crate::t!("list.col_file_name"),
+            Col::Path => crate::t!("list.col_path"),
         }
     }
 
@@ -377,56 +378,96 @@ fn row_colors(cx: &Ctx, v: &ListView, selected: bool, playing: bool, hover: bool
 
 /// Cell text of a track column.
 pub fn cell_text(col: Col, t: &TrackInfo) -> String {
-    let num = |n: u32| if n == 0 { String::new() } else { n.to_string() };
+    let mut buf = String::new();
+    cell_str(col, t, &mut buf).to_string()
+}
+
+/// [`cell_text`] without allocating: the text is the track's own field, or written
+/// into `buf` (numbers, durations, stars, dates), which one row after another reuse.
+pub fn cell_str<'a>(col: Col, t: &'a TrackInfo, buf: &'a mut String) -> &'a str {
+    use std::fmt::Write;
+    buf.clear();
+    let num = |buf: &'a mut String, n: u32| -> &'a str {
+        if n != 0 {
+            let _ = write!(buf, "{n}");
+        }
+        buf.as_str()
+    };
     match col {
-        Col::Mark => String::new(),
-        Col::Number => num(t.track_no),
-        Col::Title => t.display_title(),
-        Col::Artist => t.artist.clone(),
-        Col::Album => t.album.clone(),
+        Col::Mark => "",
+        Col::Number => num(buf, t.track_no),
+        Col::Title => t.title_or_file_name(),
+        Col::Artist => &t.artist,
+        Col::Album => &t.album,
         Col::Duration => {
             if t.is_stream() || t.duration_ms == 0 {
-                "\u{2014}".to_string()
+                "\u{2014}"
             } else {
-                format_duration(t.duration_ms)
+                push_duration(buf, t.duration_ms);
+                buf.as_str()
             }
         }
-        Col::AlbumArtist => t.album_artist_or_artist().to_string(),
-        Col::Date => t.date.clone(),
-        Col::Genre => t.genre.clone(),
-        Col::Disc => num(t.disc_no),
-        Col::Codec => t.codec.clone(),
-        Col::Bitrate => num(t.bitrate),
-        Col::SampleRate => num(t.samplerate),
-        Col::Rating => rating_stars(t.rating),
-        Col::PlayCount => {
-            if t.play_count == 0 {
-                String::new()
-            } else {
-                t.play_count.to_string()
-            }
+        Col::AlbumArtist => t.album_artist_or_artist(),
+        Col::Date => &t.date,
+        Col::Genre => &t.genre,
+        Col::Disc => num(buf, t.disc_no),
+        Col::Codec => &t.codec,
+        Col::Bitrate => num(buf, t.bitrate),
+        Col::SampleRate => num(buf, t.samplerate),
+        Col::Rating => {
+            push_stars(buf, t.rating);
+            buf.as_str()
         }
-        Col::LastPlayed => format_unix_date(t.last_played),
-        Col::FileName => t.file_name().to_string(),
-        Col::Path => t.path.clone(),
+        Col::PlayCount => num(buf, t.play_count),
+        Col::LastPlayed => {
+            push_unix_date(buf, t.last_played);
+            buf.as_str()
+        }
+        Col::FileName => t.file_name(),
+        Col::Path => &t.path,
     }
+}
+
+/// [`format_duration`] appended to `out`.
+fn push_duration(out: &mut String, ms: u64) {
+    use std::fmt::Write;
+    let total = ms / 1000;
+    let (hours, minutes, seconds) = (total / 3600, (total / 60) % 60, total % 60);
+    let _ = if hours > 0 {
+        write!(out, "{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        write!(out, "{minutes}:{seconds:02}")
+    };
 }
 
 /// `★★★☆☆` (U+2605 / U+2606); empty when unrated.
 pub fn rating_stars(r: u8) -> String {
+    let mut s = String::new();
+    push_stars(&mut s, r);
+    s
+}
+
+fn push_stars(out: &mut String, r: u8) {
     if r == 0 {
-        return String::new();
+        return;
     }
     let r = r.min(5) as usize;
-    let mut s = "\u{2605}".repeat(r);
-    s.push_str(&"\u{2606}".repeat(5 - r));
-    s
+    for i in 0..5 {
+        out.push(if i < r { '\u{2605}' } else { '\u{2606}' });
+    }
 }
 
 /// `YYYY-MM-DD HH:MM` (UTC) or empty.
 pub fn format_unix_date(ts: i64) -> String {
+    let mut s = String::new();
+    push_unix_date(&mut s, ts);
+    s
+}
+
+fn push_unix_date(out: &mut String, ts: i64) {
+    use std::fmt::Write;
     if ts <= 0 {
-        return String::new();
+        return;
     }
     let days = ts.div_euclid(86_400);
     let secs = ts.rem_euclid(86_400);
@@ -441,11 +482,12 @@ pub fn format_unix_date(ts: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!(
+    let _ = write!(
+        out,
         "{y:04}-{m:02}-{d:02} {:02}:{:02}",
         secs / 3600,
         (secs / 60) % 60
-    )
+    );
 }
 
 /// Draws the rows area (and the empty-playlist hint) of the active playlist.
@@ -463,6 +505,8 @@ pub fn draw_rows(cx: &Ctx, rows: Rect, v: &ListView) {
     let scroll = p.scroll_y.max(0) as u64;
     let header_cols = layout_columns(Rect::new(rows.x, rows.y, rows.w, 0), v.cols, cx.s);
     let pad = cx.px(6);
+    // Cell texts that are not a track field (numbers, times) go through one buffer.
+    let mut buf = String::new();
     cx.c.push_clip(rows);
     for vr in groups.visible(scroll, scroll + rows.h as u64) {
         let y = rows.y + (vr.y as i64 - scroll as i64) as i32;
@@ -479,7 +523,7 @@ pub fn draw_rows(cx: &Ctx, rows: Rect, v: &ListView) {
             }
             RowAt::Item(i) => {
                 let r = Rect::new(rows.x, y, rows.w, groups.row_h as i32);
-                draw_item(cx, r, v, i, &header_cols, pad);
+                draw_item(cx, r, v, i, &header_cols, pad, &mut buf);
             }
         }
     }
@@ -503,12 +547,12 @@ fn draw_empty_hint(cx: &Ctx, rows: Rect) {
     let r1 = Rect::new(rows.x, top, rows.w, line);
     let r2 = Rect::new(rows.x, top + line + gap, rows.w, line);
     cx.c.text(
-        "This playlist is empty",
+        crate::t!("list.empty"),
         r1,
         &cx.style_w(t.text, W_SEMIBOLD).align(Align::Center),
     );
     cx.c.text(
-        "Drag files here, or use File \u{203A} Add files\u{2026} (Ctrl+O)",
+        crate::t!("list.empty_hint"),
         r2,
         &cx.style(t.text_secondary).align(Align::Center),
     );
@@ -568,32 +612,40 @@ fn draw_group_b(cx: &Ctx, r: Rect, v: &ListView, span: &Span, title: Option<&Str
             .filter_map(|id| v.model.track(*id))
             .map(|t| t.duration_ms)
             .sum();
-        let n = span.len;
-        let mut parts: Vec<String> = Vec::new();
-        if !first.genre.is_empty() {
-            parts.push(first.genre.clone());
+        // `genre · codec · N tracks · m:ss`, the empty ones left out.
+        let mut line = String::with_capacity(64);
+        for part in [first.genre.as_str(), first.codec.as_str()] {
+            if !part.is_empty() {
+                line.push_str(part);
+                line.push_str(" \u{00B7} ");
+            }
         }
-        if !first.codec.is_empty() {
-            parts.push(first.codec.clone());
-        }
-        parts.push(format!("{n} {}", if n == 1 { "track" } else { "tracks" }));
-        parts.push(format_duration(total));
-        cx.c.text(
-            &parts.join(" \u{00B7} "),
-            l2,
-            &cx.style(t.text_secondary).tnum(true),
-        );
+        line.push_str(&crate::tn!("common.tracks", span.len));
+        line.push_str(" \u{00B7} ");
+        push_duration(&mut line, total);
+        cx.c.text(&line, l2, &cx.style(t.text_secondary).tnum(true));
     }
 }
 
-fn draw_item(cx: &Ctx, r: Rect, v: &ListView, i: usize, cols: &[(Col, Rect)], pad: i32) {
+fn draw_item(
+    cx: &Ctx,
+    r: Rect,
+    v: &ListView,
+    i: usize,
+    cols: &[(Col, Rect)],
+    pad: i32,
+    buf: &mut String,
+) {
     let t = cx.t;
     let Some(p) = v.model.playlists.get(v.playlist) else {
         return;
     };
-    let Some(track) = p.items.get(i).and_then(|id| v.model.track(*id)) else {
+    let Some(id) = p.items.get(i) else {
         return;
     };
+    // A row whose track is not there yet (Library search reads rows as they are
+    // shown) still shows its selection and focus.
+    let track = v.model.track(*id);
     let selected = p.is_selected(i);
     let playing = v.model.is_playing_item(v.playlist, i);
     let hover = v.hover_row == Some(i);
@@ -614,6 +666,9 @@ fn draw_item(cx: &Ctx, r: Rect, v: &ListView, i: usize, cols: &[(Col, Rect)], pa
             cx.c.frame(f, t.accent, 1);
         }
     }
+    let Some(track) = track else {
+        return;
+    };
     for (col, cr) in cols {
         let cell = Rect::new(cr.x, r.y, cr.w, r.h);
         if cell.x >= r.right() {
@@ -636,7 +691,7 @@ fn draw_item(cx: &Ctx, r: Rect, v: &ListView, i: usize, cols: &[(Col, Rect)], pa
             }
             continue;
         }
-        let text = cell_text(*col, track);
+        let text = cell_str(*col, track, buf);
         if text.is_empty() {
             continue;
         }
@@ -654,7 +709,7 @@ fn draw_item(cx: &Ctx, r: Rect, v: &ListView, i: usize, cols: &[(Col, Rect)], pa
             .style_w(color, c.weight)
             .align(col.align())
             .tnum(col.tnum());
-        cx.c.text(&text, text_r, &style);
+        cx.c.text(text, text_r, &style);
     }
 }
 
@@ -716,8 +771,73 @@ mod tests {
     fn stars_and_dates() {
         assert_eq!(rating_stars(3), "\u{2605}\u{2605}\u{2605}\u{2606}\u{2606}");
         assert_eq!(rating_stars(0), "");
+        assert_eq!(rating_stars(9), "\u{2605}".repeat(5));
         assert_eq!(format_unix_date(0), "");
         assert_eq!(format_unix_date(1_700_000_000), "2023-11-14 22:13");
+        for ms in [
+            0,
+            999,
+            1000,
+            59_999,
+            60_000,
+            3_599_999,
+            3_600_000,
+            36_000_000_000,
+        ] {
+            let mut s = String::new();
+            push_duration(&mut s, ms);
+            assert_eq!(s, crate::library::track::format_duration(ms), "{ms}");
+        }
+    }
+
+    #[test]
+    fn cells_borrow_or_reuse_one_buffer() {
+        let t = TrackInfo {
+            path: "C:\\Music\\A\\03 Song.flac".into(),
+            artist: "Artist".into(),
+            track_no: 3,
+            duration_ms: 185_000,
+            rating: 4,
+            play_count: 12,
+            last_played: 1_700_000_000,
+            ..Default::default()
+        };
+        let expected = [
+            (Col::Mark, ""),
+            (Col::Number, "3"),
+            (Col::Title, "03 Song"),
+            (Col::Artist, "Artist"),
+            (Col::Album, ""),
+            (Col::Duration, "3:05"),
+            (Col::AlbumArtist, "Artist"),
+            (Col::Disc, ""),
+            (Col::Rating, "\u{2605}\u{2605}\u{2605}\u{2605}\u{2606}"),
+            (Col::PlayCount, "12"),
+            (Col::LastPlayed, "2023-11-14 22:13"),
+            (Col::FileName, "03 Song.flac"),
+            (Col::Path, "C:\\Music\\A\\03 Song.flac"),
+        ];
+        let mut buf = String::new();
+        for (col, text) in expected {
+            assert_eq!(cell_str(col, &t, &mut buf), text, "{col:?}");
+            assert_eq!(cell_text(col, &t), text, "{col:?}");
+        }
+        let stream = TrackInfo {
+            path: "https://radio.example/live".into(),
+            ..Default::default()
+        };
+        assert_eq!(cell_str(Col::Duration, &stream, &mut buf), "\u{2014}");
+        assert_eq!(cell_str(Col::Title, &stream, &mut buf), stream.path);
+    }
+
+    #[test]
+    fn column_titles_come_from_the_language_files() {
+        use crate::i18n::{text_in, Lang};
+        assert_eq!(Col::Number.label(), "#");
+        assert_eq!(Col::Title.label(), "Title");
+        assert_eq!(Col::SampleRate.label(), "Sample rate");
+        assert_eq!(text_in(Lang::Tr, "list.col_title"), "Başlık");
+        assert_eq!(text_in(Lang::Tr, "list.col_duration"), "Süre");
     }
 
     #[test]

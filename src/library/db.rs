@@ -31,6 +31,7 @@ use rusqlite::{
     params, params_from_iter, Connection, OptionalExtension, Row, Transaction, TransactionBehavior,
 };
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -39,7 +40,7 @@ mod scrobble_queue;
 pub use scrobble_queue::QueuedScrobble;
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 /// How long a statement waits for another connection's write transaction.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -56,11 +57,11 @@ type Migration = fn(&Transaction<'_>, bool) -> rusqlite::Result<()>;
 
 /// `MIGRATIONS[n]` upgrades version `n` to `n + 1`. Append new steps; never change a
 /// shipped one.
-const MIGRATIONS: &[Migration] = &[migrate_v1, migrate_v2];
+const MIGRATIONS: &[Migration] = &[migrate_v1, migrate_v2, migrate_v3];
 
 const _: () = assert!(MIGRATIONS.len() == SCHEMA_VERSION as usize);
 
-/// README §10.1, plus:
+/// README §10.1 (version 3 drops `tracks_path` again, see [`migrate_v3`]), plus:
 /// * `tracks_library`: the library tracks in the default order ([`LIBRARY_ORDER`]), used
 ///   only as [`search_sql`] decides (150,000 tracks in order: ~20 ms instead of ~110 ms);
 /// * `track_values_track`: replacing a track's values would scan the table without it;
@@ -472,19 +473,21 @@ impl Db {
     /// Ids of the library tracks (present, `in_library = 1`) matching `q`, sorted by
     /// `order` (a [`query::order_by`] field and descending flag) or, without one, in
     /// library order (album artist, album, disc, track, path).
+    ///
+    /// A sort field is applied outside SQL: SQLite returns the matches in library
+    /// order with the field's value, and a stable sort by that value (folded for
+    /// text) leaves equal values in library order, exactly as `ORDER BY value,
+    /// library order` would; without folding every value through `lfold()` and
+    /// SQLite's sorter. 150,000 tracks by title: ~100 ms (~160 ms in SQL), ~30 of
+    /// them reading the rows and the rest folding and sorting the titles; by rating
+    /// ~80 ms, nearly all of it the join with the statistics. 50 ms would take a
+    /// stored sort key (an index per field).
     pub fn search_ids(
         &self,
         q: &Compiled,
         order: Option<(&str, bool)>,
     ) -> Result<Vec<i64>, String> {
-        let sql = search_sql("t.id", q, order)?;
-        let mut stmt = self.conn.prepare(&sql).db()?;
-        let rows = stmt
-            .query_map(params_from_iter(q.params.iter().map(sql_value)), |r| {
-                r.get(0)
-            })
-            .db()?;
-        rows.collect::<rusqlite::Result<Vec<i64>>>().db()
+        self.collect_rows("t.id", q, order, |r| r.get(0))
     }
 
     /// Like [`Db::search_ids`], with the tracks (`id = 0`, statistics filled in).
@@ -493,15 +496,84 @@ impl Db {
         q: &Compiled,
         order: Option<(&str, bool)>,
     ) -> Result<Vec<(i64, TrackInfo)>, String> {
-        let sql = search_sql(TRACK_COLUMNS, q, order)?;
+        self.collect_rows(TRACK_COLUMNS, q, order, track_from_row)
+    }
+
+    /// Like [`Db::search`], handing each row to `f` in order instead of collecting
+    /// them: the caller keeps what it needs (the Library search window keeps every
+    /// id and header text, but only the rows it shows). Unsorted searches never hold
+    /// more than one row; sorted ones are collected first.
+    pub fn search_each(
+        &self,
+        q: &Compiled,
+        order: Option<(&str, bool)>,
+        mut f: impl FnMut(i64, TrackInfo),
+    ) -> Result<(), String> {
+        let (sql, key) = search_sql(TRACK_COLUMNS, q, order)?;
+        if key.is_some() {
+            for (id, t) in self.collect_rows(TRACK_COLUMNS, q, order, track_from_row)? {
+                f(id, t);
+            }
+            return Ok(());
+        }
         let mut stmt = self.conn.prepare(&sql).db()?;
-        let rows = stmt
-            .query_map(
-                params_from_iter(q.params.iter().map(sql_value)),
-                track_from_row,
-            )
+        let mut rows = stmt
+            .query(params_from_iter(q.params.iter().map(sql_value)))
             .db()?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().db()
+        while let Some(r) = rows.next().db()? {
+            let (id, t) = track_from_row(r).db()?;
+            f(id, t);
+        }
+        Ok(())
+    }
+
+    /// The rows of a search selecting `columns` (read by `read`), in the order asked
+    /// for (sorted in place: a sorted search holds its rows once).
+    fn collect_rows<T>(
+        &self,
+        columns: &str,
+        q: &Compiled,
+        order: Option<(&str, bool)>,
+        read: impl Fn(&Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, String> {
+        let (sql, key) = search_sql(columns, q, order)?;
+        let mut stmt = self.conn.prepare(&sql).db()?;
+        let key_col = stmt.column_count().saturating_sub(1);
+        let mut rows = stmt
+            .query(params_from_iter(q.params.iter().map(sql_value)))
+            .db()?;
+        let mut items = Vec::new();
+        let Some((folded, descending)) = key else {
+            while let Some(r) = rows.next().db()? {
+                items.push(read(r).db()?);
+            }
+            return Ok(items);
+        };
+        let mut keys = SortKeys::default();
+        while let Some(r) = rows.next().db()? {
+            keys.push(r.get_ref(key_col).db()?, folded);
+            items.push(read(r).db()?);
+        }
+        permute(&mut items, keys.order(descending));
+        Ok(items)
+    }
+
+    /// The tracks with these ids (statistics filled in, `id = 0`), in the order of
+    /// `ids`; ids no longer in the database are left out.
+    pub fn tracks_by_id(&self, ids: &[i64]) -> Result<Vec<(i64, TrackInfo)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {TRACK_COLUMNS} {FROM_TRACKS} WHERE t.id = ?1"
+            ))
+            .db()?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(row) = stmt.query_row([id], track_from_row).optional().db()? {
+                out.push(row);
+            }
+        }
+        Ok(out)
     }
 
     /// Copies the write-ahead log into the database file and empties it
@@ -1342,6 +1414,16 @@ fn migrate_v2(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
     )
 }
 
+/// Version 3: `tracks_path` goes. `UNIQUE(path, subsong)` already indexes the path
+/// first (with the column's NOCASE collation, like `tracks_path`), and every lookup
+/// and range by path uses that index; a second copy only cost every written row one
+/// more index update and the file 14 MB at 150,000 tracks (built afresh; more when
+/// it grew row by row). An existing file keeps its size: the freed pages (16 MB and
+/// 17 ms at 150,000 tracks) are reused as the library grows, without a VACUUM.
+fn migrate_v3(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
+    tx.execute_batch("DROP INDEX IF EXISTS tracks_path;")
+}
+
 fn text_or_null(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
 }
@@ -1464,20 +1546,42 @@ fn move_all(conn: &Connection, moves: &[(i64, String)]) -> rusqlite::Result<usiz
 /// The `where_sql` of a query of plain words ([`query::compile`]'s full-text match).
 const WORDS_ONLY: &str = "t.id IN (SELECT rowid FROM tracks_fts WHERE tracks_fts MATCH ?)";
 
-/// The search statement. The planner cannot know how many rows a filter keeps, and
-/// guessing wrong costs several times the right plan, so the shape is chosen here:
-/// * everything, or plain words, in library order: walk the partial `tracks_library`
-///   index, which needs no sort and bounds the cost by the library size (150,000
-///   tracks: ~20 ms, one-letter prefixes included);
+/// How a search's rows still have to be sorted: `Some((folded, descending))` when its
+/// statement returns them in library order with the sort field's value as an extra
+/// last column (see [`Db::search_ids`]); `None` when SQL sorts them (`random` too).
+type SortOutside = Option<(bool, bool)>;
+
+/// The search statement selecting `columns`, and how its rows still have to be
+/// sorted. The planner cannot know how many rows a filter keeps, and guessing wrong
+/// costs several times the right plan, so the shape is chosen here:
+/// * everything, or plain words, in library order (also before a sort by a field
+///   outside SQL): walk the partial `tracks_library` index, which needs no sort and
+///   bounds the cost by the library size (150,000 tracks: ~20 ms, one-letter
+///   prefixes included);
 /// * anything else: hide that index (a unary `+` keeps the filter from implying the
 ///   index's `WHERE`), so the filter uses its own index and the matches are sorted.
-fn search_sql(columns: &str, q: &Compiled, order: Option<(&str, bool)>) -> Result<String, String> {
-    let walk = order.is_none() && (q.where_sql == "1" || q.where_sql == WORDS_ONLY);
-    let order = match order {
-        Some((field, descending)) => query::order_by(field, descending)
-            .ok_or_else(|| format!("unknown sort field: {field}"))?,
-        None => LIBRARY_ORDER.to_owned(),
+fn search_sql(
+    columns: &str,
+    q: &Compiled,
+    order: Option<(&str, bool)>,
+) -> Result<(String, SortOutside), String> {
+    let (columns, order, key) = match order {
+        None => (columns.to_owned(), LIBRARY_ORDER.to_owned(), None),
+        Some((field, descending)) => match query::sort_column(field) {
+            Some((expr, folded)) => (
+                format!("{columns}, {expr}"),
+                LIBRARY_ORDER.to_owned(),
+                Some((folded, descending)),
+            ),
+            None => (
+                columns.to_owned(),
+                query::order_by(field, descending)
+                    .ok_or_else(|| format!("unknown sort field: {field}"))?,
+                None,
+            ),
+        },
     };
+    let walk = order == LIBRARY_ORDER && (q.where_sql == "1" || q.where_sql == WORDS_ONLY);
     let (index, filter) = if walk {
         (
             " INDEXED BY tracks_library",
@@ -1486,11 +1590,173 @@ fn search_sql(columns: &str, q: &Compiled, order: Option<(&str, bool)>) -> Resul
     } else {
         ("", "+t.in_library = 1 AND +t.missing = 0")
     };
-    Ok(format!(
-        "SELECT {columns} FROM tracks t{index} LEFT JOIN stats s \
-         ON s.key = t.path || '#' || t.subsong WHERE {filter} AND ({}) ORDER BY {order}",
-        q.where_sql
+    Ok((
+        format!(
+            "SELECT {columns} FROM tracks t{index} LEFT JOIN stats s \
+             ON s.key = t.path || '#' || t.subsong WHERE {filter} AND ({}) ORDER BY {order}",
+            q.where_sql
+        ),
+        key,
     ))
+}
+
+/// A sort value as SQLite orders it: NULL, then numbers, then text (byte order,
+/// as the BINARY collation), then blobs. Text and blob bytes live in [`SortKeys`].
+#[derive(Clone, Copy, Debug)]
+enum SortValue {
+    Null,
+    Int(i64),
+    Real(f64),
+    Text(u32, u32),
+    Blob(u32, u32),
+}
+
+/// The sort values of a search's rows, their text in one string.
+#[derive(Default)]
+struct SortKeys {
+    values: Vec<SortValue>,
+    bytes: Vec<u8>,
+}
+
+impl SortKeys {
+    /// Adds the next row's value; `folded` stores text values (and numbers, as
+    /// `lfold()` turns them into text) folded, as `lfold()` returns them.
+    fn push(&mut self, v: ValueRef<'_>, folded: bool) {
+        let value = match v {
+            ValueRef::Null => SortValue::Null,
+            v if folded => {
+                let start = self.bytes.len();
+                if let Some(text) = sql_text(v) {
+                    query::fold_into(&text, &mut self.bytes);
+                }
+                SortValue::Text(start as u32, (self.bytes.len() - start) as u32)
+            }
+            ValueRef::Integer(n) => SortValue::Int(n),
+            ValueRef::Real(x) => SortValue::Real(x),
+            ValueRef::Text(b) => {
+                let start = self.bytes.len();
+                self.bytes.extend_from_slice(b);
+                SortValue::Text(start as u32, b.len() as u32)
+            }
+            ValueRef::Blob(b) => {
+                let start = self.bytes.len();
+                self.bytes.extend_from_slice(b);
+                SortValue::Blob(start as u32, b.len() as u32)
+            }
+        };
+        self.values.push(value);
+    }
+
+    fn cmp(&self, a: SortValue, b: SortValue) -> Ordering {
+        use SortValue::*;
+        let class = |v: SortValue| match v {
+            Null => 0,
+            Int(_) | Real(_) => 1,
+            Text(..) => 2,
+            Blob(..) => 3,
+        };
+        let bytes = |start: u32, len: u32| {
+            self.bytes
+                .get(start as usize..(start + len) as usize)
+                .unwrap_or_default()
+        };
+        match (a, b) {
+            (Int(x), Int(y)) => x.cmp(&y),
+            (Int(x), Real(y)) => cmp_int_real(x, y),
+            (Real(x), Int(y)) => cmp_int_real(y, x).reverse(),
+            (Real(x), Real(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+            (Text(s, l), Text(t, m)) | (Blob(s, l), Blob(t, m)) => bytes(s, l).cmp(bytes(t, m)),
+            _ => class(a).cmp(&class(b)),
+        }
+    }
+
+    /// Row indices sorted by value, ties in the order the rows came (library order).
+    fn order(&self, descending: bool) -> Vec<usize> {
+        // (type class, first 8 bytes of text, row): most comparisons end before the
+        // full value, which is compared only on equal prefixes.
+        let mut keyed: Vec<(u8, u64, u32)> = self
+            .values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                let (class, prefix) = match v {
+                    SortValue::Null => (0, 0),
+                    SortValue::Int(_) | SortValue::Real(_) => (1, 0),
+                    SortValue::Text(start, len) => (2, self.prefix(start, len)),
+                    SortValue::Blob(start, len) => (3, self.prefix(start, len)),
+                };
+                (class, prefix, i as u32)
+            })
+            .collect();
+        // `sort_by` is stable: equal values keep the library order, also descending.
+        keyed.sort_by(|a, b| {
+            let o =
+                a.0.cmp(&b.0)
+                    .then(a.1.cmp(&b.1))
+                    .then_with(|| self.cmp(self.values[a.2 as usize], self.values[b.2 as usize]));
+            if descending {
+                o.reverse()
+            } else {
+                o
+            }
+        });
+        keyed.into_iter().map(|k| k.2 as usize).collect()
+    }
+
+    /// The first 8 bytes of a stored value, big-endian, zero-padded: ordered like the
+    /// bytes themselves wherever two prefixes differ.
+    fn prefix(&self, start: u32, len: u32) -> u64 {
+        let mut b = [0u8; 8];
+        let s = start as usize;
+        let n = (len as usize).min(8);
+        if let Some(src) = self.bytes.get(s..s + n) {
+            b[..n].copy_from_slice(src);
+        }
+        u64::from_be_bytes(b)
+    }
+}
+
+/// Puts `items` in `order` (`order[k]`: the index of the item that goes to place `k`)
+/// in place, following the permutation's cycles.
+fn permute<T>(items: &mut [T], mut order: Vec<usize>) {
+    const DONE: usize = usize::MAX;
+    for start in 0..order.len() {
+        if order[start] == DONE {
+            continue;
+        }
+        let mut k = start;
+        while order[k] != start {
+            let from = order[k];
+            if from >= items.len() {
+                break;
+            }
+            items.swap(k, from);
+            order[k] = DONE;
+            k = from;
+        }
+        order[k] = DONE;
+    }
+}
+
+/// An integer against a real, numerically (as SQLite compares them).
+fn cmp_int_real(i: i64, r: f64) -> Ordering {
+    if r.is_nan() {
+        // SQLite: NaN is stored as NULL, which never reaches here.
+        return Ordering::Greater;
+    }
+    if r >= i64::MAX as f64 {
+        return Ordering::Less;
+    }
+    if r < i64::MIN as f64 {
+        return Ordering::Greater;
+    }
+    let t = r.trunc() as i64;
+    match i.cmp(&t) {
+        Ordering::Equal => (i as f64 - t as f64)
+            .partial_cmp(&(r - t as f64))
+            .unwrap_or(Ordering::Equal),
+        o => o,
+    }
 }
 
 // -- Library tree -------------------------------------------------------------------
@@ -2082,6 +2348,175 @@ mod tests {
         ids
     }
 
+    #[test]
+    fn permuting_in_place() {
+        let mut seed = 0x9e37_79b9_u64;
+        for n in 0..60usize {
+            let mut order: Vec<usize> = (0..n).collect();
+            for i in (1..n).rev() {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                order.swap(i, (seed % (i as u64 + 1)) as usize);
+            }
+            let items: Vec<String> = (0..n).map(|i| format!("v{i}")).collect();
+            let expected: Vec<String> = order.iter().map(|&i| items[i].clone()).collect();
+            let mut got = items;
+            permute(&mut got, order);
+            assert_eq!(got, expected, "{n}");
+        }
+    }
+
+    #[test]
+    fn sorting_outside_sql_matches_order_by() {
+        let mut db = mem();
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let titles = [
+            "Işık",
+            "ışık",
+            "ISIK",
+            "isik",
+            "İstanbul",
+            "istanbul",
+            "Straße",
+            "strasse",
+            "",
+            "10",
+            "9",
+            "a",
+            "A",
+            "b",
+            "Zeta",
+            "zeta ",
+            "Ölüm",
+            "olum",
+            "Ça",
+            "ca",
+        ];
+        let artists = ["Mara", "mara", "Ömer Işık", "OMER ISIK", "", "Zed"];
+        let albums = ["Glass", "glass", "", "Harbour", "Ü"];
+        let dates = ["2001", "2001-05-01", "", "1999", "02"];
+        let codecs = ["FLAC", "flac", "MP3", "", "Opus"];
+        let mut tracks = Vec::new();
+        for i in 0..240 {
+            let mut t = track(
+                &format!(
+                    "C:\\M\\{}\\{} {i:03}.{}",
+                    ["a", "B", "c"][next(3)],
+                    titles[next(titles.len())],
+                    ["flac", "MP3", "ogg"][next(3)]
+                ),
+                titles[next(titles.len())],
+                artists[next(artists.len())],
+                albums[next(albums.len())],
+                ["Rock", "rock", "Jazz", ""][next(4)],
+            );
+            t.album_artist = if next(3) == 0 {
+                artists[next(artists.len())].into()
+            } else {
+                String::new()
+            };
+            t.date = dates[next(dates.len())].into();
+            t.codec = codecs[next(codecs.len())].into();
+            t.track_no = next(4) as u32;
+            t.disc_no = next(2) as u32;
+            t.bitrate = [0, 128, 320, 900][next(4)];
+            t.samplerate = [0, 44_100, 48_000][next(3)];
+            t.comment = ["", "x", "X", "ä"][next(4)].into();
+            t.added = NOW - next(5) as i64 * 100;
+            tracks.push(t);
+        }
+        let ids = insert(&mut db, &tracks);
+        for (i, t) in tracks.iter().enumerate() {
+            match next(4) {
+                0 => db.set_rating(&t.key(), next(6) as u8).expect("rate"),
+                1 => {
+                    db.record_play(&t.key(), NOW - next(9) as i64)
+                        .expect("play");
+                }
+                _ => {}
+            }
+            // Odd stored values: NULLs, text in a number column, a real.
+            let id = ids[i];
+            let odd = match next(12) {
+                0 => "UPDATE tracks SET title = NULL WHERE id = ?1",
+                1 => "UPDATE tracks SET year = NULL, track_no = NULL WHERE id = ?1",
+                2 => "UPDATE tracks SET year = 'n/a' WHERE id = ?1",
+                3 => "UPDATE tracks SET year = 2001.5, added = NULL WHERE id = ?1",
+                4 => "UPDATE tracks SET missing = 1 WHERE id = ?1",
+                5 => "UPDATE tracks SET date = 2001, artist = NULL WHERE id = ?1",
+                _ => continue,
+            };
+            db.conn.execute(odd, [id]).expect("odd value");
+        }
+        let fields = [
+            "artist",
+            "album artist",
+            "album",
+            "title",
+            "genre",
+            "date",
+            "year",
+            "tracknumber",
+            "codec",
+            "bitrate",
+            "samplerate",
+            "rating",
+            "playcount",
+            "last played",
+            "added",
+            "path",
+            "filename",
+            "comment",
+        ];
+        for query in [
+            "",
+            "a",
+            "genre IS rock",
+            "title MISSING OR rating GREATER 2",
+        ] {
+            let q = compile(query, NOW).expect("compile");
+            for field in fields {
+                for descending in [false, true] {
+                    let order = query::order_by(field, descending).expect("field");
+                    let sql = format!(
+                        "SELECT t.id {FROM_TRACKS} WHERE +t.in_library = 1 AND +t.missing = 0 \
+                         AND ({}) ORDER BY {order}",
+                        q.where_sql
+                    );
+                    let mut stmt = db.conn.prepare(&sql).expect("prepare");
+                    let expected: Vec<i64> = stmt
+                        .query_map(params_from_iter(q.params.iter().map(sql_value)), |r| {
+                            r.get(0)
+                        })
+                        .expect("query")
+                        .collect::<rusqlite::Result<_>>()
+                        .expect("rows");
+                    let got = db
+                        .search_ids(&q, Some((field, descending)))
+                        .expect("search");
+                    assert_eq!(got, expected, "{query:?} by {field} desc={descending}");
+                    let rows = db.search(&q, Some((field, descending))).expect("rows");
+                    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), expected);
+                }
+            }
+        }
+        // Random order is still SQL's; unknown fields are refused.
+        let all = compile("", NOW).expect("compile");
+        let mut random = db
+            .search_ids(&all, Some(("random", false)))
+            .expect("random");
+        random.sort_unstable();
+        assert_eq!(random, super::tests::ids(&db, ""));
+        assert!(db.search_ids(&all, Some(("nonsense", false))).is_err());
+    }
+
     fn values(db: &Db, id: i64) -> Vec<(String, String)> {
         let mut stmt = db
             .conn
@@ -2144,7 +2579,6 @@ mod tests {
             "tracks_album",
             "tracks_genre",
             "tracks_year",
-            "tracks_path",
             "tracks_library",
             "track_values_track",
             "track_values_value",
@@ -2155,6 +2589,10 @@ mod tests {
         ] {
             assert!(names.iter().any(|n| n == name), "{name} missing");
         }
+        assert!(
+            !names.iter().any(|n| n == "tracks_path"),
+            "the UNIQUE index covers paths (version 3)"
+        );
     }
 
     #[test]
@@ -2708,8 +3146,13 @@ mod tests {
         };
         let walks = |query: &str, order: Option<(&str, bool)>| -> bool {
             let q = compile(query, NOW).expect("compile");
-            let p = plan(&db, &search_sql("t.id", &q, order).expect("sql"), &q.params);
-            let walk = p.contains("COVERING INDEX tracks_library");
+            let p = plan(
+                &db,
+                &search_sql("t.id", &q, order).expect("sql").0,
+                &q.params,
+            );
+            // Covering for ids in library order; sorted searches read the value too.
+            let walk = p.contains("INDEX tracks_library");
             assert_eq!(walk, !p.contains("TEMP B-TREE"), "{query}: {p}");
             assert!(walk || !p.contains("tracks_library"), "{query}: {p}");
             walk
@@ -2717,8 +3160,11 @@ mod tests {
         assert!(walks("", None));
         assert!(walks("gece ışık", None));
         assert!(walks("\"hey jude\" OR beatles", None));
-        assert!(!walks("", Some(("title", false))));
-        assert!(!walks("gece", Some(("artist", true))));
+        // Sorted searches walk the library order too and sort by the value outside
+        // SQL; only a random order is SQLite's.
+        assert!(walks("", Some(("title", false))));
+        assert!(walks("gece", Some(("artist", true))));
+        assert!(!walks("", Some(("random", false))));
         assert!(!walks("genre IS rock", None));
         assert!(!walks("year GREATER 2000", None));
         assert!(!walks("rating GREATER 3", None));
@@ -2944,6 +3390,89 @@ mod tests {
         let junk = dir.join("junk.db");
         std::fs::write(&junk, vec![b'x'; 4096]).expect("junk file");
         assert!(Db::open(&junk).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_2_files_lose_the_path_index() {
+        let dir = temp_dir("migrate-v3");
+        let v2 = dir.join("v2.db");
+        {
+            let mut conn = Connection::open(&v2).expect("open v2");
+            register_functions(&conn).expect("functions");
+            let fts = fts5_compiled(&conn);
+            let tx = conn.transaction().expect("tx");
+            migrate_v1(&tx, fts).expect("schema v1");
+            migrate_v2(&tx, fts).expect("schema v2");
+            tx.pragma_update(None, "user_version", 2).expect("version");
+            for (i, path) in [r"C:\Music\a.flac", r"C:\Music\Sub\b.flac", r"D:\c.flac"]
+                .iter()
+                .enumerate()
+            {
+                tx.execute(
+                    "INSERT INTO tracks(path, subsong, title, in_library) VALUES (?1, 0, ?2, 1)",
+                    params![path, format!("T{i}")],
+                )
+                .expect("row");
+            }
+            tx.commit().expect("commit");
+            let has_index: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'tracks_path'",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("count");
+            assert_eq!(has_index, 1, "version 2 has it");
+        }
+        let db = Db::open(&v2).expect("upgrade");
+        assert_eq!(db.schema_version(), Ok(3));
+        let indexes: Vec<String> = {
+            let mut stmt = db
+                .conn
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'tracks'",
+                )
+                .expect("prepare");
+            let rows = stmt.query_map([], |r| r.get(0)).expect("query");
+            rows.collect::<rusqlite::Result<_>>().expect("rows")
+        };
+        assert!(!indexes.iter().any(|n| n == "tracks_path"), "{indexes:?}");
+        assert!(indexes.iter().any(|n| n == "tracks_library"), "{indexes:?}");
+        // The rows stay, and lookups and ranges by path (any case) use the UNIQUE index.
+        let (_, t) = db
+            .track_by_path(r"c:\music\SUB\B.FLAC", 0)
+            .expect("lookup")
+            .expect("row");
+        assert_eq!(t.title, "T1");
+        assert_eq!(db.rows_at_or_under(r"C:\MUSIC").expect("rows").len(), 2);
+        let plan = |sql: &str| -> String {
+            let mut stmt = db
+                .conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .expect("plan");
+            let rows: Vec<String> = stmt
+                .query_map(params!["a", "b"], |r| r.get(3))
+                .expect("query")
+                .collect::<rusqlite::Result<_>>()
+                .expect("rows");
+            rows.join(" | ")
+        };
+        for sql in [
+            "SELECT id FROM tracks WHERE path = ?1 AND subsong = 0 AND ?2 = ?2",
+            "SELECT id FROM tracks WHERE path >= ?1 AND path < ?2 ORDER BY path, subsong",
+            "SELECT id FROM tracks WHERE path = ?1 AND ?2 = ?2 ORDER BY subsong",
+        ] {
+            let p = plan(sql);
+            assert!(p.contains("sqlite_autoindex_tracks_1"), "{sql}: {p}");
+            assert!(!p.contains("TEMP B-TREE"), "{sql}: {p}");
+        }
+        let ok: String = db
+            .conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .expect("integrity");
+        assert_eq!(ok, "ok");
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

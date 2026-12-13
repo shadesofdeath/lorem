@@ -1,12 +1,26 @@
 //! The library tree of layout B (README §7.5 "Ağaç (B)"): the four views, nodes
 //! grouped from library rows, expansion, search filtering, selection and the
 //! visible rows. Pure data; drawing lives in `ui::widgets::tree`.
+//!
+//! Memory (README §19): a node is a handful of numbers — its parent, the range of
+//! its children, its track count and pieces of one shared text (its value as
+//! stored, that value folded, its right-hand text) — so the tree of a 150,000-track
+//! library takes ~2 MB (`xtask bench-library`: 2.2 MB for 15,733 albums of ~9,600
+//! artists) and the database's group rows are not kept.
+//! A node's identity ([`Key::Path`]) is put together only when expansion or the
+//! selection has to survive a rebuild. The fixed texts ("All Music", "Radio",
+//! "Unknown artist", "16 albums"…) are looked up when a row is drawn, in the
+//! current language.
 
+use std::cmp::Ordering;
+use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
+use crate::i18n::{self, Lang};
 use crate::library::query::fold;
 use crate::library::track::TrackInfo;
-use crate::util::text::natural_cmp;
+use crate::util::text::{format_thousands, natural_cmp};
 
 /// How the library is grouped (search box context menu and Preferences).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -28,12 +42,13 @@ impl View {
         View::Folder,
     ];
 
+    /// The view's name in the current language.
     pub fn label(self) -> &'static str {
         match self {
-            View::ArtistAlbum => "Artist \u{203A} Album",
-            View::GenreArtistAlbum => "Genre \u{203A} Artist \u{203A} Album",
-            View::YearAlbum => "Year \u{203A} Album",
-            View::Folder => "Folder",
+            View::ArtistAlbum => crate::t!("tree.view_artist_album"),
+            View::GenreArtistAlbum => crate::t!("tree.view_genre_artist_album"),
+            View::YearAlbum => crate::t!("tree.view_year_album"),
+            View::Folder => crate::t!("tree.view_folder"),
         }
     }
 
@@ -51,15 +66,18 @@ impl View {
         View::ALL.into_iter().find(|v| v.key() == s)
     }
 
-    /// Label of an empty value at grouping level `level` (0 = outermost).
+    /// Label of an empty value at grouping level `level` (0 = outermost), in the
+    /// current language.
     fn unknown(self, level: usize) -> &'static str {
-        let fields: &[&str] = match self {
-            View::ArtistAlbum => &["Unknown artist", "Unknown album"],
-            View::GenreArtistAlbum => &["Unknown genre", "Unknown artist", "Unknown album"],
-            View::YearAlbum => &["Unknown year", "Unknown album"],
-            View::Folder => &["Unknown folder"],
-        };
-        fields[level.min(fields.len() - 1)]
+        match (self, level) {
+            (View::ArtistAlbum, 0) | (View::GenreArtistAlbum, 1) => {
+                crate::t!("tree.unknown_artist")
+            }
+            (View::GenreArtistAlbum, 0) => crate::t!("tree.unknown_genre"),
+            (View::YearAlbum, 0) => crate::t!("tree.unknown_year"),
+            (View::Folder, _) => crate::t!("tree.unknown_folder"),
+            _ => crate::t!("tree.unknown_album"),
+        }
     }
 }
 
@@ -248,43 +266,116 @@ pub struct Row<'a> {
     pub selected: bool,
 }
 
-#[derive(Clone, Debug)]
+/// A piece of [`Tree::text`]: byte offset and length.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Span {
+    start: u32,
+    len: u32,
+}
+
+/// Appends `s` to `text`; returns where it went.
+fn push_text(text: &mut String, s: &str) -> Span {
+    let start = text.len() as u32;
+    text.push_str(s);
+    Span {
+        start,
+        len: s.len() as u32,
+    }
+}
+
+fn span_text(text: &str, s: Span) -> &str {
+    let start = s.start as usize;
+    text.get(start..start + s.len as usize).unwrap_or_default()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// All Music.
+    All,
+    /// A grouping value: an artist, an album, a folder…
+    Group,
+    Radio,
+    /// A favourite station: its index in [`Tree::radio`].
+    Station(u32),
+    /// "Browse…".
+    Browse,
+}
+
+/// The parent of the top-level nodes (All Music, Radio).
+const TOP: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug)]
 struct Node {
-    key: Key,
-    label: String,
-    /// Raw value of this level (first variant seen).
-    raw: String,
-    folded: String,
-    detail: String,
-    level: usize,
-    parent: Option<usize>,
-    children: Vec<usize>,
-    /// Album leaves (Folder view: folders with tracks) at or below the node.
-    leaves: u32,
+    kind: Kind,
+    level: u32,
+    parent: u32,
+    /// The children: `first..first + count`. Nodes are stored level by level, so a
+    /// node's children sit next to each other, after it.
+    first: u32,
+    count: u32,
+    /// Group: the value as stored (its first spelling in sort order).
+    raw: Span,
+    /// Group: `fold(raw.trim())` — the node's identity below its parent and the text
+    /// the filter looks in (an unknown value's label is folded when filtering).
+    folded: Span,
+    /// Group: the right-hand text (a count, an album's year or artist).
+    detail: Span,
+    /// Tracks at or below the node.
     tracks: u32,
-    /// Part of the library (not the Radio branch).
-    library: bool,
+}
+
+impl Node {
+    fn new(kind: Kind, level: u32, parent: u32) -> Node {
+        Node {
+            kind,
+            level,
+            parent,
+            first: 0,
+            count: 0,
+            raw: Span::default(),
+            folded: Span::default(),
+            detail: Span::default(),
+            tracks: 0,
+        }
+    }
 }
 
 struct Filter {
     query: String,
     shown: Vec<bool>,
-    expanded: HashSet<Key>,
+    /// Expanded while filtering: the matches and the way to them, then what the
+    /// user opens or closes.
+    open: Vec<bool>,
     /// The selection from before the filter; it comes back when the filter ends
     /// and nothing else was picked meanwhile.
     before: Option<Key>,
 }
 
+/// The languages All Music's right-hand text is made in.
+const LANGS: [Lang; 2] = [Lang::En, Lang::Tr];
+
 /// The tree with its state.
 pub struct Tree {
     view: View,
+    /// All Music, the groups level by level, then the Radio branch.
     nodes: Vec<Node>,
-    /// Top-level nodes: All Music, Radio.
-    top: Vec<usize>,
+    /// The texts the nodes' spans point into.
+    text: String,
+    /// The favourite stations (uuid, name).
+    radio: Vec<(String, String)>,
+    /// The Radio node; the library nodes are `0..radio_node`.
+    radio_node: u32,
+    /// All Music's right-hand text ("16 albums") per language.
+    root_detail: Vec<(Lang, String)>,
+    /// Keys of the nodes expanded outside a filter. Kept across rebuilds: a node
+    /// that comes back opens again.
     expanded: HashSet<Key>,
+    /// `expanded` per node.
+    open: Vec<bool>,
     filter: Option<Filter>,
-    rows: Vec<usize>,
-    selected: Option<usize>,
+    /// The visible rows (nodes).
+    rows: Vec<u32>,
+    selected: Option<u32>,
 }
 
 impl Default for Tree {
@@ -294,22 +385,21 @@ impl Default for Tree {
 }
 
 /// Empty values sort after the others; the rest in natural order.
-fn cmp_values(a: &str, b: &str) -> std::cmp::Ordering {
+fn cmp_values(a: &str, b: &str) -> Ordering {
     match (a.is_empty(), b.is_empty()) {
-        (true, false) => std::cmp::Ordering::Greater,
-        (false, true) => std::cmp::Ordering::Less,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
         _ => natural_cmp(a, b),
     }
 }
 
-/// `folded` with every ASCII digit run written as the number of its significant
-/// digits (three digits) followed by them: plain string order of these keys is the
-/// order [`natural_cmp`] gives the folded texts, without folding both texts again on
-/// every comparison (a 150,000-track library sorts ~16,000 albums). `None` for a run
-/// of 1,000 significant digits or more.
-fn natural_key(folded: &str) -> Option<String> {
+/// Appends `folded` with every ASCII digit run written as the number of its
+/// significant digits (three digits) followed by them: plain string order of these
+/// keys is the order [`natural_cmp`] gives the folded texts, without folding both
+/// texts again on every comparison (a 150,000-track library sorts ~16,000 albums).
+/// `false` for a run of 1,000 significant digits or more.
+fn push_natural_key(folded: &str, out: &mut String) -> bool {
     use std::fmt::Write;
-    let mut out = String::with_capacity(folded.len() + 8);
     let mut rest = folded;
     while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
         out.push_str(&rest[..start]);
@@ -317,7 +407,7 @@ fn natural_key(folded: &str) -> Option<String> {
         let len = run.find(|c: char| !c.is_ascii_digit()).unwrap_or(run.len());
         let digits = run[..len].trim_start_matches('0');
         if digits.len() > 999 {
-            return None;
+            return false;
         }
         // A digit run against any other character still compares like a digit: the
         // key starts with one too.
@@ -325,100 +415,88 @@ fn natural_key(folded: &str) -> Option<String> {
         rest = &run[len..];
     }
     out.push_str(rest);
-    Some(out)
+    true
 }
 
-/// Empty, [`natural_key`] of the folded text, raw text.
-type ValueKey<'a> = (bool, String, &'a str);
-
-/// Sort key of one grouping value, ordered like [`cmp_values`]: empty last, then
-/// natural order of the text folded as [`natural_cmp`] folds it, then the raw text
+/// The sort keys of every entry's path in one text: per value whether it is empty
+/// and the [`push_natural_key`] of the value folded as [`natural_cmp`] folds it.
+/// Ordered like [`cmp_values`]: empty last, then natural order, then the raw text
 /// (as it breaks ties).
-fn value_key(raw: &str) -> Option<ValueKey<'_>> {
-    let folded = crate::util::text::fold(raw);
-    Some((raw.is_empty(), natural_key(&folded)?, raw))
+struct SortKeys {
+    text: String,
+    keys: Vec<(bool, Span)>,
+    /// Entry `i`'s keys are `keys[start[i]..start[i + 1]]`.
+    start: Vec<u32>,
 }
 
-/// `entries` with a path, sorted level by level with [`cmp_values`] (a shorter path
-/// first when one is a prefix of the other).
-fn sorted_entries(entries: &[Entry]) -> Vec<&Entry> {
-    let mut sorted: Vec<&Entry> = entries.iter().filter(|e| !e.path.is_empty()).collect();
-    let keys: Option<Vec<Vec<ValueKey>>> = sorted
-        .iter()
-        .map(|e| e.path.iter().map(|v| value_key(v)).collect())
-        .collect();
-    match keys {
-        Some(keys) => {
-            // Keys computed once per entry (stable, like `sort_by`).
-            let mut order: Vec<usize> = (0..sorted.len()).collect();
-            order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
-            order.into_iter().map(|i| sorted[i]).collect()
-        }
-        None => {
-            sorted.sort_by(|a, b| {
-                for (x, y) in a.path.iter().zip(&b.path) {
-                    let o = cmp_values(x, y);
-                    if o.is_ne() {
-                        return o;
-                    }
+impl SortKeys {
+    /// `None` when a value has a digit run too long for a key.
+    fn new(entries: &[Entry]) -> Option<SortKeys> {
+        let values = entries.iter().map(|e| e.path.len()).sum();
+        let mut keys = Vec::with_capacity(values);
+        let mut start = Vec::with_capacity(entries.len() + 1);
+        let mut text = String::new();
+        for e in entries {
+            start.push(keys.len() as u32);
+            for raw in &e.path {
+                let at = text.len();
+                if !push_natural_key(&crate::util::text::fold(raw), &mut text) {
+                    return None;
                 }
-                a.path.len().cmp(&b.path.len())
-            });
-            sorted
+                let len = (text.len() - at) as u32;
+                keys.push((
+                    raw.is_empty(),
+                    Span {
+                        start: at as u32,
+                        len,
+                    },
+                ));
+            }
         }
+        start.push(keys.len() as u32);
+        Some(SortKeys { text, keys, start })
+    }
+
+    fn of(&self, i: usize) -> &[(bool, Span)] {
+        let (a, b) = (self.start[i] as usize, self.start[i + 1] as usize);
+        &self.keys[a..b]
+    }
+
+    fn cmp(&self, entries: &[Entry], a: usize, b: usize) -> Ordering {
+        let (ka, kb) = (self.of(a), self.of(b));
+        for (level, (x, y)) in ka.iter().zip(kb).enumerate() {
+            let o =
+                x.0.cmp(&y.0)
+                    .then_with(|| span_text(&self.text, x.1).cmp(span_text(&self.text, y.1)))
+                    .then_with(|| entries[a].path[level].cmp(&entries[b].path[level]));
+            if o.is_ne() {
+                return o;
+            }
+        }
+        ka.len().cmp(&kb.len())
     }
 }
 
-/// Appends the Radio branch (README §14.3: favourites, then Browse…) to `nodes`;
-/// returns the Radio node.
-fn push_radio(nodes: &mut Vec<Node>, radio: &[(String, String)]) -> usize {
-    let radio_node = nodes.len();
-    nodes.push(Node {
-        key: Key::Radio,
-        label: "Radio".into(),
-        raw: String::new(),
-        folded: String::new(),
-        detail: String::new(),
-        level: 0,
-        parent: None,
-        children: Vec::new(),
-        leaves: 0,
-        tracks: 0,
-        library: false,
-    });
-    let browse = std::iter::once((String::new(), "Browse\u{2026}".to_string()));
-    for (uuid, name) in radio.iter().cloned().chain(browse) {
-        let n = nodes.len();
-        let key = if uuid.is_empty() {
-            Key::Browse
-        } else {
-            Key::Station(uuid.clone())
-        };
-        nodes.push(Node {
-            key,
-            folded: fold(&name),
-            label: name,
-            raw: uuid,
-            detail: String::new(),
-            level: 1,
-            parent: Some(radio_node),
-            children: Vec::new(),
-            leaves: 0,
-            tracks: 0,
-            library: false,
-        });
-        nodes[radio_node].children.push(n);
+/// Indices of the `entries` with a path, sorted level by level with [`cmp_values`]
+/// (a shorter path first when one is a prefix of the other); stable.
+fn sorted_entries(entries: &[Entry]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..entries.len())
+        .filter(|&i| !entries[i].path.is_empty())
+        .collect();
+    match SortKeys::new(entries) {
+        Some(keys) => order.sort_by(|&a, &b| keys.cmp(entries, a, b)),
+        None => order.sort_by(|&a, &b| {
+            let (a, b) = (&entries[a].path, &entries[b].path);
+            for (x, y) in a.iter().zip(b) {
+                let o = cmp_values(x, y);
+                if o.is_ne() {
+                    return o;
+                }
+            }
+            a.len().cmp(&b.len())
+        }),
     }
-    radio_node
-}
-
-fn plural(n: u32, one: &str, many: &str) -> String {
-    let n_text = crate::util::text::format_thousands(n as u64);
-    if n == 1 {
-        format!("{n_text} {one}")
-    } else {
-        format!("{n_text} {many}")
-    }
+    order
 }
 
 impl Tree {
@@ -428,13 +506,19 @@ impl Tree {
         let mut t = Tree {
             view,
             nodes: Vec::new(),
-            top: Vec::new(),
+            text: String::new(),
+            radio: Vec::new(),
+            radio_node: 0,
+            root_detail: Vec::new(),
             expanded: HashSet::from([Key::All]),
+            open: Vec::new(),
             filter: None,
             rows: Vec::new(),
             selected: None,
         };
-        t.build(entries, radio);
+        t.build(entries);
+        t.push_radio(radio);
+        t.sync_open();
         t.refresh_rows();
         t
     }
@@ -446,156 +530,316 @@ impl Tree {
     /// New library contents (or a new view): expansion and selection are kept
     /// where the nodes still exist; a new view starts collapsed again.
     pub fn set_entries(&mut self, view: View, entries: &[Entry], radio: &[(String, String)]) {
-        let selected = self.selected.map(|i| self.nodes[i].key.clone());
+        let selected = self.selected.map(|n| self.key(n));
         if view != self.view {
             self.view = view;
             self.expanded = HashSet::from([Key::All]);
         }
-        self.build(entries, radio);
+        let filter = self.filter.take().map(|f| (f.query, f.before));
+        self.build(entries);
+        self.push_radio(radio);
         self.selected = selected.and_then(|k| self.find(&k));
-        if let Some(f) = self.filter.take() {
-            self.apply_filter(&f.query, f.before);
+        self.sync_open();
+        if let Some((query, before)) = filter {
+            self.apply_filter(&query, before);
         }
         self.refresh_rows();
     }
 
-    fn build(&mut self, entries: &[Entry], radio: &[(String, String)]) {
-        let view = self.view;
-        let sorted = sorted_entries(entries);
-        let mut nodes = vec![Node {
-            key: Key::All,
-            label: "All Music".into(),
-            raw: String::new(),
-            folded: String::new(),
-            detail: String::new(),
-            level: 0,
-            parent: None,
-            children: Vec::new(),
-            leaves: 0,
-            tracks: 0,
-            library: true,
-        }];
-        // (parent node, folded value) → child: the node of a folded path, found without
-        // building the path for every level of every entry.
-        let mut index: HashMap<(usize, String), usize> = HashMap::new();
-        for e in sorted {
-            let mut parent = 0;
-            for (level, raw) in e.path.iter().enumerate() {
-                let at = (parent, fold(raw.trim()));
-                let node = match index.get(&at) {
-                    Some(&n) => n,
-                    None => {
-                        let n = nodes.len();
-                        // The key is the folded path from the top (`Key::Path`),
-                        // allocated at its final length.
-                        let mut path = Vec::with_capacity(level + 1);
-                        if let Key::Path(p) = &nodes[parent].key {
-                            path.extend(p.iter().cloned());
-                        }
-                        path.push(at.1.clone());
-                        let label = if raw.trim().is_empty() {
-                            view.unknown(level).to_string()
-                        } else {
-                            raw.clone()
-                        };
-                        nodes.push(Node {
-                            key: Key::Path(path),
-                            folded: fold(&label),
-                            label,
-                            raw: raw.clone(),
-                            detail: String::new(),
-                            level: level + 1,
-                            parent: Some(parent),
-                            children: Vec::new(),
-                            leaves: 0,
-                            tracks: 0,
-                            library: true,
-                        });
-                        nodes[parent].children.push(n);
-                        index.insert(at, n);
-                        n
-                    }
-                };
-                parent = node;
-            }
-            // `parent` is now the entry's own node.
-            let leaf = parent;
-            let first = nodes[leaf].leaves == 0;
-            if first && nodes[leaf].detail.is_empty() {
-                nodes[leaf].detail = e.detail.clone();
-            }
-            let mut up = Some(leaf);
-            while let Some(n) = up {
-                if first {
-                    nodes[n].leaves += 1;
+    /// All Music and the groups of `entries`, level by level (the Radio branch
+    /// follows). Each value's node is found by its parent and folded value, so case
+    /// variants merge and the node shows the first spelling in sort order; children
+    /// come in sort order.
+    fn build(&mut self, entries: &[Entry]) {
+        // The old tree goes first: a rebuild never holds two.
+        self.nodes = Vec::new();
+        self.text = String::new();
+        self.rows = Vec::new();
+        self.open = Vec::new();
+        let order = sorted_entries(entries);
+        let mut nodes = vec![Node::new(Kind::All, 0, TOP)];
+        let mut text = String::new();
+        // The node each sorted entry has reached (All Music before the first level).
+        let mut at: Vec<u32> = vec![0; order.len()];
+        let depth = order
+            .iter()
+            .map(|&e| entries[e].path.len())
+            .max()
+            .unwrap_or(0);
+        // The previous level's nodes.
+        let mut parents = 0..1u32;
+        for level in 0..depth {
+            // The level's nodes in the order their first entries come.
+            let mut new: Vec<Node> = Vec::new();
+            // Per sorted entry: its node in `new` (`u32::MAX`: the entry ended above).
+            let mut slot: Vec<u32> = vec![u32::MAX; order.len()];
+            {
+                let mut index: HashMap<(u32, String), u32> = HashMap::new();
+                // (parent, raw value, node) of the previous entry: the same value
+                // under the same parent needs no folding and no lookup.
+                let mut last: Option<(u32, &str, u32)> = None;
+                for (i, &e) in order.iter().enumerate() {
+                    let Some(raw) = entries[e].path.get(level) else {
+                        continue;
+                    };
+                    let parent = at[i];
+                    let node = match last {
+                        Some((p, r, node)) if p == parent && r == raw.as_str() => node,
+                        _ => match index.entry((parent, fold(raw.trim()))) {
+                            Slot::Occupied(o) => *o.get(),
+                            Slot::Vacant(v) => {
+                                let mut n = Node::new(Kind::Group, level as u32 + 1, parent);
+                                n.raw = push_text(&mut text, raw);
+                                let folded = &v.key().1;
+                                n.folded = if folded == raw {
+                                    n.raw
+                                } else {
+                                    push_text(&mut text, folded)
+                                };
+                                let node = new.len() as u32;
+                                new.push(n);
+                                *v.insert(node)
+                            }
+                        },
+                    };
+                    last = Some((parent, raw.as_str(), node));
+                    slot[i] = node;
                 }
-                nodes[n].tracks += e.tracks;
-                up = nodes[n].parent;
+            }
+            // Children next to each other, in the order of their first entries: a
+            // stable counting sort by parent.
+            let base = nodes.len() as u32;
+            let width = (parents.end - parents.start) as usize;
+            let mut start = vec![0u32; width + 1];
+            for n in &new {
+                start[(n.parent - parents.start) as usize + 1] += 1;
+            }
+            for k in 0..width {
+                start[k + 1] += start[k];
+            }
+            for (k, p) in parents.clone().enumerate() {
+                nodes[p as usize].first = base + start[k];
+                nodes[p as usize].count = start[k + 1] - start[k];
+            }
+            let mut placed = vec![0u32; new.len()];
+            let mut level_nodes = new.clone();
+            for (i, n) in new.iter().enumerate() {
+                let k = (n.parent - parents.start) as usize;
+                placed[i] = start[k];
+                level_nodes[start[k] as usize] = *n;
+                start[k] += 1;
+            }
+            drop(new);
+            nodes.extend_from_slice(&level_nodes);
+            for (i, &s) in slot.iter().enumerate() {
+                if let Some(&p) = placed.get(s as usize) {
+                    at[i] = base + p;
+                }
+            }
+            parents = base..nodes.len() as u32;
+        }
+        // Counts and the leaves' right-hand texts, entry by entry in sort order: a
+        // node counts as a leaf (album, folder with tracks) when an entry ends at it
+        // before any leaf below it was counted; that first entry gives its detail.
+        let mut leaves = vec![0u32; nodes.len()];
+        let mut detail_of = vec![u32::MAX; nodes.len()];
+        for (i, &e) in order.iter().enumerate() {
+            let leaf = at[i] as usize;
+            let first = leaves[leaf] == 0;
+            if first {
+                detail_of[leaf] = e as u32;
+            }
+            let tracks = entries[e].tracks;
+            let mut n = leaf;
+            loop {
+                if first {
+                    leaves[n] += 1;
+                }
+                let node = &mut nodes[n];
+                node.tracks = node.tracks.saturating_add(tracks);
+                if node.parent == TOP {
+                    break;
+                }
+                n = node.parent as usize;
             }
         }
-        // Details: counts for groups (Folder: tracks everywhere), years for albums.
-        for n in nodes.iter_mut() {
-            if n.key == Key::All {
-                n.detail = match view {
-                    View::Folder => plural(n.tracks, "track", "tracks"),
-                    _ => plural(n.leaves, "album", "albums"),
-                };
-            } else if view == View::Folder {
-                n.detail = crate::util::text::format_thousands(n.tracks as u64);
-            } else if !n.children.is_empty() {
-                n.detail = crate::util::text::format_thousands(n.leaves as u64);
-            }
+        // Right-hand texts: counts for groups (Folder: tracks everywhere), the year
+        // (Year › Album: the artist) for albums. Equal texts are stored once.
+        let folder = self.view == View::Folder;
+        let mut counts: HashMap<u32, Span> = HashMap::new();
+        let mut details: HashMap<&str, Span> = HashMap::new();
+        for n in 1..nodes.len() {
+            let span = if folder || nodes[n].count > 0 {
+                let v = if folder { nodes[n].tracks } else { leaves[n] };
+                *counts
+                    .entry(v)
+                    .or_insert_with(|| push_text(&mut text, &format_thousands(u64::from(v))))
+            } else {
+                match entries.get(detail_of[n] as usize) {
+                    Some(e) if !e.detail.is_empty() => *details
+                        .entry(e.detail.as_str())
+                        .or_insert_with(|| push_text(&mut text, &e.detail)),
+                    _ => Span::default(),
+                }
+            };
+            nodes[n].detail = span;
         }
-        let radio_node = push_radio(&mut nodes, radio);
+        let (base, count) = if folder {
+            ("common.tracks", nodes[0].tracks)
+        } else {
+            ("tree.albums", leaves[0])
+        };
+        let n = format_thousands(u64::from(count));
+        self.root_detail = LANGS
+            .iter()
+            .map(|&lang| {
+                let form = i18n::plural_in(lang, base, u64::from(count));
+                (lang, i18n::format(form, &[("n", &n)]))
+            })
+            .collect();
+        text.shrink_to_fit();
         self.nodes = nodes;
-        self.top = vec![0, radio_node];
+        self.text = text;
+    }
+
+    /// Appends the Radio branch (README §14.3: favourites, then Browse…).
+    fn push_radio(&mut self, radio: &[(String, String)]) {
+        let r = self.nodes.len() as u32;
+        self.radio_node = r;
+        self.radio = radio.to_vec();
+        let mut node = Node::new(Kind::Radio, 0, TOP);
+        node.first = r + 1;
+        node.count = radio.len() as u32 + 1;
+        self.nodes.push(node);
+        for i in 0..radio.len() {
+            self.nodes.push(Node::new(Kind::Station(i as u32), 1, r));
+        }
+        self.nodes.push(Node::new(Kind::Browse, 1, r));
+        self.nodes.shrink_to_fit();
     }
 
     /// New favourite stations (uuid, name): only the Radio branch is rebuilt;
     /// expansion, selection and a running filter are kept.
     pub fn set_radio(&mut self, radio: &[(String, String)]) {
-        let Some(&radio_node) = self.top.get(1) else {
-            return;
-        };
-        let selected = self.selected.map(|i| self.nodes[i].key.clone());
-        let mut nodes = std::mem::take(&mut self.nodes);
-        nodes.truncate(radio_node);
-        let radio_node = push_radio(&mut nodes, radio);
-        self.nodes = nodes;
-        self.top = vec![0, radio_node];
+        let selected = self.selected.map(|n| self.key(n));
+        self.nodes.truncate(self.radio_node as usize);
+        self.push_radio(radio);
         self.selected = selected.and_then(|k| self.find(&k));
+        self.sync_open();
         if let Some(f) = self.filter.take() {
             self.apply_filter(&f.query, f.before);
         }
         self.refresh_rows();
     }
 
-    fn find(&self, key: &Key) -> Option<usize> {
-        self.nodes.iter().position(|n| &n.key == key)
+    fn text(&self, s: Span) -> &str {
+        span_text(&self.text, s)
     }
 
-    fn is_expanded(&self, n: usize) -> bool {
-        let key = &self.nodes[n].key;
-        match &self.filter {
-            Some(f) => f.expanded.contains(key),
-            None => self.expanded.contains(key),
+    fn children(&self, n: u32) -> Range<u32> {
+        let node = &self.nodes[n as usize];
+        node.first..node.first + node.count
+    }
+
+    /// The uuid of a favourite station node.
+    fn uuid(&self, station: u32) -> &str {
+        self.radio
+            .get(station as usize)
+            .map_or("", |(uuid, _)| uuid.as_str())
+    }
+
+    /// The node's identity (folded values from the top for groups).
+    fn key(&self, n: u32) -> Key {
+        match self.nodes[n as usize].kind {
+            Kind::All => Key::All,
+            Kind::Radio => Key::Radio,
+            Kind::Browse => Key::Browse,
+            Kind::Station(i) => match self.uuid(i) {
+                "" => Key::Browse,
+                uuid => Key::Station(uuid.to_string()),
+            },
+            Kind::Group => {
+                let mut path = Vec::with_capacity(self.nodes[n as usize].level as usize);
+                let mut up = n;
+                while up != 0 && up != TOP {
+                    let node = &self.nodes[up as usize];
+                    path.push(self.text(node.folded).to_string());
+                    up = node.parent;
+                }
+                path.reverse();
+                Key::Path(path)
+            }
         }
     }
 
-    fn is_shown(&self, n: usize) -> bool {
-        self.filter.as_ref().is_none_or(|f| f.shown[n])
+    /// The child of `n` whose folded value is `folded`.
+    fn child(&self, n: u32, folded: &str) -> Option<u32> {
+        self.children(n)
+            .find(|&c| self.text(self.nodes[c as usize].folded) == folded)
+    }
+
+    fn find(&self, key: &Key) -> Option<u32> {
+        match key {
+            Key::All => Some(0),
+            Key::Path(path) => {
+                let (first, rest) = path.split_first()?;
+                let mut n = self.child(0, first)?;
+                for folded in rest {
+                    n = self.child(n, folded)?;
+                }
+                Some(n)
+            }
+            _ => (self.radio_node..self.nodes.len() as u32).find(|&n| self.key(n) == *key),
+        }
+    }
+
+    /// Recomputes `open` from `expanded` (after the nodes changed).
+    fn sync_open(&mut self) {
+        let mut open = vec![false; self.nodes.len()];
+        for key in &self.expanded {
+            if let Some(n) = self.find(key) {
+                open[n as usize] = true;
+            }
+        }
+        self.open = open;
+    }
+
+    fn is_expanded(&self, n: u32) -> bool {
+        match &self.filter {
+            Some(f) => f.open[n as usize],
+            None => self.open[n as usize],
+        }
+    }
+
+    fn is_shown(&self, n: u32) -> bool {
+        self.filter.as_ref().is_none_or(|f| f.shown[n as usize])
+    }
+
+    /// Opens or closes node `n` (the filter's state while filtering).
+    fn set_open(&mut self, n: u32, open: bool) {
+        if let Some(f) = &mut self.filter {
+            f.open[n as usize] = open;
+            return;
+        }
+        let key = self.key(n);
+        if open {
+            self.expanded.insert(key);
+        } else {
+            self.expanded.remove(&key);
+        }
+        self.open[n as usize] = open;
     }
 
     fn refresh_rows(&mut self) {
-        let mut rows = Vec::new();
-        let mut stack: Vec<usize> = self.top.iter().rev().copied().collect();
+        let mut rows = Vec::with_capacity(self.rows.len());
+        let mut stack: Vec<u32> = vec![self.radio_node, 0];
         while let Some(n) = stack.pop() {
             if !self.is_shown(n) {
                 continue;
             }
             rows.push(n);
             if self.is_expanded(n) {
-                stack.extend(self.nodes[n].children.iter().rev());
+                stack.extend(self.children(n).rev());
             }
         }
         self.rows = rows;
@@ -616,10 +860,10 @@ impl Tree {
             match self.selected {
                 // A node picked while filtering stays selected: its way opens.
                 Some(s) => {
-                    let mut up = self.nodes[s].parent;
-                    while let Some(p) = up {
-                        self.expanded.insert(self.nodes[p].key.clone());
-                        up = self.nodes[p].parent;
+                    let mut up = self.nodes[s as usize].parent;
+                    while up != TOP {
+                        self.set_open(up, true);
+                        up = self.nodes[up as usize].parent;
                     }
                 }
                 None => self.selected = before.and_then(|k| self.find(&k)),
@@ -627,7 +871,7 @@ impl Tree {
         } else {
             let before = match &self.filter {
                 Some(f) => f.before.clone(),
-                None => self.selected.map(|n| self.nodes[n].key.clone()),
+                None => self.selected.map(|n| self.key(n)),
             };
             self.apply_filter(&q, before);
             if let Some(s) = self.selected {
@@ -640,37 +884,46 @@ impl Tree {
     }
 
     fn apply_filter(&mut self, q: &str, before: Option<Key>) {
-        let mut shown = vec![false; self.nodes.len()];
-        let mut expanded = HashSet::new();
-        // (node, an ancestor matched) in preorder; post-order fix-ups below.
-        fn visit(
-            t: &Tree,
-            n: usize,
-            q: &str,
-            under_match: bool,
-            shown: &mut [bool],
-            expanded: &mut HashSet<Key>,
-        ) -> bool {
-            let node = &t.nodes[n];
-            let matched = n != 0 && node.folded.contains(q);
-            let mut any = matched;
-            for &c in &node.children {
-                any |= visit(t, c, q, under_match || matched, shown, expanded);
-            }
-            if any || under_match {
-                shown[n] = true;
-            }
-            // Matches and the way to them come expanded.
-            if any && !node.children.is_empty() {
-                expanded.insert(node.key.clone());
-            }
-            any
+        let library = self.radio_node as usize;
+        // Folded labels of unknown values per level, in the current language.
+        let mut unknown: Vec<String> = Vec::new();
+        let mut matched = vec![false; library];
+        for (n, m) in matched.iter_mut().enumerate().skip(1) {
+            let node = &self.nodes[n];
+            *m = if self.text(node.raw).trim().is_empty() {
+                let level = node.level as usize;
+                while unknown.len() < level {
+                    unknown.push(fold(self.view.unknown(unknown.len())));
+                }
+                unknown[level - 1].contains(q)
+            } else {
+                self.text(node.folded).contains(q)
+            };
         }
-        visit(self, 0, q, false, &mut shown, &mut expanded);
+        // Below a match (parents come before their children)…
+        let mut under = vec![false; library];
+        for n in 1..library {
+            let p = self.nodes[n].parent as usize;
+            under[n] = under[p] || matched[p];
+        }
+        // …and a match at or below (children after their parents).
+        let mut any = matched;
+        for n in (1..library).rev() {
+            if any[n] {
+                any[self.nodes[n].parent as usize] = true;
+            }
+        }
+        let mut shown = vec![false; self.nodes.len()];
+        let mut open = vec![false; self.nodes.len()];
+        for n in 0..library {
+            shown[n] = any[n] || under[n];
+            // Matches and the way to them come expanded.
+            open[n] = any[n] && self.nodes[n].count > 0;
+        }
         self.filter = Some(Filter {
             query: q.to_string(),
             shown,
-            expanded,
+            open,
             before,
         });
     }
@@ -688,10 +941,48 @@ impl Tree {
         self.rows.len()
     }
 
+    /// The node's label in the current language.
+    fn label(&self, n: u32) -> &str {
+        let node = &self.nodes[n as usize];
+        match node.kind {
+            Kind::All => crate::t!("tree.all_music"),
+            Kind::Radio => crate::t!("tree.radio"),
+            Kind::Browse => crate::t!("tree.browse"),
+            Kind::Station(i) => self
+                .radio
+                .get(i as usize)
+                .map_or("", |(_, name)| name.as_str()),
+            Kind::Group => {
+                let raw = self.text(node.raw);
+                if raw.trim().is_empty() {
+                    self.view.unknown(node.level as usize - 1)
+                } else {
+                    raw
+                }
+            }
+        }
+    }
+
+    /// The node's right-hand text.
+    fn detail(&self, n: u32) -> &str {
+        let node = &self.nodes[n as usize];
+        match node.kind {
+            Kind::All => {
+                let lang = i18n::lang();
+                self.root_detail
+                    .iter()
+                    .find(|(l, _)| *l == lang)
+                    .or(self.root_detail.first())
+                    .map_or("", |(_, s)| s.as_str())
+            }
+            Kind::Group => self.text(node.detail),
+            Kind::Radio | Kind::Station(_) | Kind::Browse => "",
+        }
+    }
+
     pub fn row(&self, i: usize) -> Option<Row<'_>> {
         let &n = self.rows.get(i)?;
-        let node = &self.nodes[n];
-        let visible_children = node.children.iter().any(|&c| self.is_shown(c));
+        let visible_children = self.children(n).any(|c| self.is_shown(c));
         let arrow = if !visible_children {
             Arrow::None
         } else if self.is_expanded(n) {
@@ -700,9 +991,9 @@ impl Tree {
             Arrow::Collapsed
         };
         Some(Row {
-            level: node.level,
-            label: &node.label,
-            detail: &node.detail,
+            level: self.nodes[n as usize].level as usize,
+            label: self.label(n),
+            detail: self.detail(n),
             arrow,
             selected: self.selected == Some(n),
         })
@@ -720,22 +1011,15 @@ impl Tree {
         self.selected.replace(n) != Some(n)
     }
 
-    fn ancestors_expanded(&self, n: usize) -> bool {
-        let mut up = self.nodes[n].parent;
-        while let Some(p) = up {
-            if !self.is_expanded(p) {
+    fn ancestors_expanded(&self, n: u32) -> bool {
+        let mut up = self.nodes[n as usize].parent;
+        while up != TOP {
+            if !self.is_expanded(up) {
                 return false;
             }
-            up = self.nodes[p].parent;
+            up = self.nodes[up as usize].parent;
         }
         true
-    }
-
-    fn expanded_set(&mut self) -> &mut HashSet<Key> {
-        match &mut self.filter {
-            Some(f) => &mut f.expanded,
-            None => &mut self.expanded,
-        }
     }
 
     /// Opens or closes the node of row `i`; a selection inside a closed node
@@ -744,14 +1028,10 @@ impl Tree {
         let Some(&n) = self.rows.get(i) else {
             return false;
         };
-        if self.nodes[n].children.is_empty() {
+        if self.nodes[n as usize].count == 0 {
             return false;
         }
-        let key = self.nodes[n].key.clone();
-        let set = self.expanded_set();
-        if !set.remove(&key) {
-            set.insert(key);
-        }
+        self.set_open(n, !self.is_expanded(n));
         if let Some(s) = self.selected {
             if !self.ancestors_expanded(s) {
                 self.selected = Some(n);
@@ -761,17 +1041,11 @@ impl Tree {
         true
     }
 
-    fn set_expanded(&mut self, n: usize, open: bool) -> bool {
-        if self.nodes[n].children.is_empty() || self.is_expanded(n) == open {
+    fn set_expanded(&mut self, n: u32, open: bool) -> bool {
+        if self.nodes[n as usize].count == 0 || self.is_expanded(n) == open {
             return false;
         }
-        let key = self.nodes[n].key.clone();
-        let set = self.expanded_set();
-        if open {
-            set.insert(key);
-        } else {
-            set.remove(&key);
-        }
+        self.set_open(n, open);
         self.refresh_rows();
         true
     }
@@ -779,26 +1053,22 @@ impl Tree {
     /// Expands the nodes along `path` (raw values) and selects the last one —
     /// for restoring state and for the demo fixture.
     pub fn reveal(&mut self, path: &[&str], select: bool) -> bool {
-        let mut folded = Vec::new();
         let mut node = 0;
         for v in path {
-            folded.push(fold(v.trim()));
-            match self.find(&Key::Path(folded.clone())) {
+            match self.child(node, &fold(v.trim())) {
                 Some(n) => node = n,
                 None => return false,
             }
         }
-        let mut up = self.nodes[node].parent;
-        while let Some(p) = up {
-            let key = self.nodes[p].key.clone();
-            self.expanded_set().insert(key);
-            up = self.nodes[p].parent;
+        let mut up = self.nodes[node as usize].parent;
+        while up != TOP {
+            self.set_open(up, true);
+            up = self.nodes[up as usize].parent;
         }
-        if !select {
-            let key = self.nodes[node].key.clone();
-            self.expanded_set().insert(key);
-        } else {
+        if select {
             self.selected = Some(node);
+        } else {
+            self.set_open(node, true);
         }
         self.refresh_rows();
         true
@@ -824,9 +1094,9 @@ impl Tree {
                 if self.set_expanded(n, false) {
                     return false;
                 }
-                match self.nodes[n].parent {
-                    Some(p) => self.rows.iter().position(|&x| x == p).unwrap_or(r),
-                    None => r,
+                match self.nodes[n as usize].parent {
+                    TOP => r,
+                    p => self.rows.iter().position(|&x| x == p).unwrap_or(r),
                 }
             }
             (Nav::Right, Some(r)) => {
@@ -836,7 +1106,7 @@ impl Tree {
                 }
                 if self.is_expanded(n)
                     && r + 1 < count
-                    && self.nodes[self.rows[r + 1]].parent == Some(n)
+                    && self.nodes[self.rows[r + 1] as usize].parent == n
                 {
                     r + 1
                 } else {
@@ -860,22 +1130,26 @@ impl Tree {
     pub fn row_is_leaf(&self, i: usize) -> bool {
         self.rows
             .get(i)
-            .is_some_and(|&n| self.nodes[n].children.is_empty())
+            .is_some_and(|&n| self.nodes[n as usize].count == 0)
     }
 
-    fn pick(&self, n: usize) -> Option<Pick> {
-        let node = &self.nodes[n];
-        Some(match &node.key {
-            Key::All => Pick::All,
-            Key::Radio => Pick::Radio,
-            Key::Browse => Pick::Browse,
-            Key::Station(uuid) => Pick::Station(uuid.clone()),
-            Key::Path(_) => {
-                let mut values = vec![node.raw.clone()];
-                let mut up = node.parent;
-                while let Some(p) = up.filter(|&p| p != 0) {
-                    values.push(self.nodes[p].raw.clone());
-                    up = self.nodes[p].parent;
+    fn pick(&self, n: u32) -> Option<Pick> {
+        let node = self.nodes.get(n as usize)?;
+        Some(match node.kind {
+            Kind::All => Pick::All,
+            Kind::Radio => Pick::Radio,
+            Kind::Browse => Pick::Browse,
+            Kind::Station(i) => match self.uuid(i) {
+                "" => Pick::Browse,
+                uuid => Pick::Station(uuid.to_string()),
+            },
+            Kind::Group => {
+                let mut values = Vec::with_capacity(node.level as usize);
+                let mut up = n;
+                while up != 0 && up != TOP {
+                    let node = &self.nodes[up as usize];
+                    values.push(self.text(node.raw).to_string());
+                    up = node.parent;
                 }
                 values.reverse();
                 Pick::Group(self.view, values)
@@ -885,15 +1159,15 @@ impl Tree {
 
     /// Label of the selected node ("All Music", an artist, an album…).
     pub fn selected_label(&self) -> Option<&str> {
-        self.selected.map(|n| self.nodes[n].label.as_str())
+        self.selected.map(|n| self.label(n))
     }
 
     /// Tracks below the selected node (0 for the Radio branch).
     pub fn selected_tracks(&self) -> u32 {
         self.selected
-            .filter(|&n| self.nodes[n].library)
-            .map(|n| self.nodes[n].tracks)
-            .unwrap_or(0)
+            .map(|n| &self.nodes[n as usize])
+            .filter(|node| matches!(node.kind, Kind::All | Kind::Group))
+            .map_or(0, |node| node.tracks)
     }
 }
 
@@ -910,6 +1184,12 @@ pub enum Nav {
     /// Open, else go to the first child.
     Right,
 }
+
+/// The tree before Faz 17 (one heap node per value, keys on every node), kept as
+/// the reference the equivalence tests compare with.
+#[cfg(test)]
+#[path = "tree_reference.rs"]
+mod reference;
 
 #[cfg(test)]
 mod tests {
@@ -952,6 +1232,17 @@ mod tests {
                 format!("{}{}", "  ".repeat(r.level), r.label)
             })
             .collect()
+    }
+
+    fn natural_key(folded: &str) -> Option<String> {
+        let mut out = String::new();
+        push_natural_key(folded, &mut out).then_some(out)
+    }
+
+    /// The sort key of one grouping value, as [`SortKeys`] orders it.
+    fn value_key(raw: &str) -> Option<(bool, String, &str)> {
+        let folded = crate::util::text::fold(raw);
+        Some((raw.is_empty(), natural_key(&folded)?, raw))
     }
 
     #[test]
@@ -1007,6 +1298,13 @@ mod tests {
             Some("cd 0011 track 0017")
         );
         assert_eq!(natural_key(&"9".repeat(1000)), None);
+        // The entry order uses the same keys, level by level.
+        let entries: Vec<Entry> = values.iter().map(|v| album(v, v, "", 1)).collect();
+        let order = sorted_entries(&entries);
+        for w in order.windows(2) {
+            let (a, b) = (values[w[0]], values[w[1]]);
+            assert_ne!(cmp_values(a, b), Ordering::Greater, "{a:?} before {b:?}");
+        }
     }
 
     #[test]
@@ -1342,5 +1640,364 @@ mod tests {
         );
         assert_eq!(View::parse("x"), None);
         assert_eq!(View::Folder.label(), "Folder");
+    }
+
+    #[test]
+    fn texts_come_from_the_language_files() {
+        // Looked up through plural_in, so the key scan does not see them.
+        for lang in LANGS {
+            for base in ["tree.albums", "common.tracks"] {
+                for n in [1, 2] {
+                    assert_ne!(i18n::plural_in(lang, base, n), base, "{base} {lang:?}");
+                }
+            }
+        }
+        // All Music's count is made in every language when the tree is built;
+        // the labels are looked up when drawn.
+        let t = Tree::new(View::ArtistAlbum, &demo(), &[]);
+        let tr = |l: Lang| t.root_detail.iter().find(|(x, _)| *x == l).cloned();
+        assert_eq!(tr(Lang::En).map(|d| d.1).as_deref(), Some("16 albums"));
+        assert_eq!(tr(Lang::Tr).map(|d| d.1).as_deref(), Some("16 albüm"));
+        assert_eq!(i18n::text_in(Lang::Tr, "tree.all_music"), "Tüm müzikler");
+        // View names: English as before (Preferences › Display compares with it),
+        // Turkish as Preferences shows them.
+        let names = |lang| {
+            [
+                "tree.view_artist_album",
+                "tree.view_genre_artist_album",
+                "tree.view_year_album",
+                "tree.view_folder",
+            ]
+            .map(|k| i18n::text_in(lang, k))
+        };
+        let english: Vec<&str> = View::ALL.iter().map(|v| v.label()).collect();
+        assert_eq!(english, names(Lang::En));
+        assert_eq!(
+            english,
+            [
+                "Artist › Album",
+                "Genre › Artist › Album",
+                "Year › Album",
+                "Folder"
+            ]
+        );
+        assert_eq!(
+            names(Lang::Tr),
+            [
+                "Sanatçı › Albüm",
+                "Tür › Sanatçı › Albüm",
+                "Yıl › Albüm",
+                "Klasör yapısı"
+            ]
+        );
+        let one = Tree::new(View::Folder, &[album("C:\\Music", "A", "", 1)][..1], &[]);
+        assert_eq!(one.row(0).map(|r| r.detail), Some("1 track"));
+        let big = vec![Entry {
+            path: vec!["C:\\Music".into()],
+            detail: String::new(),
+            tracks: 15_733,
+        }];
+        let t = Tree::new(View::Folder, &big, &[]);
+        assert_eq!(t.row(0).map(|r| r.detail), Some("15,733 tracks"));
+        assert_eq!(t.row(1).map(|r| r.detail), Some("15,733"));
+    }
+
+    #[test]
+    fn nodes_are_compact_and_the_rows_lazy() {
+        // 2,000 albums of 400 artists: one node per value, children next to each
+        // other, the texts in one string.
+        let entries: Vec<Entry> = (0..2000)
+            .map(|i| {
+                album(
+                    &format!("Artist {}", i % 400),
+                    &format!("Album {i}"),
+                    "2001",
+                    3,
+                )
+            })
+            .collect();
+        let t = Tree::new(View::ArtistAlbum, &entries, &[]);
+        assert_eq!(t.radio_node, 1 + 400 + 2000);
+        assert_eq!(t.nodes.len(), 2401 + 2);
+        assert_eq!(t.row_count(), 1 + 400 + 1, "artists closed");
+        assert_eq!(t.nodes[0].count, 400);
+        for n in 1..t.radio_node {
+            let node = t.nodes[n as usize];
+            let p = &t.nodes[node.parent as usize];
+            assert!(p.first <= n && n < p.first + p.count, "node {n}");
+        }
+        // Only the expanded keys are kept as keys.
+        assert_eq!(t.expanded.len(), 1);
+        assert!(std::mem::size_of::<Node>() <= 56);
+        assert_eq!(t.row(0).map(|r| r.detail), Some("2,000 albums"));
+    }
+
+    // -- Equivalence with the tree before Faz 17 -------------------------------
+
+    /// xorshift64*: deterministic, no crate.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n.max(1) as u64) as usize
+        }
+
+        fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+            items[self.below(items.len())]
+        }
+    }
+
+    const ARTISTS: &[&str] = &[
+        "Aster Lane",
+        "aster lane",
+        "ASTER LANE ",
+        " Aster Lane",
+        "Mara Velden",
+        "İlkay Şahin",
+        "ilkay şahin",
+        "Işık",
+        "ışık",
+        "Straße",
+        "Strasse",
+        "STRASSE",
+        "",
+        "  ",
+        "Track 2",
+        "Track 10",
+        "track 02",
+        "007",
+        "7",
+        "a",
+        "A",
+        "Unknown artist",
+        "ǅemal",
+        "x\u{307}y",
+    ];
+    const ALBUMS: &[&str] = &[
+        "Low Tide Radio",
+        "low tide radio",
+        "Glass Orchard",
+        "Kıyı",
+        "KIYI",
+        "",
+        " ",
+        "Vol. 2",
+        "Vol. 10",
+        "vol. 02",
+        "ß",
+        "ss",
+        "x",
+        "Σίσυφος",
+        "σίσυφοσ",
+    ];
+    const GENRES: &[&str] = &["Jazz", "jazz", "Dream Pop", "", "Rock", "rock "];
+    const YEARS: &[&str] = &["2019", "2019 ", "2016", "", "0", "00", "1999"];
+    const DETAILS: &[&str] = &["2019", "", "2020", "Northern Static", "1999"];
+    const ROOTS: &[&str] = &["C:\\Music", "c:\\music", "D:\\Archive", "D:\\Archive\\"];
+    const DIRS: &[&str] = &["A", "a", "B", "Live", "live", "CD 1", "CD 10", "CD 2", ""];
+    const QUERIES: &[&str] = &[
+        "", " ", "a", "A", "st", "ı", "I", "İ", "unknown", "zz", "ss", "ß", "2", "lane", "ışık",
+        "low tide", "vol", "σ", "music", "c:\\", "live", "0",
+    ];
+    const STATIONS: &[(&str, &str)] = &[
+        ("u1", "Harbour FM"),
+        ("u2", "Night Ferry"),
+        ("", "No uuid"),
+        ("u1", "Harbour again"),
+    ];
+
+    fn random_entries(rng: &mut Rng, view: View) -> Vec<Entry> {
+        let count = rng.below(40);
+        (0..count)
+            .map(|_| {
+                let path: Vec<String> = match view {
+                    View::ArtistAlbum => vec![rng.pick(ARTISTS), rng.pick(ALBUMS)],
+                    View::GenreArtistAlbum => {
+                        vec![rng.pick(GENRES), rng.pick(ARTISTS), rng.pick(ALBUMS)]
+                    }
+                    View::YearAlbum => vec![rng.pick(YEARS), rng.pick(ALBUMS)],
+                    View::Folder => {
+                        let mut p = vec![rng.pick(ROOTS)];
+                        for _ in 0..rng.below(4) {
+                            p.push(rng.pick(DIRS));
+                        }
+                        p
+                    }
+                }
+                .into_iter()
+                .map(String::from)
+                .collect();
+                Entry {
+                    path,
+                    detail: rng.pick(DETAILS).to_string(),
+                    tracks: 1 + rng.below(20) as u32,
+                }
+            })
+            .collect()
+    }
+
+    fn random_radio(rng: &mut Rng) -> Vec<(String, String)> {
+        STATIONS
+            .iter()
+            .filter(|_| rng.below(2) == 0)
+            .map(|(u, n)| (u.to_string(), n.to_string()))
+            .collect()
+    }
+
+    /// Everything the tree shows or answers.
+    fn state(t: &Tree) -> Vec<String> {
+        let mut out: Vec<String> = (0..t.row_count())
+            .map(|i| format!("{:?} {:?} {}", t.row(i), t.row_pick(i), t.row_is_leaf(i)))
+            .collect();
+        out.push(format!(
+            "{:?} {:?} {:?} {} {} {} {:?}",
+            t.selected_row(),
+            t.selected_pick(),
+            t.selected_label(),
+            t.selected_tracks(),
+            t.filtering(),
+            t.no_matches(),
+            t.view(),
+        ));
+        out
+    }
+
+    fn reference_state(t: &reference::Tree) -> Vec<String> {
+        let mut out: Vec<String> = (0..t.row_count())
+            .map(|i| format!("{:?} {:?} {}", t.row(i), t.row_pick(i), t.row_is_leaf(i)))
+            .collect();
+        out.push(format!(
+            "{:?} {:?} {:?} {} {} {} {:?}",
+            t.selected_row(),
+            t.selected_pick(),
+            t.selected_label(),
+            t.selected_tracks(),
+            t.filtering(),
+            t.no_matches(),
+            t.view(),
+        ));
+        out
+    }
+
+    #[test]
+    fn behaves_like_the_tree_before_faz_17() {
+        let navs = [
+            Nav::Up,
+            Nav::Down,
+            Nav::PageUp,
+            Nav::PageDown,
+            Nav::Home,
+            Nav::End,
+            Nav::Left,
+            Nav::Right,
+        ];
+        for seed in 1..=60u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let mut view = View::ALL[rng.below(4)];
+            let mut entries = random_entries(&mut rng, view);
+            let radio = random_radio(&mut rng);
+            let mut new = Tree::new(view, &entries, &radio);
+            let mut old = reference::Tree::new(view, &entries, &radio);
+            assert_eq!(state(&new), reference_state(&old), "seed {seed}: build");
+            for step in 0..120 {
+                let rows = new.row_count();
+                let (a, b) = match rng.below(9) {
+                    0 | 1 => {
+                        let i = rng.below(rows + 1);
+                        (new.toggle_row(i), old.toggle_row(i))
+                    }
+                    2 => {
+                        let i = rng.below(rows + 1);
+                        (new.select_row(i), old.select_row(i))
+                    }
+                    3 => {
+                        let nav = navs[rng.below(navs.len())];
+                        let page = rng.below(5);
+                        (new.key_nav(nav, page), old.key_nav(nav, page))
+                    }
+                    4 => {
+                        let q = rng.pick(QUERIES);
+                        new.set_filter(q);
+                        old.set_filter(q);
+                        (true, true)
+                    }
+                    5 => {
+                        if rng.below(3) == 0 {
+                            view = View::ALL[rng.below(4)];
+                            entries = random_entries(&mut rng, view);
+                        } else {
+                            entries.retain(|_| rng.below(5) != 0);
+                            entries.extend(random_entries(&mut rng, view).into_iter().take(5));
+                        }
+                        let radio = random_radio(&mut rng);
+                        new.set_entries(view, &entries, &radio);
+                        old.set_entries(view, &entries, &radio);
+                        (true, true)
+                    }
+                    6 => {
+                        let radio = random_radio(&mut rng);
+                        new.set_radio(&radio);
+                        old.set_radio(&radio);
+                        (true, true)
+                    }
+                    _ => {
+                        let path: Vec<String> = match entries.get(rng.below(entries.len() + 1)) {
+                            Some(e) => {
+                                let keep = 1 + rng.below(e.path.len());
+                                let mut p = e.path[..keep].to_vec();
+                                if rng.below(4) == 0 {
+                                    // Another spelling of the same values.
+                                    p = p.iter().map(|v| v.to_uppercase()).collect();
+                                }
+                                p
+                            }
+                            None => vec![rng.pick(ARTISTS).to_string()],
+                        };
+                        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                        let select = rng.below(2) == 0;
+                        (new.reveal(&path, select), old.reveal(&path, select))
+                    }
+                };
+                assert_eq!(a, b, "seed {seed} step {step}: result");
+                assert_eq!(
+                    state(&new),
+                    reference_state(&old),
+                    "seed {seed} step {step}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn demo_trees_match_the_reference_in_every_view() {
+        let demo = crate::app::fixture::build();
+        let tracks: Vec<&TrackInfo> = demo.store.iter().map(|t| t.as_ref()).collect();
+        let roots = vec![crate::app::fixture::MUSIC_ROOT.to_string()];
+        for view in View::ALL {
+            let entries = entries_from(view, &tracks, &roots);
+            let mut new = Tree::new(view, &entries, &[]);
+            let mut old = reference::Tree::new(view, &entries, &[]);
+            // Everything open.
+            for _ in 0..4 {
+                for i in (0..new.row_count()).rev() {
+                    if new.row(i).is_some_and(|r| r.arrow == Arrow::Collapsed) {
+                        assert_eq!(new.toggle_row(i), old.toggle_row(i));
+                    }
+                }
+            }
+            assert_eq!(state(&new), reference_state(&old), "{view:?}");
+            for q in QUERIES {
+                new.set_filter(q);
+                old.set_filter(q);
+                assert_eq!(state(&new), reference_state(&old), "{view:?} {q:?}");
+            }
+        }
     }
 }

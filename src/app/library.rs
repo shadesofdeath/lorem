@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 /// `WM_APP` message id: library results are waiting in [`Library::take`].
@@ -39,7 +39,7 @@ pub enum LibEvent {
     /// Results of [`Library::search`] number `seq`.
     Search {
         seq: u64,
-        result: Result<Vec<TrackInfo>, String>,
+        result: Result<SearchResults, String>,
     },
     /// New contents of autoplaylist `playlist` (file id).
     Auto {
@@ -81,11 +81,121 @@ enum WriteCmd {
     Quit,
 }
 
+/// Rows that come with a search's results: every row when there are no more matches
+/// than this, else the first ones. The Library search window keeps at most this many
+/// rows and reads the others when they are shown (README §19's 512-row LRU).
+pub const SEARCH_ROWS: usize = 512;
+
+/// What a search found, in order.
+///
+/// A large result brings every match's database id and group (header text) but only
+/// the first [`SEARCH_ROWS`] rows; [`SearchResults::source`] reads others.
+#[derive(Debug, Default)]
+pub struct SearchResults {
+    /// Database ids of the matches.
+    pub ids: Vec<i64>,
+    /// Rows of the first matches: all of them when [`SearchResults::complete`].
+    pub rows: Vec<TrackInfo>,
+    /// Group of every match (consecutive equal header texts share one) and the texts,
+    /// made with the format of [`set_search_format`]. Empty for a complete result
+    /// (the window groups its rows itself, as a playlist).
+    pub groups: Vec<u32>,
+    pub titles: Vec<String>,
+    /// Reads further rows (`None` for results made without a library).
+    pub source: Option<RowSource>,
+}
+
+impl SearchResults {
+    /// Whether every match's row is in [`SearchResults::rows`].
+    pub fn complete(&self) -> bool {
+        self.rows.len() == self.ids.len()
+    }
+}
+
+/// The rows that came with the results: every match's when
+/// [`SearchResults::complete`] (always up to [`SEARCH_ROWS`] matches).
+impl IntoIterator for SearchResults {
+    type Item = TrackInfo;
+    type IntoIter = std::vec::IntoIter<TrackInfo>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.into_iter()
+    }
+}
+
+/// Rows read for [`RowSource::fetch`]: the tag given and `(database id, track)` pairs.
+pub type FetchedRows = (u64, Vec<(i64, TrackInfo)>);
+
+/// Reads rows of search results on the library's reader thread.
+#[derive(Clone, Debug)]
+pub struct RowSource {
+    read: Sender<ReadCmd>,
+}
+
+impl RowSource {
+    /// Reads the tracks of `ids` (in that order; ids no longer in the library are left
+    /// out), sends them through `reply` with `tag` and posts `WM_APP + msg` to `wake`.
+    /// False when the library has closed.
+    pub fn fetch(
+        &self,
+        tag: u64,
+        ids: Vec<i64>,
+        reply: Sender<FetchedRows>,
+        wake: Poster,
+        msg: u32,
+    ) -> bool {
+        self.read
+            .send(ReadCmd::Rows {
+                tag,
+                ids,
+                reply,
+                wake,
+                msg,
+            })
+            .is_ok()
+    }
+}
+
+#[cfg(test)]
+impl RowSource {
+    /// A source whose library has closed (tests of what holds one).
+    pub(crate) fn closed() -> RowSource {
+        let (read, _) = mpsc::channel();
+        RowSource { read }
+    }
+}
+
+/// The Library search window's group header format: large results come with each
+/// match's header text so that the window needs only the rows it shows.
+static SEARCH_FORMAT: Mutex<String> = Mutex::new(String::new());
+
+/// Sets the format [`SearchResults::titles`] are made with (the Library search window
+/// does when it opens; its format stays as long as it is open).
+pub fn set_search_format(fmt: &str) {
+    if let Ok(mut f) = SEARCH_FORMAT.lock() {
+        fmt.clone_into(&mut f);
+    }
+}
+
+fn search_format() -> String {
+    SEARCH_FORMAT.lock().map(|f| f.clone()).unwrap_or_default()
+}
+
 enum ReadCmd {
     Search {
         seq: u64,
         query: String,
         order: Option<(String, bool)>,
+        format: String,
+        source: RowSource,
+    },
+    /// See [`RowSource::fetch`].
+    Rows {
+        tag: u64,
+        ids: Vec<i64>,
+        reply: Sender<FetchedRows>,
+        wake: Poster,
+        msg: u32,
     },
     Auto {
         playlist: u32,
@@ -240,11 +350,17 @@ impl Library {
         let _ = self.write.send(WriteCmd::SetRating { keys, rating });
     }
 
+    /// Searches the library ([`LibEvent::Search`]; large results grouped with the
+    /// format of [`set_search_format`]).
     pub fn search(&self, seq: u64, query: &str, order: Option<(String, bool)>) {
         let _ = self.read.send(ReadCmd::Search {
             seq,
             query: query.to_string(),
             order,
+            format: search_format(),
+            source: RowSource {
+                read: self.read.clone(),
+            },
         });
     }
 
@@ -613,12 +729,67 @@ fn run_query(db: &Db, q: &str, order: Option<(String, bool)>) -> Result<Vec<Trac
         .collect())
 }
 
+/// A search as the Library search window gets it: every match's id and (for a
+/// large result) group under `format`, the first [`SEARCH_ROWS`] rows. The rows are
+/// read one at a time, so a large result never holds every row.
+pub fn read_search(
+    db: &Db,
+    q: &str,
+    order: Option<(String, bool)>,
+    format: &str,
+    source: Option<RowSource>,
+) -> Result<SearchResults, String> {
+    let compiled = query::compile(q, now_unix()).map_err(|e| e.to_string())?;
+    let order = order.as_ref().map(|(f, d)| (f.as_str(), *d));
+    let mut r = SearchResults {
+        source,
+        ..SearchResults::default()
+    };
+    let mut groups = crate::ui::state::Grouper::new(format);
+    let mut prev: Option<TrackInfo> = None;
+    db.search_each(&compiled, order, |id, t| {
+        groups.push(prev.as_ref().map(Some), Some(&t));
+        r.ids.push(id);
+        if r.rows.len() < SEARCH_ROWS {
+            r.rows.push(t.clone());
+        }
+        prev = Some(t);
+    })
+    .map_err(|e| e.to_string())?;
+    if !r.complete() {
+        (r.groups, r.titles) = groups.finish();
+    }
+    r.ids.shrink_to_fit();
+    Ok(r)
+}
+
 fn handle_read(db: &Db, cmd: ReadCmd, out: &Out) {
     match cmd {
         ReadCmd::Quit => {}
-        ReadCmd::Search { seq, query, order } => {
-            let result = run_query(db, &query, order);
+        ReadCmd::Search {
+            seq,
+            query,
+            order,
+            format,
+            source,
+        } => {
+            let result = read_search(db, &query, order, &format, Some(source));
             out.send(LibEvent::Search { seq, result });
+        }
+        ReadCmd::Rows {
+            tag,
+            ids,
+            reply,
+            wake,
+            msg,
+        } => {
+            let rows = db.tracks_by_id(&ids).unwrap_or_else(|e| {
+                crate::log_error!("library rows: {e}");
+                Vec::new()
+            });
+            if reply.send((tag, rows)).is_ok() {
+                wake.post(msg, 0, 0);
+            }
         }
         ReadCmd::Auto {
             playlist,
@@ -657,6 +828,100 @@ fn handle_read(db: &Db, cmd: ReadCmd, out: &Out) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn library(n: usize) -> (Db, Vec<i64>) {
+        let mut db = Db::open_in_memory().expect("open");
+        let tracks: Vec<TrackInfo> = (0..n)
+            .map(|i| TrackInfo {
+                path: format!("C:\\M\\{:03}\\{i:05}.flac", i / 7),
+                title: format!("Track {i}"),
+                artist: format!("Artist {}", i / 50),
+                album: format!("Album {}", i / 7),
+                date: if i % 3 == 0 {
+                    String::new()
+                } else {
+                    "2001".into()
+                },
+                track_no: (i % 7) as u32 + 1,
+                ..TrackInfo::default()
+            })
+            .collect();
+        let ids = db.upsert_tracks(&tracks, true).expect("upsert");
+        (db, ids)
+    }
+
+    #[test]
+    fn large_searches_bring_every_id_and_header_but_the_first_rows() {
+        let (db, _) = library(1300);
+        let fmt = "%album artist% \u{2013} %album%[ (%date%)]";
+        let all = db
+            .search(&query::compile("", 0).expect("query"), None)
+            .expect("search");
+        let r = read_search(&db, "", None, fmt, Some(RowSource::closed())).expect("results");
+        assert!(!r.complete());
+        assert_eq!(r.ids, all.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        assert_eq!(r.rows.len(), SEARCH_ROWS);
+        assert_eq!(
+            r.rows[..],
+            all[..SEARCH_ROWS]
+                .iter()
+                .map(|(_, t)| t.clone())
+                .collect::<Vec<_>>()[..]
+        );
+        // The headers a playlist of every row would show.
+        let mut g = crate::ui::state::Grouper::new(fmt);
+        let mut prev: Option<&TrackInfo> = None;
+        for (_, t) in &all {
+            g.push(prev.map(Some), Some(t));
+            prev = Some(t);
+        }
+        let (groups, titles) = g.finish();
+        assert_eq!((r.groups, r.titles), (groups, titles));
+        assert!(r.source.is_some());
+        // Small results come whole and the window groups them.
+        let small = read_search(&db, "\"Track 12\"", None, fmt, None).expect("results");
+        assert!(small.complete() && !small.ids.is_empty());
+        assert!(small.groups.is_empty() && small.titles.is_empty());
+        let titles: Vec<String> = small.into_iter().map(|t| t.title).collect();
+        assert!(
+            titles.iter().all(|t| t.starts_with("Track 12")),
+            "{titles:?}"
+        );
+    }
+
+    #[test]
+    fn rows_are_read_for_the_search_window() {
+        let (db, ids) = library(20);
+        let (tx, _rx) = mpsc::channel();
+        let out = Out {
+            tx,
+            poster: None,
+            posted: Arc::new(AtomicBool::new(false)),
+        };
+        let (reply, rows) = mpsc::channel();
+        let wake = crate::sys::window::WindowId::NULL.poster();
+        handle_read(
+            &db,
+            ReadCmd::Rows {
+                tag: 7,
+                ids: vec![ids[3], ids[1], 999_999],
+                reply,
+                wake,
+                msg: 1,
+            },
+            &out,
+        );
+        let (tag, got) = rows.try_recv().expect("rows");
+        assert_eq!(tag, 7);
+        let got: Vec<(i64, String)> = got.into_iter().map(|(id, t)| (id, t.title)).collect();
+        assert_eq!(
+            got,
+            [
+                (ids[3], "Track 3".to_string()),
+                (ids[1], "Track 1".to_string())
+            ]
+        );
+    }
 
     #[test]
     fn sort_field_parsing() {

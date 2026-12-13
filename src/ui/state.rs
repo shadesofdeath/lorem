@@ -7,6 +7,7 @@ use super::theme::{self, SystemTheme, ThemeMode};
 use super::tokens::Tokens;
 use super::widgets::listview::{self, ColumnSpec};
 use crate::app::model::Model;
+use crate::library::track::TrackInfo;
 use crate::library::tree::{Tree, View};
 use crate::playlist::groups::Groups;
 use crate::sys::d2d::PixelImage;
@@ -308,34 +309,189 @@ pub fn build_cache(m: &Model, pl: usize, fmt: &str, row_h: u32, group_h: u32) ->
         return ListCache::default();
     };
     let (keys, titles) = group_keys(m, &p.items, fmt);
+    cache_from_groups(&keys, titles, fmt, p.rev(), row_h, group_h)
+}
+
+/// A group cache from per-item group ids and their texts (see [`Grouper`]): the
+/// Library search window gets these with a large result instead of its rows.
+pub fn cache_from_groups(
+    keys: &[u32],
+    titles: Vec<String>,
+    fmt: &str,
+    rev: u64,
+    row_h: u32,
+    group_h: u32,
+) -> ListCache {
     let groups = if fmt.trim().is_empty() {
-        Groups::build(None, p.items.len(), group_h, row_h)
+        Groups::build(None, keys.len(), group_h, row_h)
     } else {
-        Groups::build(Some(&keys), p.items.len(), group_h, row_h)
+        Groups::build(Some(keys), keys.len(), group_h, row_h)
     };
     ListCache {
-        rev: p.rev(),
+        rev,
         valid: true,
         groups,
         titles,
     }
 }
 
-/// Per-item group ids (consecutive equal header texts share an id) and the texts.
-fn group_keys(m: &Model, items: &[u32], fmt: &str) -> (Vec<u32>, Vec<String>) {
-    let mut keys = Vec::with_capacity(items.len());
-    let mut titles: Vec<String> = Vec::new();
-    let mut last: Option<String> = None;
-    for id in items {
-        let text = match m.track(*id) {
-            Some(t) => super::fmt::group_title(fmt, t),
-            None => String::new(),
-        };
-        if last.as_deref() != Some(text.as_str()) {
-            titles.push(text.clone());
-            last = Some(text);
+/// Group header texts of a run of tracks as the playlist view groups them: one id
+/// per item (consecutive equal texts share one) and the texts.
+///
+/// The format is parsed once, and an item whose fields used by the format equal the
+/// previous item's gets that text without formatting it: a 150,000-track playlist
+/// formats one text per group instead of one per track.
+pub struct Grouper {
+    format: crate::playlist::titleformat::Format,
+    fields: Vec<crate::library::track::FieldId>,
+    keys: Vec<u32>,
+    titles: Vec<String>,
+}
+
+impl Grouper {
+    pub fn new(fmt: &str) -> Grouper {
+        let format = crate::playlist::titleformat::Format::parse(fmt);
+        let fields = format
+            .fields()
+            .iter()
+            .map(|f| crate::library::track::FieldId::of(f))
+            .collect();
+        Grouper {
+            format,
+            fields,
+            keys: Vec::new(),
+            titles: Vec::new(),
         }
-        keys.push(titles.len().saturating_sub(1) as u32);
     }
-    (keys, titles)
+
+    /// Adds the next item, `t` (`None`: a track that is not in the store), given the
+    /// item before it (`None` for the first item).
+    pub fn push(&mut self, prev: Option<Option<&TrackInfo>>, t: Option<&TrackInfo>) {
+        let same = match (prev, t) {
+            (Some(Some(p)), Some(t)) => self.fields.iter().all(|f| f.same(p, t)),
+            (Some(None), None) => true,
+            _ => false,
+        };
+        if !same {
+            let text = match t {
+                Some(t) => self.format.eval(&super::fmt::TrackFields(t)),
+                None => String::new(),
+            };
+            if self.titles.last() != Some(&text) {
+                self.titles.push(text);
+            }
+        }
+        self.keys.push(self.titles.len().saturating_sub(1) as u32);
+    }
+
+    /// The group id of every item pushed, and the texts.
+    pub fn finish(mut self) -> (Vec<u32>, Vec<String>) {
+        self.titles.shrink_to_fit();
+        (self.keys, self.titles)
+    }
+}
+
+/// Per-item group ids (consecutive equal header texts share an id) and the texts.
+///
+/// The format is parsed once, and a track whose referenced fields equal the previous
+/// track's has its header text without formatting it: a 150,000-track playlist
+/// formats one text per group instead of one per track.
+fn group_keys(m: &Model, items: &[u32], fmt: &str) -> (Vec<u32>, Vec<String>) {
+    let mut g = Grouper::new(fmt);
+    g.keys.reserve_exact(items.len());
+    // The previous item's track (`Some(None)`: not in the store).
+    let mut prev: Option<Option<&TrackInfo>> = None;
+    for id in items {
+        let t = m.track(*id).map(|t| t.as_ref());
+        g.push(prev, t);
+        prev = Some(t);
+    }
+    g.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playlist::model::Playlist;
+
+    /// Group keys as they were made before Faz 17: every item formatted.
+    fn formatted_one_by_one(m: &Model, items: &[u32], fmt: &str) -> (Vec<u32>, Vec<String>) {
+        let mut keys = Vec::new();
+        let mut titles: Vec<String> = Vec::new();
+        let mut last: Option<String> = None;
+        for id in items {
+            let text = match m.track(*id) {
+                Some(t) => super::super::fmt::group_title(fmt, t),
+                None => String::new(),
+            };
+            if last.as_deref() != Some(text.as_str()) {
+                titles.push(text.clone());
+                last = Some(text);
+            }
+            keys.push(titles.len().saturating_sub(1) as u32);
+        }
+        (keys, titles)
+    }
+
+    #[test]
+    fn group_keys_match_formatting_every_item() {
+        let mut m = Model::new();
+        let artists = ["A", "a", "", " ", "B"];
+        let albums = ["X", "X ", "", "Y"];
+        let dates = ["2001", "", "2001-05-01"];
+        let mut items = Vec::new();
+        let mut n = 0u32;
+        for round in 0..3 {
+            for (i, artist) in artists.iter().enumerate() {
+                for (j, album) in albums.iter().enumerate() {
+                    for k in 0..(1 + (i + j + round) % 3) {
+                        n += 1;
+                        let t = TrackInfo {
+                            path: format!("C:\\M\\{n}.flac"),
+                            title: if k == 1 {
+                                String::new()
+                            } else {
+                                format!("T{k}")
+                            },
+                            artist: artist.to_string(),
+                            album_artist: if (i + k) % 4 == 0 {
+                                "AA".into()
+                            } else {
+                                String::new()
+                            },
+                            album: album.to_string(),
+                            date: dates[(i + j + k) % 3].to_string(),
+                            duration_ms: 1000 * (k as u64 % 2),
+                            ..Default::default()
+                        };
+                        items.push(m.store.upsert(t));
+                    }
+                }
+            }
+        }
+        // Ids that are not in the store show an empty header.
+        items.insert(7, 999_999);
+        items.insert(8, 999_998);
+        items.push(999_997);
+        m.playlists = vec![Playlist::with_items("P", items.clone())];
+        for fmt in [
+            "%album artist% \u{2013} %album%[ (%date%)]",
+            "%artist%",
+            "[%album%]",
+            "%title%",
+            "%length% %composer%",
+            "literal",
+            "",
+            "%album artist%[ \u{2013} %date%]",
+        ] {
+            assert_eq!(
+                group_keys(&m, &items, fmt),
+                formatted_one_by_one(&m, &items, fmt),
+                "{fmt:?}"
+            );
+            let cache = build_cache(&m, 0, fmt, 19, 22);
+            assert_eq!(cache.titles, formatted_one_by_one(&m, &items, fmt).1);
+        }
+        assert_eq!(group_keys(&m, &[], "%album%"), (Vec::new(), Vec::new()));
+    }
 }

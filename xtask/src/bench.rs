@@ -883,6 +883,49 @@ fn bench_search(db: &Db, table: &mut Table) -> Result<(), String> {
         format!("{} groups", cache.titles.len()),
         &m,
     );
+    drop((model, cache));
+    // What the dialog gets instead since Faz 17: ids, headers and the first rows
+    // (the rest are read as they are shown, at most 512 kept).
+    for q in ["", "a"] {
+        let (r, m) = measure(|| lorem::app::library::read_search(db, q, None, &fmt, None));
+        let r = r?;
+        let rows = r.rows.len();
+        let fmt = &fmt;
+        let (cache, m2) = measure(move || {
+            lorem::ui::state::cache_from_groups(&r.groups, r.titles, fmt, 0, 19, 22)
+        });
+        table.add(
+            &format!("search {q:?} → dialog (ids, headers, first rows)"),
+            format!("{rows} of {} rows", cache.groups.total_items),
+            &m,
+        );
+        table.add(
+            &format!("search {q:?} → dialog list (group cache)"),
+            format!("{} groups", cache.titles.len()),
+            &m2,
+        );
+    }
+    // Sorted ids alone: an autoplaylist with a sort field (sorted outside SQL since
+    // Faz 17; 50 ms at 150,000 tracks is not reached, see `Db::search_ids`).
+    for (q, order) in [
+        ("", ("title", false)),
+        ("", ("rating", true)),
+        ("a", ("artist", false)),
+    ] {
+        let (ids, m) = measure(|| -> Result<usize, String> {
+            let compiled = query::compile(q, NOW).map_err(|e| e.to_string())?;
+            Ok(db.search_ids(&compiled, Some(order))?.len())
+        });
+        table.add(
+            &format!(
+                "search ids {q:?} by {} {}",
+                order.0,
+                if order.1 { "desc" } else { "asc" }
+            ),
+            format!("{} ids", ids?),
+            &m,
+        );
+    }
     Ok(())
 }
 

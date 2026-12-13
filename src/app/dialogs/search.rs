@@ -2,9 +2,15 @@
 //! as you type (§10.3), results are shown in the playlist view, and the buttons
 //! send them — the selection, or everything when nothing is selected — to a
 //! playlist.
+//!
+//! A large result comes as every match's id and group header with only its first
+//! rows ([`SearchResults`]); the window keeps at most [`SEARCH_ROWS`] rows, reads
+//! the ones it is about to show on the library's reader thread and drops those
+//! shown longest ago (README §19). Sending reads the chosen rows first.
 
 use super::{style_edit, Action, Buttons, DialogWin, Env};
 use crate::app::controller::SendMode;
+use crate::app::library::{FetchedRows, RowSource, SearchResults, SEARCH_ROWS};
 use crate::app::model::Model;
 use crate::geom::{px, Rect};
 use crate::library::query;
@@ -18,12 +24,14 @@ use crate::sys::window::{self, Event, MouseButton, WindowId};
 use crate::sys::SysResult;
 use crate::t;
 use crate::ui::draw::Ctx;
-use crate::ui::state::{build_cache, ListCache};
+use crate::ui::state::{build_cache, cache_from_groups, ListCache};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, BUTTON_H, EDIT_H};
 use crate::ui::widgets::listview::{
     self, ColumnSpec, GroupStyle, ListStyle, ListView, ScrollState,
 };
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 const PAD: i32 = 12;
 const EDIT_ID: u16 = 200;
@@ -45,6 +53,94 @@ const HEADER_H: i32 = crate::ui::layout::m::HEADER_H;
 const SCROLLBAR: i32 = crate::ui::layout_a::SCROLLBAR;
 
 const MODES: [SendMode; 3] = [SendMode::Send, SendMode::Add, SendMode::New];
+
+/// `WM_APP` message id (this window's own): rows read for it are waiting.
+const APP_ROWS: u32 = 1;
+/// Tag bit of rows read for sending (the other bits: the search's number).
+const SEND_TAG: u64 = 1 << 63;
+
+/// The rows of a large result that are read when shown.
+struct Lazy {
+    /// Database id of every result: playlist item `i` is result `i`, which is track
+    /// `i + 1` in the window's store when its row is there.
+    ids: Vec<i64>,
+    /// Group of every result (the texts are in the list cache).
+    groups: Vec<u32>,
+    source: RowSource,
+    tx: Sender<FetchedRows>,
+    rx: Receiver<FetchedRows>,
+    /// Asked for and not here yet: database id → result.
+    asked: HashMap<i64, u32>,
+    /// Paint count at which each stored track was last on screen (or near it).
+    shown: HashMap<u32, u64>,
+    paints: u64,
+    /// A send waiting for its rows.
+    sending: Option<SendMode>,
+}
+
+impl Lazy {
+    fn new(ids: Vec<i64>, groups: Vec<u32>, source: RowSource) -> Lazy {
+        let (tx, rx) = mpsc::channel();
+        Lazy {
+            ids,
+            groups,
+            source,
+            tx,
+            rx,
+            asked: HashMap::new(),
+            shown: HashMap::new(),
+            paints: 0,
+            sending: None,
+        }
+    }
+
+    /// The database ids of the results among `items` (one paint's worth) whose rows
+    /// are neither in `store` nor asked for (they count as asked from now on); the
+    /// stored ones are noted as just shown.
+    fn want(&mut self, store: &TrackStore, items: impl Iterator<Item = usize>) -> Vec<i64> {
+        self.paints += 1;
+        let mut want = Vec::new();
+        for i in items {
+            let id = i as u32 + 1;
+            if store.get(id).is_some() {
+                self.shown.insert(id, self.paints);
+            } else if let Some(&db) = self.ids.get(i) {
+                if self.asked.insert(db, i as u32).is_none() {
+                    want.push(db);
+                }
+            }
+        }
+        want
+    }
+
+    /// Puts rows that were asked for into `store`; over [`SEARCH_ROWS`] rows, the
+    /// ones off screen longest go. Whether any row was added.
+    fn arrive(&mut self, store: &mut TrackStore, rows: Vec<(i64, TrackInfo)>) -> bool {
+        let mut added = false;
+        for (db, mut t) in rows {
+            if let Some(i) = self.asked.remove(&db) {
+                t.id = i + 1;
+                store.upsert(t);
+                // Asked for because it is about to be shown.
+                self.shown.insert(i + 1, self.paints);
+                added = true;
+            }
+        }
+        let excess = store.len().saturating_sub(SEARCH_ROWS);
+        if added && excess > 0 {
+            let mut by_age: Vec<(u64, u32)> = store
+                .iter()
+                .map(|t| (self.shown.get(&t.id).copied().unwrap_or(0), t.id))
+                .collect();
+            by_age.sort_unstable();
+            for (_, id) in by_age.into_iter().take(excess) {
+                store.remove(id);
+                self.shown.remove(&id);
+            }
+        }
+        added
+    }
+}
 
 /// Send to playlist, Add to playlist, New playlist (one per [`MODES`]). Read
 /// at layout time (§18), so a language change shows after
@@ -79,6 +175,8 @@ pub struct SearchWindow {
     edit: Option<Edit>,
     model: Model,
     cache: ListCache,
+    /// Rows read on demand (large results only).
+    lazy: Option<Lazy>,
     cols: Vec<ColumnSpec>,
     group_format: String,
     seq: u64,
@@ -111,11 +209,14 @@ impl SearchWindow {
         )?;
         let mut model = Model::new();
         model.playlists = vec![Playlist::new("Library Search")];
+        // Large results come grouped with this window's format.
+        crate::app::library::set_search_format(group_format);
         let mut w = SearchWindow {
             d,
             edit: None,
             model,
             cache: ListCache::default(),
+            lazy: None,
             cols: cols.to_vec(),
             group_format: group_format.to_string(),
             seq: 0,
@@ -174,12 +275,19 @@ impl SearchWindow {
     }
 
     /// The interface language changed (§18): the native texts set at creation
-    /// (window title, the box's cue banner) and the buttons, whose widths follow
-    /// their labels. Also done by [`Self::retheme`].
+    /// (window title, the box's cue banner), a query error under the box and the
+    /// buttons, whose widths follow their labels. Also done by [`Self::retheme`].
     pub fn relabel(&mut self, env: &Env) {
         self.d.win.set_title(t!("dialog.search.title"));
         if let Some(e) = &self.edit {
             e.set_cue(t!("dialog.search.cue"));
+            // A query error under the box is made again in the new language.
+            let text = e.text();
+            if let (Some(_), Err(err)) = (&self.error, query::compile(&text, 0)) {
+                if !text.trim().is_empty() {
+                    self.error = Some(err.to_string());
+                }
+            }
         }
         self.layout(env);
         self.d.win.invalidate();
@@ -197,13 +305,18 @@ impl SearchWindow {
 
     fn rebuild_cache(&mut self) {
         let s = self.d.scale;
-        self.cache = build_cache(
-            &self.model,
-            0,
-            &self.group_format,
-            px(ROW_H, s) as u32,
-            px(GROUP_H, s) as u32,
-        );
+        let (row_h, group_h) = (px(ROW_H, s) as u32, px(GROUP_H, s) as u32);
+        self.cache = match &self.lazy {
+            Some(l) => cache_from_groups(
+                &l.groups,
+                std::mem::take(&mut self.cache.titles),
+                &self.group_format,
+                self.model.playlists[0].rev(),
+                row_h,
+                group_h,
+            ),
+            None => build_cache(&self.model, 0, &self.group_format, row_h, group_h),
+        };
     }
 
     fn playlist(&self) -> &Playlist {
@@ -250,19 +363,110 @@ impl SearchWindow {
     }
 
     /// Selected results, or all of them when nothing is selected.
-    fn chosen(&self) -> Vec<TrackInfo> {
+    fn chosen_items(&self) -> Vec<usize> {
         let p = self.playlist();
         let sel = p.selected();
-        let idx: Vec<usize> = if sel.is_empty() {
+        if sel.is_empty() {
             (0..p.len()).collect()
         } else {
             sel
-        };
-        idx.iter()
+        }
+    }
+
+    /// The tracks of the chosen results.
+    fn chosen(&self) -> Vec<TrackInfo> {
+        let p = self.playlist();
+        self.chosen_items()
+            .iter()
             .filter_map(|&i| p.items.get(i))
             .filter_map(|id| self.model.store.get(*id))
             .map(|t| TrackInfo::clone(t))
             .collect()
+    }
+
+    /// Asks for the rows of the results around the visible ones that are not in the
+    /// store and notes when the stored ones were last on screen.
+    fn fetch_visible(&mut self) {
+        let Some(l) = self.lazy.as_mut() else {
+            return;
+        };
+        let scroll = self.model.playlists[0].scroll_y.max(0) as u64;
+        let h = self.l.rows.h.max(0) as u64;
+        // What is on screen and a screen above and below it.
+        let rows = self
+            .cache
+            .groups
+            .visible(scroll.saturating_sub(h), scroll + 2 * h);
+        let items = rows.iter().filter_map(|r| match r.kind {
+            RowAt::Item(i) => Some(i),
+            RowAt::Header(_) => None,
+        });
+        let want = l.want(&self.model.store, items);
+        if !want.is_empty() {
+            l.source
+                .fetch(self.seq, want, l.tx.clone(), self.d.win.poster(), APP_ROWS);
+        }
+    }
+
+    /// Rows read for this window arrived: shown ones go into the store (which keeps
+    /// at most [`SEARCH_ROWS`]), a waiting send goes out.
+    fn rows_arrived(&mut self, out: &mut Vec<Action>) {
+        let Some(l) = self.lazy.as_mut() else {
+            return;
+        };
+        let mut added = false;
+        while let Ok((tag, rows)) = l.rx.try_recv() {
+            if tag == self.seq | SEND_TAG {
+                if let Some(mode) = l.sending.take() {
+                    let tracks: Vec<TrackInfo> = rows.into_iter().map(|(_, t)| t).collect();
+                    if !tracks.is_empty() {
+                        out.push(Action::Send(tracks, mode));
+                    }
+                }
+            } else if tag == self.seq {
+                added |= l.arrive(&mut self.model.store, rows);
+            }
+        }
+        if added {
+            self.d.win.invalidate();
+        }
+    }
+
+    /// Sends the chosen results; rows that are not in the store are read first.
+    fn send(&mut self, mode: SendMode, out: &mut Vec<Action>) {
+        let items = self.chosen_items();
+        let p = self.playlist();
+        let all_here = items.iter().all(|&i| {
+            p.items
+                .get(i)
+                .is_some_and(|id| self.model.store.get(*id).is_some())
+        });
+        let lazy = match self.lazy.as_mut() {
+            Some(l) if !all_here => l,
+            _ => {
+                let tracks = self.chosen();
+                if !tracks.is_empty() {
+                    out.push(Action::Send(tracks, mode));
+                }
+                return;
+            }
+        };
+        if lazy.sending.is_some() {
+            return;
+        }
+        let ids: Vec<i64> = items
+            .iter()
+            .filter_map(|&i| lazy.ids.get(i).copied())
+            .collect();
+        if lazy.source.fetch(
+            self.seq | SEND_TAG,
+            ids,
+            lazy.tx.clone(),
+            self.d.win.poster(),
+            APP_ROWS,
+        ) {
+            lazy.sending = Some(mode);
+        }
     }
 
     /// New text in the query box: compile it for the error line, search when valid.
@@ -271,7 +475,7 @@ impl SearchWindow {
         if text.trim().is_empty() {
             self.error = None;
             self.seq += 1;
-            self.set_results(self.seq, Vec::new());
+            self.set_results(self.seq, SearchResults::default());
             return;
         }
         match query::compile(&text, 0) {
@@ -290,14 +494,38 @@ impl SearchWindow {
     }
 
     /// Results of search `seq` (older ones are ignored).
-    pub fn set_results(&mut self, seq: u64, tracks: Vec<TrackInfo>) {
+    pub fn set_results(&mut self, seq: u64, results: SearchResults) {
         if seq != self.seq {
             return;
         }
         let mut store = TrackStore::new();
-        let ids: Vec<u32> = tracks.into_iter().map(|t| store.upsert(t)).collect();
+        let SearchResults {
+            ids,
+            rows,
+            groups,
+            titles,
+            source,
+        } = results;
+        let complete = rows.len() == ids.len();
+        let items: Vec<u32> = match source {
+            Some(source) if !complete => {
+                // Track `i + 1` is result `i`; the first rows came along.
+                for (i, mut t) in rows.into_iter().enumerate() {
+                    t.id = i as u32 + 1;
+                    store.upsert(t);
+                }
+                let n = ids.len() as u32;
+                self.lazy = Some(Lazy::new(ids, groups, source));
+                self.cache.titles = titles;
+                (1..=n).collect()
+            }
+            _ => {
+                self.lazy = None;
+                rows.into_iter().map(|t| store.upsert(t)).collect()
+            }
+        };
         self.model.store = store;
-        let mut p = Playlist::with_items("Library Search", ids);
+        let mut p = Playlist::with_items("Library Search", items);
         p.focus = None;
         self.model.playlists = vec![p];
         self.hover_row = None;
@@ -355,9 +583,8 @@ impl SearchWindow {
     }
 
     fn press(&mut self, i: usize, out: &mut Vec<Action>) {
-        let tracks = self.chosen();
-        if let (false, Some(&mode)) = (tracks.is_empty(), MODES.get(i)) {
-            out.push(Action::Send(tracks, mode));
+        if let (false, Some(&mode)) = (self.playlist().is_empty(), MODES.get(i)) {
+            self.send(mode, out);
         }
     }
 
@@ -403,7 +630,12 @@ impl SearchWindow {
     pub fn on_event(&mut self, env: &Env, ev: Event, out: &mut Vec<Action>) -> Option<isize> {
         match ev {
             Event::Paint => {
+                self.fetch_visible();
                 self.paint(env);
+                Some(0)
+            }
+            Event::App { msg: APP_ROWS, .. } => {
+                self.rows_arrived(out);
                 Some(0)
             }
             Event::Size {
@@ -842,4 +1074,62 @@ pub fn snapshot(
     let target = gfx.bitmap_target(w as u32, h as u32)?;
     target.draw(gfx, |c| paint(c, t, &p))?;
     Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(i: usize) -> TrackInfo {
+        TrackInfo {
+            path: format!("C:\\M\\{i:05}.flac"),
+            title: format!("T{i}"),
+            ..TrackInfo::default()
+        }
+    }
+
+    #[test]
+    fn lazy_rows_stay_within_the_limit() {
+        const N: usize = 5000;
+        let db = |i: usize| 10_000 + i as i64;
+        let mut lazy = Lazy::new((0..N).map(db).collect(), vec![0; N], RowSource::closed());
+        let mut store = TrackStore::new();
+        for i in 0..SEARCH_ROWS {
+            let mut t = row(i);
+            t.id = i as u32 + 1;
+            store.upsert(t);
+        }
+        // The first rows came with the results.
+        assert!(lazy.want(&store, 0..90).is_empty());
+        let mut seen_again = false;
+        let positions = [
+            1000, 4000, 2500, 0, 4910, 3000, 3500, 2000, 1500, 1000, 300, 4999,
+        ];
+        for (k, pos) in positions.into_iter().enumerate() {
+            let window = pos..(pos + 90).min(N);
+            let want = lazy.want(&store, window.clone());
+            let missing: Vec<i64> = window
+                .clone()
+                .filter(|&i| store.get(i as u32 + 1).is_none())
+                .map(db)
+                .collect();
+            assert_eq!(want, missing, "position {pos}");
+            // Asked once: the next paint does not ask again before they come.
+            assert!(lazy.want(&store, window.clone()).is_empty());
+            seen_again |= k > 0 && !want.is_empty() && pos == 1000;
+            let rows: Vec<(i64, TrackInfo)> = want
+                .iter()
+                .map(|&d| (d, row((d - 10_000) as usize)))
+                .chain([(99, row(99))]) // not asked: ignored
+                .collect();
+            assert_eq!(lazy.arrive(&mut store, rows), !want.is_empty());
+            assert!(store.len() <= SEARCH_ROWS, "{}", store.len());
+            for i in window {
+                let t = store.get(i as u32 + 1).expect("shown rows stay");
+                assert_eq!(t.title, format!("T{i}"));
+            }
+        }
+        assert!(seen_again, "rows dropped earlier are read again");
+        assert!(lazy.asked.is_empty());
+    }
 }
