@@ -86,6 +86,16 @@ pub enum Command {
     Enqueue(Vec<String>),
     /// Plain files: add and play the first one.
     Open(Vec<String>),
+    /// `/openfiles` (jump list "Open files…"): show the File › Open dialog.
+    OpenDialog,
+}
+
+/// Installer switches `/register-filetypes` and `/unregister-filetypes` (§16): run
+/// without a window and exit; never forwarded to a running instance.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum FileTypesAction {
+    Register,
+    Unregister,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -95,6 +105,7 @@ pub struct Args {
     pub render: Option<String>,
     pub commands: Vec<Command>,
     pub errors: Vec<String>,
+    pub file_types: Option<FileTypesAction>,
 }
 
 fn parse_pair(s: &str, sep: char) -> Option<(i32, i32)> {
@@ -266,6 +277,9 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Args {
             "/prev" => a.commands.push(Command::Prev),
             "/add" => mode = Some("add"),
             "/enqueue" => mode = Some("enqueue"),
+            "/openfiles" => a.commands.push(Command::OpenDialog),
+            "/register-filetypes" => a.file_types = Some(FileTypesAction::Register),
+            "/unregister-filetypes" => a.file_types = Some(FileTypesAction::Unregister),
             _ => {
                 if arg.starts_with("--") {
                     a.errors.push(format!("unknown option: {arg}"));
@@ -330,5 +344,19 @@ mod tests {
         assert_eq!(a.commands, vec![Command::Open(vec!["x.mp3".into()])]);
         assert!(p("--bogus").errors.len() == 1);
         assert!(p("--size 0x5").errors.len() == 1);
+    }
+
+    #[test]
+    fn shell_switches() {
+        assert_eq!(p("/openfiles").commands, vec![Command::OpenDialog]);
+        assert_eq!(p("/OpenFiles").commands, vec![Command::OpenDialog]);
+        // The installer switches are not commands: nothing to forward.
+        let a = p("/register-filetypes");
+        assert_eq!(a.file_types, Some(FileTypesAction::Register));
+        assert!(a.commands.is_empty() && a.errors.is_empty());
+        let a = p("/UNREGISTER-FILETYPES");
+        assert_eq!(a.file_types, Some(FileTypesAction::Unregister));
+        assert!(a.commands.is_empty() && a.errors.is_empty());
+        assert_eq!(p("/playpause").file_types, None);
     }
 }

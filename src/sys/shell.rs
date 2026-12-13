@@ -77,7 +77,7 @@ impl Drop for Pidl {
 
 /// The path in a form the shell parser accepts: absolute, and without the `\\?\`
 /// verbatim prefix (`\\?\C:\x` → `C:\x`, `\\?\UNC\srv\share\x` → `\\srv\share\x`).
-fn shell_path(path: &Path) -> PathBuf {
+pub fn shell_path(path: &Path) -> PathBuf {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut components = abs.components();
     let Some(Component::Prefix(prefix)) = components.next() else {

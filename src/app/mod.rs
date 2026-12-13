@@ -5,8 +5,12 @@ pub mod artwork;
 pub mod commands;
 pub mod controller;
 pub mod dialogs;
+pub mod filetypes;
 pub mod fixture;
 pub mod gui;
+pub mod hotkeys;
+pub mod instance;
+pub mod jumplist;
 pub mod library;
 pub mod loader;
 pub mod lyricist;
@@ -18,8 +22,10 @@ pub mod player;
 pub mod radio;
 pub mod rgscan;
 pub mod saver;
+pub mod shell_media;
 pub mod tagedit;
 pub mod tagger;
+pub mod tray;
 
 use crate::config::Paths;
 use crate::util::log::{self, Level};
@@ -27,7 +33,9 @@ use crate::{log_error, log_info};
 
 /// Runs the application; returns the process exit code.
 pub fn run() -> i32 {
-    let parsed = args::parse(std::env::args().skip(1));
+    // `args_os`: a path that is not valid Unicode must not abort start-up.
+    let argv = std::env::args_os().skip(1);
+    let mut parsed = args::parse(argv.map(|a| a.to_string_lossy().into_owned()));
     if let Some(opts) = &parsed.snapshot {
         for e in &parsed.errors {
             eprintln!("{e}");
@@ -41,6 +49,34 @@ pub fn run() -> i32 {
     for e in &parsed.errors {
         log_error!("command line: {e}");
     }
+    // Installer switches (§16): no window, never forwarded to a running instance.
+    if let Some(action) = parsed.file_types {
+        return filetypes::run_switch(action);
+    }
+    // Relative file arguments mean this process's working directory, which a
+    // first instance does not share.
+    if let Ok(cwd) = std::env::current_dir() {
+        instance::absolutize(&mut parsed.commands, &cwd);
+    }
+    // Single instance (§16); the demo fixture (scripts, visual checks) runs beside
+    // anything else and touches no settings or library.
+    let _instance = if parsed.fixture_demo {
+        None
+    } else {
+        match instance::claim(&parsed.commands) {
+            instance::Claim::First(guard) => Some(guard),
+            instance::Claim::Forwarded => {
+                log_info!("Lorem: commands passed to the running instance");
+                return 0;
+            }
+            instance::Claim::Failed(why) => {
+                log_error!("single instance: {why}");
+                return 1;
+            }
+        }
+    };
+    // Only the instance that shows the window updates the jump list.
+    jumplist::start(parsed.fixture_demo);
     let code = gui::run(&parsed, &paths);
     log_info!("Lorem exiting ({code})");
     code

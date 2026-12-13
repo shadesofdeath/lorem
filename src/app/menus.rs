@@ -444,14 +444,18 @@ pub fn art_context(has_art: bool, has_selection: bool) -> Menu {
     ])
 }
 
-/// Notification area menu (§16 "Tepsi").
-pub fn tray(e: &MenuEnv) -> Menu {
-    let playing = e.m.status == PlayStatus::Playing;
+/// Notification area menu (§16 "Tepsi"), shown as a native menu by `app::tray`.
+/// Enabled states follow the Playback menu.
+pub fn tray(m: &Model) -> Menu {
+    let playing = m.status == PlayStatus::Playing;
+    let stopped = m.status == PlayStatus::Stopped;
+    let empty = m.active_playlist().map(|p| p.is_empty()).unwrap_or(true);
+    let idle_empty = stopped && empty;
     Menu::new(vec![
-        Item::cmd(if playing { "&Pause" } else { "&Play" }, Cmd::PlayPause),
-        Item::cmd("&Next", Cmd::Next),
-        Item::cmd("Pre&vious", Cmd::Previous),
-        Item::cmd("&Stop", Cmd::Stop),
+        Item::cmd(if playing { "&Pause" } else { "&Play" }, Cmd::PlayPause).enabled(!idle_empty),
+        Item::cmd("&Next", Cmd::Next).enabled(!idle_empty),
+        Item::cmd("Pre&vious", Cmd::Previous).enabled(!idle_empty),
+        Item::cmd("&Stop", Cmd::Stop).enabled(!stopped),
         Item::sep(),
         Item::cmd("Show &Lorem", Cmd::ShowWindow).bold(),
         Item::cmd("E&xit", Cmd::Exit),

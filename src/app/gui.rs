@@ -25,6 +25,7 @@ use super::model::{Model, PlayStatus};
 use super::player::Player;
 use super::radio::{RadioEvent, RadioService, APP_RADIO};
 use super::rgscan::{RgEvent, RgScan, ScanFile, APP_RGSCAN};
+use super::shell_media::{ShellMedia, APP_SMTC};
 use super::tagger::{TagEvent, Tagger, APP_TAGS};
 use crate::art::cache::Cache;
 use crate::art::lookup::{self as art_lookup, ArtOptions, ArtRequest, RateLimiter};
@@ -50,6 +51,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+
+mod desktop;
 
 /// `WM_APP` messages from background threads.
 pub const APP_AUDIO: u32 = 1;
@@ -205,6 +208,8 @@ pub struct Gui {
     search_sync: Option<(Rect, bool, i32)>,
     /// OLE drop target of the main window (revoked on destroy).
     drop_target: Option<DropTarget>,
+    /// Tray icon, second-instance commands and global hotkeys (§16).
+    desktop: desktop::Desktop,
     dialog_tx: Sender<DialogResult>,
     dialog_rx: Receiver<DialogResult>,
     /// Settings / state as last loaded or saved; `None` paths = nothing is saved
@@ -269,6 +274,8 @@ pub struct Gui {
     default_device: Option<String>,
     /// When a device error was last answered by moving to another device.
     device_recovered: Option<std::time::Instant>,
+    /// SMTC session and taskbar button (§16; not in the demo fixture).
+    shell: ShellMedia,
     /// The main window is closing: owned windows are not opened again.
     closing: bool,
 }
@@ -1556,6 +1563,7 @@ impl Gui {
         if fx.title {
             self.update_title();
         }
+        self.sync_tray_tip();
         if fx.redraw_all {
             self.main.invalidate();
         } else {
@@ -1676,6 +1684,9 @@ impl Gui {
         }
         // Group headers scrolled into view need their thumbnails.
         self.request_thumbs();
+        // The media flyout / media keys and the taskbar button follow playback.
+        let want = self.art_want.as_ref().map(|(r, _)| r.path.as_path());
+        self.shell.sync(&self.gfx, &self.ctl, want);
         if !demo.is_empty() {
             for (seq, key, res) in demo {
                 self.ctl.lyrics_shown(seq, &key, &res, 0);
@@ -2326,6 +2337,7 @@ impl Gui {
                 Command::Stop => self.ctl.exec(&self.gfx, Cmd::Stop),
                 Command::Next => self.ctl.exec(&self.gfx, Cmd::Next),
                 Command::Prev => self.ctl.exec(&self.gfx, Cmd::Previous),
+                Command::OpenDialog => self.ctl.exec(&self.gfx, Cmd::Open),
             }
         }
         self.apply();
@@ -2679,6 +2691,10 @@ impl Gui {
         if id != self.main {
             return self.other_event(id, ev);
         }
+        if let Some(r) = self.desktop_event(&ev) {
+            self.apply();
+            return r;
+        }
         let r = match ev {
             Event::Paint => {
                 self.paint();
@@ -2707,6 +2723,7 @@ impl Gui {
             }
             Event::DpiChanged { dpi } => {
                 self.set_scale(dpi as f32 / 96.0);
+                self.shell.dpi_changed(&self.gfx, dpi);
                 None
             }
             Event::MouseMove { x, y, mods } => {
@@ -2853,6 +2870,18 @@ impl Gui {
                 self.radio_events();
                 Some(0)
             }
+            Event::App { msg: APP_SMTC, .. } => {
+                self.shell.requests(&self.gfx, &mut self.ctl);
+                Some(0)
+            }
+            Event::TaskbarButtonCreated => {
+                self.shell.button_created(&self.gfx, &self.ctl.m);
+                None
+            }
+            Event::ThumbButton(id) => {
+                self.shell.thumb_clicked(&self.gfx, &mut self.ctl, id);
+                Some(0)
+            }
             Event::EditKey { ctl, vk, .. }
                 if self.rename_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
             {
@@ -2966,6 +2995,7 @@ impl Gui {
             Event::SettingChange(s) => {
                 if s == "ImmersiveColorSet" || s.is_empty() {
                     self.apply_theme();
+                    self.shell.theme_changed(&self.gfx);
                 }
                 self.ctl.menu_delay_ms = window::menu_show_delay_ms();
                 self.ctl.wheel_lines = window::wheel_scroll_lines();
@@ -3017,6 +3047,8 @@ impl Gui {
                 // Stops the library threads (and the folder watcher).
                 self.library = None;
                 self.drop_target = None;
+                // The media session closes (leaves the flyout) while COM still runs.
+                self.shell.shutdown();
                 window::quit(0);
                 None
             }
@@ -3136,6 +3168,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         search_edit: None,
         search_sync: None,
         drop_target: None,
+        desktop: desktop::Desktop::new(main),
         dialog_tx,
         dialog_rx,
         paths: saving.then(|| paths.clone()),
@@ -3176,6 +3209,12 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         device_rx: None,
         default_device: None,
         device_recovered: None,
+        // SMTC and the taskbar button (§16); the silent demo fixture claims neither.
+        shell: if args.fixture_demo {
+            ShellMedia::default()
+        } else {
+            ShellMedia::start(main)
+        },
         closing: false,
     };
     gui.ctl.lyrics_enabled = true;
@@ -3236,11 +3275,13 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         gui.ctl.resume(&r);
     }
     gui.update_title();
+    gui.desktop_start();
     gui.run_commands(&args.commands);
     if topmost {
         main.set_topmost(true);
     }
     window::set_dispatcher(Box::new(move |id, ev| gui.on_event(id, ev)));
+    desktop::advertise(main, !args.fixture_demo);
     main.show(if maximized {
         Show::Maximized
     } else {

@@ -16,6 +16,12 @@
     fkey:VK        a key to the focused control
     frclick        right click in the middle of the focused control (its own
                    context menu path, e.g. a subclassed EDIT)
+    post:MSG,W,L   post a raw message (hex or decimal) to the target window,
+                   e.g. post:0x112,0xF020,0 (WM_SYSCOMMAND SC_MINIMIZE)
+    run:ARGS       start a second Lorem with these arguments (same LOREM_HOME;
+                   run: alone has none) and wait for it to exit (phase 13:
+                   single instance forwarding)
+    state          print whether the main window is visible and minimized
     close          WM_CLOSE to the main window, then wait for the process to exit
 
 .EXAMPLE
@@ -48,6 +54,7 @@ public static class LoremDrive {
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lp);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, StringBuilder sb, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, StringBuilder sb, int n);
@@ -231,6 +238,30 @@ try {
                 $flp = [IntPtr]((($cy -band 0xFFFF) -shl 16) -bor ($cx -band 0xFFFF))
                 [void][LoremDrive]::PostMessage($f, 0x204, [IntPtr]2, $flp)
                 [void][LoremDrive]::PostMessage($f, 0x205, [IntPtr]0, $flp)
+            }
+            "post" {
+                $p = $arg.Split(',') | ForEach-Object {
+                    [Convert]::ToInt64($_, $(if ($_ -like "0x*") { 16 } else { 10 }))
+                }
+                [void][LoremDrive]::PostMessage($hwnd, [uint32]$p[0], [IntPtr]$p[1], [IntPtr]$p[2])
+            }
+            "run" {
+                # A second instance: its commands go to the running one.
+                if ($arg) {
+                    $second = Start-Process -FilePath $Exe -ArgumentList $arg -PassThru
+                } else {
+                    $second = Start-Process -FilePath $Exe -PassThru
+                }
+                $null = $second.Handle  # keeps the exit code readable after a fast exit
+                if (-not $second.WaitForExit(15000)) {
+                    Stop-Process -Id $second.Id -Force
+                    throw "the second instance ($arg) did not exit within 15 s"
+                }
+                "second instance '$arg': exit code $($second.ExitCode)"
+            }
+            "state" {
+                "main window: visible={0} minimized={1}" -f `
+                    [LoremDrive]::IsWindowVisible($mainHwnd), [LoremDrive]::IsIconic($mainHwnd)
             }
             "close" {
                 # WM_CLOSE to the main window; waits for a clean exit.
