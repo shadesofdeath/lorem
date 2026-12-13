@@ -11,4 +11,5 @@ mod mp4;
 pub mod musicbrainz;
 mod native;
 pub mod read;
+pub mod stats;
 pub mod write;
