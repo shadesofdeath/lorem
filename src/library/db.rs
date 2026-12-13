@@ -35,7 +35,7 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 /// How long a statement waits for another connection's write transaction.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -49,7 +49,7 @@ type Migration = fn(&Transaction<'_>, bool) -> rusqlite::Result<()>;
 
 /// `MIGRATIONS[n]` upgrades version `n` to `n + 1`. Append new steps; never change a
 /// shipped one.
-const MIGRATIONS: &[Migration] = &[migrate_v1];
+const MIGRATIONS: &[Migration] = &[migrate_v1, migrate_v2];
 
 const _: () = assert!(MIGRATIONS.len() == SCHEMA_VERSION as usize);
 
@@ -115,16 +115,17 @@ BEGIN
 END;
 ";
 
-/// `?1`–`?31`: path, subsong, size, mtime, added, duration, codec, bitrate, samplerate,
+/// `?1`–`?33`: path, subsong, size, mtime, added, duration, codec, bitrate, samplerate,
 /// channels, bits, lossless, title, artist, album artist, album, date, year, genre,
-/// track, tracks, disc, discs, comment, four ReplayGain values, art, lyrics, library.
+/// track, tracks, disc, discs, comment, four ReplayGain values, art, lyrics, library,
+/// region start and end.
 const UPSERT_SQL: &str = "
 INSERT INTO tracks(path, subsong, size, mtime, added, duration_ms, codec, bitrate, samplerate,
   channels, bits, lossless, title, artist, album_artist, album, date, year, genre, track_no,
   track_total, disc_no, disc_total, comment, rg_track_gain, rg_track_peak, rg_album_gain,
-  rg_album_peak, has_art, has_lyrics, in_library, missing)
+  rg_album_peak, has_art, has_lyrics, in_library, missing, start_ms, end_ms)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-  ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, 0)
+  ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, 0, ?32, ?33)
 ON CONFLICT(path, subsong) DO UPDATE SET
   size = excluded.size, mtime = excluded.mtime, added = COALESCE(NULLIF(added, 0), excluded.added),
   duration_ms = excluded.duration_ms, codec = excluded.codec, bitrate = excluded.bitrate,
@@ -137,7 +138,8 @@ ON CONFLICT(path, subsong) DO UPDATE SET
   rg_track_gain = excluded.rg_track_gain, rg_track_peak = excluded.rg_track_peak,
   rg_album_gain = excluded.rg_album_gain, rg_album_peak = excluded.rg_album_peak,
   has_art = excluded.has_art, has_lyrics = excluded.has_lyrics,
-  in_library = MAX(in_library, excluded.in_library), missing = 0
+  in_library = MAX(in_library, excluded.in_library), missing = 0,
+  start_ms = excluded.start_ms, end_ms = excluded.end_ms
 RETURNING id";
 
 /// Columns read by [`track_from_row`], over the aliases of [`FROM_TRACKS`].
@@ -145,7 +147,8 @@ const TRACK_COLUMNS: &str = "t.id, t.path, t.subsong, t.size, t.mtime, t.added, 
      t.codec, t.bitrate, t.samplerate, t.channels, t.bits, t.lossless, t.title, t.artist, \
      t.album_artist, t.album, t.date, t.genre, t.track_no, t.track_total, t.disc_no, \
      t.disc_total, t.comment, t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, \
-     t.rg_album_peak, t.has_art, t.has_lyrics, s.play_count, s.last_played, s.rating";
+     t.rg_album_peak, t.has_art, t.has_lyrics, s.play_count, s.last_played, s.rating, \
+     t.start_ms, t.end_ms";
 
 /// The statement shape [`query::compile`] targets (see also [`search_sql`]).
 const FROM_TRACKS: &str = "FROM tracks t LEFT JOIN stats s ON s.key = t.path || '#' || t.subsong";
@@ -384,8 +387,8 @@ impl Db {
     /// returns their row ids in order. Existing rows keep their id and `added` time
     /// (new rows take `TrackInfo::added`, or now when it is 0); `missing` is cleared;
     /// `in_library` is set when asked and never cleared here. Multi-value fields are
-    /// split into `track_values`; `id`, statistics, CUE regions and `art_key` are not
-    /// stored.
+    /// split into `track_values`; CUE regions (`start_ms`, `end_ms`) are stored; `id`,
+    /// statistics and `art_key` are not.
     pub fn upsert_tracks(
         &mut self,
         tracks: &[TrackInfo],
@@ -1121,6 +1124,15 @@ fn migrate_v1(tx: &Transaction<'_>, fts: bool) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Version 2: the region of a CUE sheet track (README §9) within its image, in ms;
+/// `end_ms` NULL = to the end of the file.
+fn migrate_v2(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE tracks ADD COLUMN start_ms INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE tracks ADD COLUMN end_ms INTEGER;",
+    )
+}
+
 fn text_or_null(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
 }
@@ -1193,6 +1205,8 @@ fn upsert_all(
                 t.has_art,
                 t.has_lyrics,
                 in_library,
+                to_i64(t.start_ms),
+                t.end_ms.map(to_i64),
             ],
             |r| r.get(0),
         )?;
@@ -1702,6 +1716,8 @@ fn track_from_row(r: &Row<'_>) -> rusqlite::Result<(i64, TrackInfo)> {
         play_count: to_u32(int(30)?),
         last_played: int(31)?,
         rating: int(32)?.clamp(0, 5) as u8,
+        start_ms: int(33)?.max(0) as u64,
+        end_ms: r.get::<_, Option<i64>>(34)?.map(|v| v.max(0) as u64),
         ..TrackInfo::default()
     };
     Ok((r.get(0)?, track))
@@ -1898,11 +1914,9 @@ mod tests {
             db.record_play(&t.key(), when).expect("play");
         }
         db.set_rating(&t.key(), 4).expect("rate");
-        // Not stored: the app's id, the CUE region and the art key.
+        // Not stored: the app's id and the art key (the CUE region is, since version 2).
         let expected = TrackInfo {
             id: 0,
-            start_ms: 0,
-            end_ms: None,
             art_key: 0,
             ..t.clone()
         };
@@ -2520,6 +2534,79 @@ mod tests {
         drop(db);
         let refused = Db::open(&path).err().unwrap_or_default();
         assert_eq!(refused, "unsupported library database version 99");
+        // A version 1 file gains the CUE region columns and keeps its rows.
+        let v1 = dir.join("v1.db");
+        {
+            let mut conn = Connection::open(&v1).expect("open v1");
+            register_functions(&conn).expect("functions");
+            let fts = fts5_compiled(&conn);
+            let tx = conn.transaction().expect("tx");
+            migrate_v1(&tx, fts).expect("schema v1");
+            tx.pragma_update(None, "user_version", 1).expect("version");
+            tx.execute(
+                "INSERT INTO tracks(path, subsong, title, in_library) VALUES (?1, 0, 'Old', 1)",
+                [r"C:\Music\image.flac"],
+            )
+            .expect("row");
+            tx.commit().expect("commit");
+        }
+        let mut db = Db::open(&v1).expect("upgrade");
+        assert_eq!(db.schema_version(), Ok(SCHEMA_VERSION));
+        let (_, old) = db
+            .track_by_path(r"C:\Music\image.flac", 0)
+            .expect("lookup")
+            .expect("old row");
+        assert_eq!(
+            (old.title.as_str(), old.start_ms, old.end_ms),
+            ("Old", 0, None)
+        );
+        let two = TrackInfo {
+            path: r"C:\Music\image.flac".into(),
+            subsong: 2,
+            title: "Two".into(),
+            start_ms: 296_000,
+            end_ms: Some(517_493),
+            ..TrackInfo::default()
+        };
+        let three = TrackInfo {
+            subsong: 3,
+            title: "Three".into(),
+            start_ms: 517_493,
+            end_ms: None,
+            ..two.clone()
+        };
+        db.upsert_tracks(&[two, three], true).expect("upsert");
+        let q = compile("", NOW).expect("compile");
+        let mut regions: Vec<(u32, u64, Option<u64>)> = db
+            .search(&q, Some(("path", false)))
+            .expect("search")
+            .into_iter()
+            .map(|(_, t)| (t.subsong, t.start_ms, t.end_ms))
+            .collect();
+        regions.sort_unstable();
+        assert_eq!(
+            regions,
+            [
+                (0, 0, None),
+                (2, 296_000, Some(517_493)),
+                (3, 517_493, None)
+            ]
+        );
+        // An update moves the region too.
+        let moved = TrackInfo {
+            path: r"C:\Music\image.flac".into(),
+            subsong: 2,
+            start_ms: 290_000,
+            end_ms: Some(300_000),
+            ..TrackInfo::default()
+        };
+        db.upsert_tracks(&[moved], true).expect("update");
+        let (_, t) = db
+            .track_by_path(r"C:\Music\image.flac", 2)
+            .expect("lookup")
+            .expect("row");
+        assert_eq!((t.start_ms, t.end_ms), (290_000, Some(300_000)));
+        drop(db);
         let junk = dir.join("junk.db");
         std::fs::write(&junk, vec![b'x'; 4096]).expect("junk file");
         assert!(Db::open(&junk).is_err());

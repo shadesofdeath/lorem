@@ -9,7 +9,9 @@
 use super::model::{Model, Order, PlayStatus};
 use super::playback::{self, Rng};
 use crate::audio::decoder::Spec;
+use crate::audio::dsp::gain::{replaygain_scale, ReplayGainParams};
 use crate::audio::engine::{Backend, Event, Source, TOKEN_MASK};
+use crate::config::settings::ReplayGainMode;
 use crate::library::track::TrackInfo;
 
 /// How long a seek target may wait for the engine before positions are trusted again.
@@ -54,15 +56,110 @@ pub struct Player {
     /// (target ms, deadline) of a seek that is not audible yet.
     seek_hold: Option<(u64, u64)>,
     device_lost: bool,
+    /// The device was lost during playback (not while paused).
+    lost_playing: bool,
 }
 
-/// Engine source of a track (CUE tracks are regions of their image file).
+/// Engine source of a track (CUE tracks are regions of their image file), without
+/// gain or crossfade.
 pub fn source(info: &TrackInfo) -> Source {
     Source {
         path: info.path.clone().into(),
         start_ms: info.start_ms,
         end_ms: info.end_ms,
+        gain: 1.0,
+        xfade_ms: 0,
     }
+}
+
+/// Album identity for Smart ReplayGain and the crossfade rule: album + album artist
+/// (artist when empty), case-insensitive; untagged albums never match.
+fn album_key(t: &TrackInfo) -> Option<(String, String)> {
+    let album = t.album.trim();
+    if album.is_empty() {
+        return None;
+    }
+    let artist = if t.album_artist.trim().is_empty() {
+        t.artist.trim()
+    } else {
+        t.album_artist.trim()
+    };
+    Some((album.to_lowercase(), artist.to_lowercase()))
+}
+
+pub fn same_album(a: &TrackInfo, b: &TrackInfo) -> bool {
+    album_key(a).is_some_and(|k| Some(k) == album_key(b))
+}
+
+/// Smart mode: a playlist neighbour of the item is from the same album and the order
+/// keeps album sequences together (not Shuffle).
+fn album_context(m: &Model, info: &TrackInfo, pl: Option<usize>, item: Option<usize>) -> bool {
+    if m.order == Order::Shuffle {
+        return false;
+    }
+    let (Some(pl), Some(i)) = (pl, item) else {
+        return false;
+    };
+    let Some(p) = m.playlists.get(pl) else {
+        return false;
+    };
+    [i.checked_sub(1), i.checked_add(1)]
+        .into_iter()
+        .flatten()
+        .filter_map(|j| p.items.get(j))
+        .filter_map(|t| m.store.get(*t))
+        .any(|n| same_album(info, n))
+}
+
+/// ReplayGain scale of a track (README §8.1): Off · Track · Album · Smart (album gain
+/// when the album plays in sequence); a missing gain/peak falls back to the other
+/// kind, untagged files get the untagged preamp.
+pub fn rg_scale(m: &Model, info: &TrackInfo, pl: Option<usize>, item: Option<usize>) -> f32 {
+    let a = &m.audio;
+    let album = match a.replaygain {
+        ReplayGainMode::Off => return 1.0,
+        ReplayGainMode::Track => false,
+        ReplayGainMode::Album => true,
+        ReplayGainMode::Smart => album_context(m, info, pl, item),
+    };
+    let (gain_db, peak) = if album {
+        (
+            info.rg_album_gain.or(info.rg_track_gain),
+            info.rg_album_peak.or(info.rg_track_peak),
+        )
+    } else {
+        (
+            info.rg_track_gain.or(info.rg_album_gain),
+            info.rg_track_peak.or(info.rg_album_peak),
+        )
+    };
+    replaygain_scale(&ReplayGainParams {
+        gain_db,
+        peak,
+        preamp_db: a.rg_preamp_db,
+        untagged_preamp_db: a.rg_preamp_untagged_db,
+        prevent_clipping: a.rg_prevent_clipping,
+    })
+}
+
+/// Crossfade length from `from` into `to` on an automatic transition (§8.1): off for
+/// streams and, unless allowed, for consecutive tracks of one album; at most half of
+/// either track.
+pub fn crossfade_ms(m: &Model, from: &TrackInfo, to: &TrackInfo) -> u32 {
+    let a = &m.audio;
+    if a.crossfade_ms == 0 || from.is_stream() || to.is_stream() {
+        return 0;
+    }
+    if !a.crossfade_same_album && same_album(from, to) {
+        return 0;
+    }
+    let mut ms = u64::from(a.crossfade_ms);
+    for d in [from.duration_ms, to.duration_ms] {
+        if d > 0 {
+            ms = ms.min(d / 2);
+        }
+    }
+    ms as u32
 }
 
 /// `Cannot play: <file> (<reason>)` (§8.1).
@@ -82,6 +179,24 @@ impl Player {
             failed: Vec::new(),
             seek_hold: None,
             device_lost: false,
+            lost_playing: false,
+        }
+    }
+
+    /// Playback was paused because the device went away while it played: a new
+    /// device continues it (§8.1).
+    pub fn lost_while_playing(&self) -> bool {
+        self.device_lost && self.lost_playing
+    }
+
+    /// Switches the output (device, exclusive mode, buffer): the open device closes and
+    /// a loaded track goes on on the new one from its position, playing or paused.
+    pub fn set_output(&mut self, kind: crate::audio::output::OutputKind, m: &Model, rng: &mut Rng) {
+        if let Some(b) = self.backend.as_mut() {
+            b.set_output(kind);
+        }
+        if self.cur.is_some() && m.now.is_some() && m.status != PlayStatus::Stopped {
+            self.start_now(m, rng);
         }
     }
 
@@ -125,10 +240,13 @@ impl Player {
         self.recent.clear();
         self.seek_hold = None;
         self.device_lost = false;
+        self.lost_playing = false;
         let paused = m.status == PlayStatus::Paused;
+        let mut src = source(&n.info);
+        src.gain = rg_scale(m, &n.info, n.playlist, n.item);
         if let Some(b) = self.backend.as_mut() {
             b.set_volume_db(m.volume_db);
-            b.play(token, source(&n.info), n.position_ms, paused);
+            b.play(token, src, n.position_ms, paused);
         }
         self.refresh_next(m, rng);
     }
@@ -162,8 +280,10 @@ impl Player {
             return;
         };
         self.seek_hold = Some((n.position_ms, now_ms + SEEK_HOLD_MS));
+        let mut src = source(&n.info);
+        src.gain = rg_scale(m, &n.info, n.playlist, n.item);
         if let Some(b) = self.backend.as_mut() {
-            b.seek(cur.token, source(&n.info), n.position_ms);
+            b.seek(cur.token, src, n.position_ms);
         }
     }
 
@@ -171,6 +291,30 @@ impl Player {
         if let Some(b) = self.backend.as_mut() {
             b.set_volume_db(db);
         }
+    }
+
+    /// Equalizer, speed and fade settings for the engine.
+    pub fn set_dsp(&mut self, dsp: crate::audio::engine::Dsp) {
+        if let Some(b) = self.backend.as_mut() {
+            b.set_dsp(dsp);
+        }
+    }
+
+    /// ReplayGain / crossfade settings or tags changed: the playing track gets its new
+    /// gain and the follow-up is prepared again with its own.
+    pub fn refresh_audio(&mut self, m: &Model, rng: &mut Rng) {
+        let (Some(cur), Some(n)) = (self.cur, m.now.as_ref()) else {
+            return;
+        };
+        let gain = rg_scale(m, &n.info, n.playlist, n.item);
+        let dropped = self.pending.take().is_some();
+        if let Some(b) = self.backend.as_mut() {
+            b.set_gain(cur.token, gain);
+            if dropped {
+                b.set_next(None);
+            }
+        }
+        self.refresh_next(m, rng);
     }
 
     /// The follow-up the engine should continue with gaplessly.
@@ -218,7 +362,11 @@ impl Player {
                 let Some(info) = m.store.get(track) else {
                     return;
                 };
-                let src = source(info);
+                let mut src = source(info);
+                src.gain = rg_scale(m, info, Some(pl), Some(i));
+                if let Some(now) = m.now.as_ref() {
+                    src.xfade_ms = crossfade_ms(m, &now.info, info);
+                }
                 let token = self.token();
                 let e = Entry {
                     token,
@@ -352,11 +500,19 @@ impl Player {
             }
             Event::DeviceError { reason } => {
                 out.device_error = Some(reason);
+                self.lost_playing = m.status == PlayStatus::Playing;
                 if m.status == PlayStatus::Playing {
                     m.status = PlayStatus::Paused;
                 }
                 self.device_lost = true;
                 out.track_changed = true;
+            }
+            Event::Output { device, warning } => {
+                if m.device != Some(device) {
+                    m.device = Some(device);
+                    out.status_changed = true;
+                }
+                out.messages.extend(warning);
             }
         }
     }
@@ -626,6 +782,145 @@ mod tests {
 
     fn item(m: &Model) -> Option<usize> {
         m.now.as_ref().and_then(|n| n.item)
+    }
+
+    fn track(path: &str, album: &str, gains: Option<(f32, f32, f32, f32)>) -> TrackInfo {
+        let mut t = TrackInfo {
+            path: path.into(),
+            album: album.into(),
+            artist: "Artist".into(),
+            duration_ms: 200_000,
+            ..Default::default()
+        };
+        if let Some((tg, tp, ag, ap)) = gains {
+            t.rg_track_gain = Some(tg);
+            t.rg_track_peak = Some(tp);
+            t.rg_album_gain = Some(ag);
+            t.rg_album_peak = Some(ap);
+        }
+        t
+    }
+
+    /// Playlist 0: two tracks of album X, then one of album Y.
+    fn rg_model() -> (Model, [u32; 3]) {
+        let mut m = Model::new();
+        let a = m
+            .store
+            .upsert(track("C:\\m\\a.flac", "X", Some((-6.0, 0.5, -8.0, 0.9))));
+        let b = m
+            .store
+            .upsert(track("C:\\m\\b.flac", "X", Some((-4.0, 0.6, -8.0, 0.9))));
+        let c = m.store.upsert(track("C:\\m\\c.flac", "Y", None));
+        m.playlists[0].insert(0, &[a, b, c]);
+        (m, [a, b, c])
+    }
+
+    fn db(scale: f32) -> f32 {
+        (20.0 * scale.log10() * 100.0).round() / 100.0
+    }
+
+    #[test]
+    fn replaygain_modes_pick_track_or_album_gain() {
+        let (mut m, [a, _, c]) = rg_model();
+        let info = |m: &Model, id: u32| m.store.get(id).cloned().expect("track");
+        let ta = info(&m, a);
+        let tc = info(&m, c);
+        m.audio.rg_prevent_clipping = false;
+        m.audio.replaygain = ReplayGainMode::Off;
+        assert_eq!(rg_scale(&m, &ta, Some(0), Some(0)), 1.0);
+        m.audio.replaygain = ReplayGainMode::Track;
+        assert_eq!(db(rg_scale(&m, &ta, Some(0), Some(0))), -6.0);
+        m.audio.replaygain = ReplayGainMode::Album;
+        assert_eq!(db(rg_scale(&m, &ta, Some(0), Some(0))), -8.0);
+        // Smart: album gain while the album plays in sequence…
+        m.audio.replaygain = ReplayGainMode::Smart;
+        assert_eq!(db(rg_scale(&m, &ta, Some(0), Some(0))), -8.0);
+        // … track gain alone in the list, in Shuffle or outside a playlist.
+        assert_eq!(db(rg_scale(&m, &ta, None, None)), -6.0);
+        m.order = Order::Shuffle;
+        assert_eq!(db(rg_scale(&m, &ta, Some(0), Some(0))), -6.0);
+        m.order = Order::Default;
+        // Untagged: only the untagged preamp; the tagged preamp adds to the gain.
+        m.audio.rg_preamp_untagged_db = -3.0;
+        m.audio.rg_preamp_db = 2.0;
+        assert_eq!(db(rg_scale(&m, &tc, Some(0), Some(2))), -3.0);
+        assert_eq!(db(rg_scale(&m, &ta, Some(0), Some(0))), -6.0);
+        // Clipping prevention limits the scale to 1 / peak.
+        m.audio.rg_preamp_db = 15.0;
+        m.audio.rg_prevent_clipping = true;
+        let s = rg_scale(&m, &ta, Some(0), Some(0));
+        assert!((s - 1.0 / 0.9).abs() < 1e-5, "{s}");
+    }
+
+    #[test]
+    fn crossfade_skips_album_sequences_streams_and_short_tracks() {
+        let (mut m, [a, b, c]) = rg_model();
+        let info = |m: &Model, id: u32| m.store.get(id).cloned().expect("track");
+        let (ta, tb, tc) = (info(&m, a), info(&m, b), info(&m, c));
+        assert_eq!(crossfade_ms(&m, &ta, &tc), 0, "off by default");
+        m.audio.crossfade_ms = 4000;
+        assert_eq!(crossfade_ms(&m, &tb, &tc), 4000);
+        assert_eq!(crossfade_ms(&m, &ta, &tb), 0, "same album stays gapless");
+        m.audio.crossfade_same_album = true;
+        assert_eq!(crossfade_ms(&m, &ta, &tb), 4000);
+        let mut radio = (*tc).clone();
+        radio.path = "http://radio.example/stream".into();
+        assert_eq!(crossfade_ms(&m, &ta, &radio), 0);
+        let mut short = (*tc).clone();
+        short.duration_ms = 3000;
+        assert_eq!(crossfade_ms(&m, &ta, &short), 1500, "at most half a track");
+    }
+
+    #[test]
+    fn follow_up_carries_gain_and_crossfade() {
+        struct Rec(Rc<RefCell<Vec<(u64, f32, u32)>>>);
+        impl Backend for Rec {
+            fn play(&mut self, token: u64, src: Source, _: u64, _: bool) {
+                self.0.borrow_mut().push((token, src.gain, src.xfade_ms));
+            }
+            fn set_next(&mut self, next: Option<(u64, Source)>) {
+                if let Some((t, s)) = next {
+                    self.0.borrow_mut().push((t, s.gain, s.xfade_ms));
+                }
+            }
+            fn seek(&mut self, _: u64, _: Source, _: u64) {}
+            fn pause(&mut self, _: bool) {}
+            fn stop(&mut self) {}
+            fn set_volume_db(&mut self, _: f32) {}
+            fn position(&self) -> (u64, u64) {
+                (0, 0)
+            }
+            fn poll(&mut self) -> Vec<Event> {
+                Vec::new()
+            }
+            fn set_gain(&mut self, token: u64, gain: f32) {
+                self.0.borrow_mut().push((token, gain, u32::MAX));
+            }
+        }
+        let (mut m, _) = rg_model();
+        m.audio.replaygain = ReplayGainMode::Track;
+        m.audio.rg_prevent_clipping = false;
+        m.audio.crossfade_ms = 2000;
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut p = Player::new(Some(Box::new(Rec(Rc::clone(&log)))));
+        let mut rng = Rng::new(1);
+        playback::play_item(&mut m, 0, 1);
+        p.start(&m, &mut rng);
+        let calls = log.borrow().clone();
+        // b (album X, −4 dB) plays; c (album Y, untagged) follows with a crossfade.
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(db(calls[0].1), -4.0);
+        assert_eq!(calls[0].2, 0);
+        assert_eq!((calls[1].1, calls[1].2), (1.0, 2000));
+        // New settings: the playing track gets its gain, the follow-up is prepared again.
+        log.borrow_mut().clear();
+        m.audio.replaygain = ReplayGainMode::Album;
+        m.audio.crossfade_ms = 0;
+        p.refresh_audio(&m, &mut rng);
+        let calls = log.borrow().clone();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!((db(calls[0].1), calls[0].2), (-8.0, u32::MAX));
+        assert_eq!((calls[1].1, calls[1].2), (1.0, 0));
     }
 
     #[test]

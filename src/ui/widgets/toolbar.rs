@@ -5,6 +5,7 @@ use crate::ui::draw::Ctx;
 use crate::ui::hit::{Button, BUTTONS};
 use crate::ui::icons;
 use crate::ui::layout::{slider_parts, ToolbarLayout};
+use crate::ui::widgets::controls::{self, ComboLook};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum BtnState {
@@ -97,23 +98,13 @@ pub fn draw(cx: &Ctx, bar: Rect, l: &ToolbarLayout, v: &ToolbarView) {
 
 /// Combo box (§7.3: text inset 6, arrow 16×16 at right 3 / top 3, 1 px border).
 pub fn draw_combo(cx: &Ctx, r: Rect, text: &str, hover: bool, open: bool, focus: bool) {
-    let t = cx.t;
-    let (bg, mut border) = if hover || open {
-        (t.control_hover_bg, t.control_hover_border)
-    } else {
-        (t.control_bg, t.control_border)
+    let look = ComboLook {
+        hover,
+        open,
+        focused: focus,
+        disabled: false,
     };
-    if focus {
-        border = t.accent;
-    }
-    cx.c.fill(r, bg);
-    cx.c.frame(r, border, 1);
-    let arrow = cx.px(16);
-    let ax = r.right() - cx.px(3) - arrow;
-    let ay = r.y + cx.px(3);
-    let text_r = Rect::new(r.x + cx.px(6), r.y, (ax - r.x - cx.px(6)).max(0), r.h);
-    cx.text(text, text_r, t.text);
-    cx.icon_at(icons::CHEVRON_DOWN, ax, ay, t.icon);
+    controls::draw_combo(cx, r, text, look);
 }
 
 /// Seek / volume slider inside its 22 px hit area.

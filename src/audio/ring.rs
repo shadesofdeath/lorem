@@ -107,6 +107,14 @@ impl Ring {
         self.read.load(Ordering::Relaxed)
     }
 
+    /// Position the consumer will jump to once it applies a pending flush (`None`
+    /// when there is none). Until then the old samples before it stay readable (the
+    /// producer never overwrites unread slots), so the consumer can fade them out.
+    pub fn pending_skip(&self) -> Option<u64> {
+        let s = self.skip.load(Ordering::Acquire);
+        (s > self.read.load(Ordering::Relaxed)).then_some(s)
+    }
+
     /// Applies a pending flush: returns `Some((new read position, epoch))` if data was
     /// skipped (the consumer must then drop stale state).
     pub fn take_skip(&self) -> Option<(u64, u64)> {
@@ -136,8 +144,15 @@ impl Ring {
 
     /// Reads up to `out.len()` samples (whole frames); returns the samples read.
     pub fn pop(&self, out: &mut [f32]) -> usize {
-        let n = out.len().min(self.available()) / self.channels * self.channels;
+        self.pop_until(out, u64::MAX)
+    }
+
+    /// Like [`Ring::pop`], but never reads at or past the absolute sample index
+    /// `limit` (the old data before a pending flush).
+    pub fn pop_until(&self, out: &mut [f32], limit: u64) -> usize {
         let r = self.read.load(Ordering::Relaxed);
+        let before = limit.saturating_sub(r).min(usize::MAX as u64) as usize;
+        let n = out.len().min(self.available()).min(before) / self.channels * self.channels;
         for (i, o) in out[..n].iter_mut().enumerate() {
             *o = f32::from_bits(
                 self.buf[((r + i as u64) & self.mask) as usize].load(Ordering::Relaxed),
@@ -145,6 +160,14 @@ impl Ring {
         }
         self.read.store(r + n as u64, Ordering::Release);
         n
+    }
+
+    /// Drops everything readable now (the output stopped for good); a pending flush
+    /// is applied too.
+    pub fn discard(&self) {
+        let w = self.write.load(Ordering::Acquire);
+        let s = self.skip.load(Ordering::Acquire);
+        self.read.store(w.max(s), Ordering::Release);
     }
 }
 
@@ -156,7 +179,7 @@ pub enum MarkerKind {
     End,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Marker {
     /// Absolute frame index in the ring (sample index / channels).
     pub frame: u64,
@@ -164,11 +187,14 @@ pub struct Marker {
     pub pos_ms: u64,
     pub kind: MarkerKind,
     pub epoch: u64,
+    /// Playback speed from this marker on: one output frame advances the position
+    /// by `speed` source frames.
+    pub speed: f32,
 }
 
 /// SPSC queue of markers (stream boundaries) in frame order.
 pub struct Markers {
-    slots: Box<[[AtomicU64; 4]]>,
+    slots: Box<[[AtomicU64; 5]]>,
     write: AtomicU64,
     read: AtomicU64,
 }
@@ -201,6 +227,7 @@ impl Markers {
         slot[1].store(m.token, Ordering::Relaxed);
         slot[2].store(m.pos_ms, Ordering::Relaxed);
         slot[3].store(m.epoch << 1 | kind, Ordering::Relaxed);
+        slot[4].store(u64::from(m.speed.to_bits()), Ordering::Relaxed);
         self.write.store(w + 1, Ordering::Release);
         true
     }
@@ -224,6 +251,7 @@ impl Markers {
                 MarkerKind::Start
             },
             epoch: k >> 1,
+            speed: f32::from_bits(slot[4].load(Ordering::Relaxed) as u32),
         })
     }
 
@@ -275,6 +303,28 @@ mod tests {
     }
 
     #[test]
+    fn old_data_stays_readable_until_the_skip_is_applied() {
+        let r = Ring::new(64, 1, 48000);
+        r.push(&[1.0, 2.0, 3.0, 4.0]);
+        let mut out = [0.0f32; 1];
+        assert_eq!(r.pop(&mut out), 1);
+        r.flush();
+        r.push(&[9.0, 8.0]);
+        assert_eq!(r.pending_skip(), Some(4));
+        let mut old = [0.0f32; 8];
+        assert_eq!(r.pop_until(&mut old, 4), 3, "only the old samples");
+        assert_eq!(&old[..3], &[2.0, 3.0, 4.0]);
+        assert_eq!(r.pop_until(&mut old, 4), 0);
+        assert_eq!(r.take_skip(), None, "nothing left to skip");
+        assert_eq!(r.pending_skip(), None);
+        assert_eq!(r.pop(&mut old), 2);
+        assert_eq!(&old[..2], &[9.0, 8.0]);
+        r.push(&[5.0, 6.0]);
+        r.discard();
+        assert_eq!(r.available(), 0);
+    }
+
+    #[test]
     fn markers_round_trip_in_order() {
         let q = Markers::new(4);
         for i in 0..4u64 {
@@ -288,6 +338,7 @@ mod tests {
                     MarkerKind::Start
                 },
                 epoch: 7,
+                speed: 1.25,
             }));
         }
         assert!(!q.push(Marker {
@@ -295,7 +346,8 @@ mod tests {
             token: 0,
             pos_ms: 0,
             kind: MarkerKind::Start,
-            epoch: 0
+            epoch: 0,
+            speed: 1.0,
         }));
         for i in 0..4u64 {
             let m = q.peek().expect("marker");
@@ -304,6 +356,7 @@ mod tests {
                 (i * 10, i + 1, i * 100, 7)
             );
             assert_eq!(m.kind == MarkerKind::End, i == 3);
+            assert_eq!(m.speed, 1.25);
             q.pop();
         }
         assert!(q.peek().is_none());

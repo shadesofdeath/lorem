@@ -745,7 +745,69 @@ fn write_err(e: impl std::fmt::Display) -> String {
     format!("Cannot write tags: {e}")
 }
 
+/// The ReplayGain items the scanner writes (README §8.1), in this order.
+pub(crate) const RG_KEYS: [&str; 4] = [
+    "REPLAYGAIN_TRACK_GAIN",
+    "REPLAYGAIN_TRACK_PEAK",
+    "REPLAYGAIN_ALBUM_GAIN",
+    "REPLAYGAIN_ALBUM_PEAK",
+];
+
 impl Native {
+    /// Changes ReplayGain items (`(key, Some(text))` sets, `(key, None)` removes; other
+    /// keys stay), whatever case the file used: ID3v2 `TXXX`, Vorbis comments, APE
+    /// items, MP4 `----:com.apple.iTunes:` atoms.
+    pub(crate) fn set_replaygain(
+        &mut self,
+        changes: &[(&str, Option<String>)],
+    ) -> Result<(), String> {
+        let hit = |name: &str| changes.iter().any(|(k, _)| name.eq_ignore_ascii_case(k));
+        match self {
+            Native::Id3v2(t) => {
+                t.retain(|f| !matches!(f, Frame::UserText(u) if hit(&u.description)));
+                for (k, v) in changes {
+                    if let Some(v) = v {
+                        id3_txxx(t, k, v.clone());
+                    }
+                }
+            }
+            Native::Vorbis(vc) => {
+                for (k, v) in changes {
+                    vc.remove(k).for_each(drop);
+                    if let Some(v) = v {
+                        vc.insert((*k).to_string(), v.clone());
+                    }
+                }
+            }
+            Native::Ape(ape) => {
+                for (k, v) in changes {
+                    ape.remove(k);
+                    if let Some(v) = v {
+                        let item = ApeItem::new((*k).to_string(), ItemValue::Text(v.clone()))
+                            .map_err(write_err)?;
+                        ape.insert(item);
+                    }
+                }
+            }
+            Native::Mp4(ilst) => {
+                ilst.retain(
+                    |a| !matches!(a.ident(), AtomIdent::Freeform { name, .. } if hit(name)),
+                );
+                for (k, v) in changes {
+                    if let Some(v) = v {
+                        let ident = AtomIdent::Freeform {
+                            mean: Cow::Borrowed("com.apple.iTunes"),
+                            name: Cow::Owned((*k).to_string()),
+                        };
+                        ilst.insert(Atom::new(ident, AtomData::UTF8(v.clone())));
+                    }
+                }
+            }
+            Native::Generic(_) => return Err("Read-only format".into()),
+        }
+        Ok(())
+    }
+
     /// Replaces the front cover pictures with `picture` (FLAC files keep theirs in
     /// PICTURE blocks: see `flac::set_front_cover`). MP4 pictures have no type, so
     /// all of them are replaced.

@@ -1,10 +1,18 @@
 //! Background loading off the UI thread (§5.1): files, folders (recursive) and
 //! playlist files (M3U / M3U8 / PLS) become tracks with tags read; the existence
 //! check of "Remove dead items" runs here too. Results wake the window.
+//!
+//! CUE sheets (§9) become the virtual tracks of their images everywhere tracks are
+//! made here ([`crate::tags::cue`]): a `.cue` given or found in a folder expands (the
+//! images it describes are not listed again), a FLAC file with an embedded sheet
+//! splits, playlist entries `path#N` are looked up again, and a refresh of an image
+//! path brings back its plain and virtual tracks alike.
 
 use crate::library::track::TrackInfo;
 use crate::playlist::format::{self, Entry};
 use crate::sys::window::Poster;
+use crate::tags::cue;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -87,26 +95,58 @@ pub fn read_playlist(path: &Path) -> Result<Vec<Entry>, String> {
 /// missing file).
 pub use crate::playlist::persist::stub_track;
 
-/// Reads one location: a local file's tags, else a stub (streams, missing files
-/// inside playlists).
-fn read_entry(e: &Entry, added: i64, errors: &mut Vec<(String, String)>) -> TrackInfo {
-    if format::is_url(&e.location) {
+/// Reads one location: a local file's tags (a `.cue`, or a file with an embedded
+/// sheet, gives several tracks), else a stub (streams, missing files inside
+/// playlists). A virtual track `path#N` is looked up in the sheets of its image
+/// (`sheets` caches them per image for one load); when it is not found there, the
+/// stub keeps the entry's region.
+fn read_entry(
+    e: &Entry,
+    added: i64,
+    errors: &mut Vec<(String, String)>,
+    sheets: &mut HashMap<String, Vec<TrackInfo>>,
+) -> Vec<TrackInfo> {
+    let stub = || {
         let mut t = stub_track(e);
         t.added = added;
-        return t;
+        t
+    };
+    if format::is_url(&e.location) {
+        return vec![stub()];
     }
-    match crate::tags::read::read(Path::new(&e.location)) {
-        Ok(mut t) => {
+    let path = Path::new(&e.location);
+    if e.subsong > 0 {
+        let found = sheets
+            .entry(e.location.to_lowercase())
+            .or_insert_with(|| cue::refresh(path))
+            .iter()
+            .find(|t| t.subsong == e.subsong)
+            .cloned();
+        if let Some(mut t) = found {
             t.added = added;
-            t
+            return vec![t];
+        }
+        if !path.exists() && e.title.is_none() && e.duration_s.is_none() {
+            errors.push((e.location.clone(), "file not found".into()));
+        }
+        return vec![stub()];
+    }
+    match cue::read_tracks(path) {
+        Ok(mut tracks) => {
+            for t in &mut tracks {
+                t.added = added;
+            }
+            tracks
+        }
+        Err(reason) if cue::is_cue(path) => {
+            errors.push((e.location.clone(), reason));
+            Vec::new()
         }
         Err(reason) => {
             if e.title.is_none() && e.duration_s.is_none() {
                 errors.push((e.location.clone(), reason));
             }
-            let mut t = stub_track(e);
-            t.added = added;
-            t
+            vec![stub()]
         }
     }
 }
@@ -117,12 +157,19 @@ pub fn load_now(paths: &[PathBuf], mode: AddMode) -> Loaded {
     let mut tracks = Vec::new();
     let mut errors = Vec::new();
     let mut source = None;
+    let mut sheets = HashMap::new();
+    // Consecutive files and folders are expanded together, so that a sheet given with
+    // its image hides it.
+    let mut files = Vec::new();
     for p in paths {
         if is_playlist_file(p) && p.is_file() {
+            read_files(&mut files, added, &mut tracks, &mut errors);
             source.get_or_insert_with(|| p.clone());
             match read_playlist(p) {
                 Ok(entries) => {
-                    tracks.extend(entries.iter().map(|e| read_entry(e, added, &mut errors)))
+                    for e in &entries {
+                        tracks.extend(read_entry(e, added, &mut errors, &mut sheets));
+                    }
                 }
                 Err(reason) => errors.push((p.to_string_lossy().into_owned(), reason)),
             }
@@ -130,24 +177,17 @@ pub fn load_now(paths: &[PathBuf], mode: AddMode) -> Loaded {
         }
         let text = p.to_string_lossy();
         if format::is_url(&text) {
+            read_files(&mut files, added, &mut tracks, &mut errors);
             let e = Entry {
                 location: text.into_owned(),
-                title: None,
-                duration_s: None,
+                ..Entry::default()
             };
-            tracks.push(read_entry(&e, added, &mut errors));
+            tracks.extend(read_entry(&e, added, &mut errors, &mut sheets));
             continue;
         }
-        for f in crate::tags::read::expand(std::slice::from_ref(p)) {
-            match crate::tags::read::read(&f) {
-                Ok(mut t) => {
-                    t.added = added;
-                    tracks.push(t);
-                }
-                Err(reason) => errors.push((f.to_string_lossy().into_owned(), reason)),
-            }
-        }
+        files.push(p.clone());
     }
+    read_files(&mut files, added, &mut tracks, &mut errors);
     Loaded {
         mode,
         tracks,
@@ -156,12 +196,37 @@ pub fn load_now(paths: &[PathBuf], mode: AddMode) -> Loaded {
     }
 }
 
-/// Fresh tags for `paths` (refresh after startup); unreadable files are skipped.
+/// Reads (and empties) a run of files and folders: folders expanded, sheets
+/// expanded, embedded sheets split.
+fn read_files(
+    files: &mut Vec<PathBuf>,
+    added: i64,
+    tracks: &mut Vec<TrackInfo>,
+    errors: &mut Vec<(String, String)>,
+) {
+    if files.is_empty() {
+        return;
+    }
+    for f in crate::tags::read::expand(files) {
+        match cue::read_tracks(&f) {
+            Ok(read) => tracks.extend(read.into_iter().map(|mut t| {
+                t.added = added;
+                t
+            })),
+            Err(reason) => errors.push((f.to_string_lossy().into_owned(), reason)),
+        }
+    }
+    files.clear();
+}
+
+/// Fresh tags for `paths` (refresh after startup); unreadable files are skipped. An
+/// image path gives its plain track and the virtual tracks of its sheets
+/// ([`cue::refresh`]), so restored CUE items (which share the image's path) get theirs.
 pub fn refresh_now(paths: &[String]) -> Loaded {
     let tracks = paths
         .iter()
         .filter(|p| !format::is_url(p))
-        .filter_map(|p| crate::tags::read::read(Path::new(p)).ok())
+        .flat_map(|p| cue::refresh(Path::new(p)))
         .collect();
     Loaded {
         mode: AddMode::Refresh,

@@ -1,9 +1,41 @@
 //! Domain state shared by the window, the snapshot renderer and the commands.
 
+use crate::config::settings::{PlaybackSettings, ReplayGainMode};
 use crate::library::store::TrackStore;
 use crate::library::track::TrackInfo;
 use crate::playlist::model::Playlist;
 use std::sync::Arc;
+
+/// Playback settings the player applies per track (README §8.1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AudioPrefs {
+    pub replaygain: ReplayGainMode,
+    pub rg_preamp_db: f32,
+    pub rg_preamp_untagged_db: f32,
+    pub rg_prevent_clipping: bool,
+    /// Crossfade on automatic transitions (0 = gapless).
+    pub crossfade_ms: u32,
+    pub crossfade_same_album: bool,
+}
+
+impl Default for AudioPrefs {
+    fn default() -> AudioPrefs {
+        AudioPrefs::from_settings(&PlaybackSettings::default())
+    }
+}
+
+impl AudioPrefs {
+    pub fn from_settings(p: &PlaybackSettings) -> AudioPrefs {
+        AudioPrefs {
+            replaygain: p.replaygain,
+            rg_preamp_db: p.rg_preamp_db,
+            rg_preamp_untagged_db: p.rg_preamp_untagged_db,
+            rg_prevent_clipping: p.rg_prevent_clipping,
+            crossfade_ms: (p.crossfade_s.clamp(0.0, 10.0) * 1000.0).round() as u32,
+            crossfade_same_album: p.crossfade_same_album,
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum PlayStatus {
@@ -78,6 +110,10 @@ pub struct Model {
     pub volume_db: f32,
     pub order: Order,
     pub speed: f32,
+    /// ReplayGain and crossfade settings (§8.1).
+    pub audio: AudioPrefs,
+    /// What the open output device receives (Preferences › Output "Bit-perfect").
+    pub device: Option<crate::audio::output::DeviceFormat>,
     /// Queue entries: (playlist index, item index).
     pub queue: Vec<(usize, usize)>,
     pub stop_after_current: bool,
@@ -113,6 +149,8 @@ impl Model {
             volume_db: d.volume_db,
             order: Order::Default,
             speed: 1.0,
+            audio: AudioPrefs::default(),
+            device: None,
             queue: Vec::new(),
             stop_after_current: false,
             cursor_follows_playback: true,
@@ -224,11 +262,124 @@ impl Model {
     }
 
     /// Total duration of a playlist in milliseconds.
+    /// Preferences › Output (§8.1): `Bit-perfect: yes` or `Bit-perfect: no (<reason>)`
+    /// for the open output and the playing track; `eq` = equalizer enabled. The
+    /// conditions are the README's: exclusive mode, volume 0 dB, ReplayGain off, EQ
+    /// off, speed 1.00×, no crossfade, the file's own rate and channels and a device
+    /// format that holds every source bit.
+    pub fn bit_perfect_text(&self, eq: bool) -> String {
+        use crate::audio::output::{bit_perfect, PathState, StreamHint};
+        let verdict = match (self.device, &self.now) {
+            (Some(d), _) if !d.exclusive => Err("shared mode"),
+            (None, _) | (_, None) => Err("nothing is playing"),
+            (Some(device), Some(now)) => {
+                let i = &now.info;
+                bit_perfect(&PathState {
+                    device,
+                    source: StreamHint {
+                        rate: i.samplerate,
+                        channels: i.channels,
+                        mask: 0,
+                        bits: if i.lossless { u32::from(i.bits) } else { 0 },
+                    },
+                    volume_db: self.volume_db,
+                    replaygain: self.audio.replaygain != ReplayGainMode::Off,
+                    eq,
+                    speed: self.speed,
+                    crossfade: self.audio.crossfade_ms > 0,
+                })
+            }
+        };
+        match verdict {
+            Ok(()) => "Bit-perfect: yes".to_string(),
+            Err(reason) => format!("Bit-perfect: no ({reason})"),
+        }
+    }
+
     pub fn playlist_duration(&self, p: &Playlist) -> u64 {
         p.items
             .iter()
             .filter_map(|id| self.store.get(*id))
             .map(|t| t.duration_ms)
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::dsp::convert::SampleFormat;
+    use crate::audio::output::DeviceFormat;
+
+    #[test]
+    fn bit_perfect_text_names_the_first_reason() {
+        let mut m = Model::demo(PlayStatus::Playing);
+        m.volume_db = 0.0;
+        m.speed = 1.0;
+        m.audio.replaygain = ReplayGainMode::Off;
+        m.audio.crossfade_ms = 0;
+        let info = m.now.as_ref().map(|n| n.info.clone());
+        let Some(info) = info else {
+            panic!("demo plays a track");
+        };
+        assert_eq!(
+            m.bit_perfect_text(false),
+            "Bit-perfect: no (nothing is playing)"
+        );
+        let exclusive = DeviceFormat {
+            rate: info.samplerate,
+            channels: info.channels,
+            sample: SampleFormat::I32,
+            exclusive: true,
+        };
+        m.device = Some(DeviceFormat {
+            exclusive: false,
+            ..exclusive
+        });
+        assert_eq!(m.bit_perfect_text(false), "Bit-perfect: no (shared mode)");
+        m.device = Some(exclusive);
+        assert_eq!(m.bit_perfect_text(false), "Bit-perfect: yes");
+        assert_eq!(
+            m.bit_perfect_text(true),
+            "Bit-perfect: no (equalizer is on)"
+        );
+        m.volume_db = -2.9;
+        assert_eq!(
+            m.bit_perfect_text(false),
+            "Bit-perfect: no (volume is not 0 dB)"
+        );
+        m.volume_db = 0.0;
+        m.audio.replaygain = ReplayGainMode::Album;
+        assert_eq!(
+            m.bit_perfect_text(false),
+            "Bit-perfect: no (ReplayGain is on)"
+        );
+        m.audio.replaygain = ReplayGainMode::Off;
+        m.speed = 1.25;
+        assert_eq!(
+            m.bit_perfect_text(false),
+            "Bit-perfect: no (speed is not 1.00\u{00D7})"
+        );
+        m.speed = 1.0;
+        m.audio.crossfade_ms = 2000;
+        assert_eq!(
+            m.bit_perfect_text(false),
+            "Bit-perfect: no (crossfade is on)"
+        );
+        m.audio.crossfade_ms = 0;
+        m.device = Some(DeviceFormat {
+            rate: info.samplerate * 2,
+            ..exclusive
+        });
+        assert_eq!(
+            m.bit_perfect_text(false),
+            "Bit-perfect: no (sample rate is converted)"
+        );
+        m.now = None;
+        m.device = Some(exclusive);
+        assert_eq!(
+            m.bit_perfect_text(false),
+            "Bit-perfect: no (nothing is playing)"
+        );
     }
 }

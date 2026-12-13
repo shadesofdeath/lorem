@@ -13,9 +13,11 @@ use std::path::Path;
 
 /// File types added to playlists (§9). Formats whose decoder arrives later still get
 /// listed; playing them reports `Cannot play: … (unsupported format)` until then.
+/// `cue` (CUE sheets) is listed so that dialogs, drops and the folder watcher take
+/// sheets; they become the virtual tracks of their images ([`super::cue`]).
 pub const AUDIO_EXTENSIONS: &[&str] = &[
     "flac", "mp3", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus", "wav", "wave", "aif", "aiff",
-    "aifc", "wv", "ape", "dsf", "dff",
+    "aifc", "wv", "ape", "dsf", "dff", "cue",
 ];
 
 pub fn is_audio(path: &Path) -> bool {
@@ -43,6 +45,27 @@ fn codec_of(ft: &FileType, bits: u16) -> (String, bool) {
         _ => ("", false),
     };
     (name.to_string(), lossless)
+}
+
+/// WavPack: a hybrid (lossy) stream is lossless again when its `.wvc` correction file
+/// sits next to it (the decoder then uses it). Reads the first block header's flags.
+fn wavpack_lossless(path: &Path) -> bool {
+    use std::io::Read;
+    const HYBRID: u32 = 0x8;
+    let mut head = [0u8; 4096];
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut head))
+        .unwrap_or(0);
+    let head = &head[..n];
+    let flags = head
+        .windows(4)
+        .position(|w| w == b"wvpk")
+        .and_then(|i| head.get(i + 24..i + 28))
+        .map(|f| u32::from_le_bytes([f[0], f[1], f[2], f[3]]));
+    match flags {
+        Some(f) if f & HYBRID != 0 => path.with_extension("wvc").is_file(),
+        _ => true,
+    }
 }
 
 /// `-6.53 dB` → −6.53.
@@ -152,7 +175,14 @@ pub fn read(path: &Path) -> Result<TrackInfo, String> {
         t.samplerate = p.sample_rate().unwrap_or(0);
         t.channels = p.channels().map(u16::from).unwrap_or(0);
         let bits = p.bit_depth().map(u16::from).unwrap_or(0);
-        let (codec, lossless) = codec_of(&f.file_type, bits);
+        let (codec, mut lossless) = codec_of(&f.file_type, bits);
+        match f.file_type {
+            // lofty reports the encoder's input rate; Opus always decodes at 48 kHz.
+            FileType::Opus => t.samplerate = 48_000,
+            // Hybrid WavPack is lossy unless its `.wvc` correction file is there.
+            FileType::WavPack => lossless = wavpack_lossless(path),
+            _ => {}
+        }
         t.codec = codec;
         t.lossless = lossless;
         t.bits = if lossless { bits } else { 0 };
@@ -163,7 +193,10 @@ pub fn read(path: &Path) -> Result<TrackInfo, String> {
     Ok(t)
 }
 
-/// Expands files and folders (recursively, sorted by name) into audio files.
+/// Expands files and folders (recursively, sorted by name) into audio files. In each
+/// folder the CUE sheets that take over images ([`super::cue::folder_claims`]) are
+/// listed instead of those images; other sheets there are left out. A sheet given
+/// explicitly hides the images it describes from the result as well.
 pub fn expand(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     for p in paths {
@@ -176,13 +209,15 @@ pub fn expand(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
                 };
                 let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
                 entries.sort_by_key(|e| e.to_string_lossy().to_lowercase());
+                let mut files = Vec::new();
                 for e in entries.into_iter().rev() {
                     if e.is_dir() {
                         stack.push(e);
                     } else if is_audio(&e) {
-                        found.push(e);
+                        files.push(e);
                     }
                 }
+                found.extend(with_sheets(files));
             }
             found.sort_by_key(|e| e.to_string_lossy().to_lowercase());
             out.extend(found);
@@ -190,6 +225,21 @@ pub fn expand(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
             out.push(p.clone());
         }
     }
+    super::cue::hide_described(&mut out, paths);
+    out
+}
+
+/// The audio files of one folder with its CUE sheets applied: a sheet that takes over
+/// images replaces them, other sheets are dropped.
+fn with_sheets(files: Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+    let (sheets, audio): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| super::cue::is_cue(f));
+    if sheets.is_empty() {
+        return audio;
+    }
+    let claims = super::cue::folder_claims(&sheets, &audio);
+    let taken = |f: &std::path::PathBuf| claims.iter().any(|c| c.images.contains(f));
+    let mut out: Vec<_> = audio.iter().filter(|f| !taken(f)).cloned().collect();
+    out.extend(claims.into_iter().map(|c| c.sheet));
     out
 }
 

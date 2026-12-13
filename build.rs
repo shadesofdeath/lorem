@@ -110,6 +110,131 @@ fn placeholder_ico() -> Vec<u8> {
 }
 
 mod vendored {
-    /// Vendored C libraries are added in later phases (libopus, WavPack, Monkey's Audio).
-    pub fn build() {}
+    //! libopus, WavPack and the Monkey's Audio SDK (`third_party/`), compiled statically
+    //! with `cc`. Portable C / C++ only: no assembly and no compile-time SIMD flags, so
+    //! x86_64, i686 and aarch64 all build (Monkey's Audio picks its SIMD filters at run
+    //! time with CPUID). The C code is always optimised, also in debug builds.
+
+    use std::env;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    pub fn build() {
+        println!("cargo:rerun-if-changed=third_party");
+        println!("cargo:rerun-if-changed=src/sys/ape_shim.cpp");
+        let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
+        let root = manifest.join("third_party");
+        opus(&root.join("opus"));
+        wavpack(&root.join("wavpack"));
+        mac(&root.join("mac"), &manifest.join("src/sys/ape_shim.cpp"));
+    }
+
+    fn files(dir: &Path, ext: &str, skip: &[&str]) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|e| e == ext))
+                    .filter(|p| {
+                        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                        !skip.contains(&name)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
+    }
+
+    fn base() -> cc::Build {
+        let mut b = cc::Build::new();
+        b.opt_level(2)
+            .debug(false)
+            .warnings(false)
+            .cargo_warnings(false)
+            .define("_CRT_SECURE_NO_WARNINGS", None);
+        b
+    }
+
+    fn newest(paths: &[PathBuf]) -> Option<SystemTime> {
+        paths
+            .iter()
+            .filter_map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+            .max()
+    }
+
+    /// Compiles `sources` into `lib<name>` unless the library in `OUT_DIR` is newer than
+    /// every source, header and this build script (the C code takes a while to build).
+    fn compile(mut b: cc::Build, name: &str, sources: &[PathBuf], headers: &[PathBuf]) {
+        let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| ".".into()));
+        let lib = out.join(format!("{name}.lib"));
+        let mut inputs = sources.to_vec();
+        inputs.extend_from_slice(headers);
+        inputs.push(PathBuf::from("build.rs"));
+        let built = fs::metadata(&lib).and_then(|m| m.modified()).ok();
+        if let (Some(built), Some(src)) = (built, newest(&inputs)) {
+            if built > src {
+                println!("cargo:rustc-link-search=native={}", out.display());
+                println!("cargo:rustc-link-lib=static={name}");
+                return;
+            }
+        }
+        b.files(sources);
+        b.compile(name);
+    }
+
+    fn opus(dir: &Path) {
+        let mut sources = Vec::new();
+        let mut headers = Vec::new();
+        for sub in ["src", "celt", "silk", "silk/float"] {
+            sources.extend(files(&dir.join(sub), "c", &[]));
+            headers.extend(files(&dir.join(sub), "h", &[]));
+        }
+        headers.extend(files(&dir.join("include"), "h", &[]));
+        let mut b = base();
+        for inc in ["include", "src", "celt", "silk", "silk/float"] {
+            b.include(dir.join(inc));
+        }
+        b.define("OPUS_BUILD", None)
+            .define("USE_ALLOCA", None)
+            .define("HAVE_LRINT", None)
+            .define("HAVE_LRINTF", None)
+            .define("PACKAGE_VERSION", "\"1.5.2\"");
+        compile(b, "lorem_opus", &sources, &headers);
+    }
+
+    fn wavpack(dir: &Path) {
+        let sources = files(&dir.join("src"), "c", &[]);
+        let mut headers = files(&dir.join("src"), "h", &[]);
+        headers.extend(files(&dir.join("include"), "h", &[]));
+        let mut b = base();
+        b.include(dir.join("include"))
+            .include(dir.join("src"))
+            .define("ENABLE_LEGACY", None)
+            .define("ENABLE_DSD", None);
+        compile(b, "lorem_wavpack", &sources, &headers);
+    }
+
+    fn mac(dir: &Path, shim: &Path) {
+        let lib = dir.join("Source/MACLib");
+        let shared = dir.join("Source/Shared");
+        let mut sources = files(&lib, "cpp", &[]);
+        sources.extend(files(&lib.join("Old"), "cpp", &[]));
+        sources.extend(files(&shared, "cpp", &[]));
+        sources.push(shim.to_path_buf());
+        let mut headers = files(&lib, "h", &[]);
+        headers.extend(files(&lib.join("Old"), "h", &[]));
+        headers.extend(files(&shared, "h", &[]));
+        let mut b = base();
+        b.cpp(true)
+            .flag("/EHsc")
+            .include(&lib)
+            .include(&shared)
+            .define("PLATFORM_WINDOWS", None)
+            .define("UNICODE", None)
+            .define("_UNICODE", None)
+            .define("DLLEXPORT", "");
+        compile(b, "lorem_mac", &sources, &headers);
+    }
 }

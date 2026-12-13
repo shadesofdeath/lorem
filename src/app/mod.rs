@@ -15,6 +15,7 @@ pub mod menus;
 pub mod model;
 pub mod playback;
 pub mod player;
+pub mod rgscan;
 pub mod saver;
 pub mod tagedit;
 pub mod tagger;

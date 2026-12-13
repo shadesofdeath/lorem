@@ -33,6 +33,35 @@ pub enum Edit {
     Lyrics {
         text: String,
     },
+    /// ReplayGain values from the scanner (§8.1): (gain, peak) as stored text
+    /// (`-6.53 dB`, `0.988123`); `None` leaves that pair as it is.
+    ReplayGain {
+        track: Option<(String, String)>,
+        album: Option<(String, String)>,
+    },
+    /// Removes the four ReplayGain items.
+    RemoveReplayGain,
+}
+
+/// The ReplayGain item changes of `edits` (the last ReplayGain edit wins).
+fn replaygain_changes(edits: &[Edit]) -> Option<Vec<(&'static str, Option<String>)>> {
+    let keys = native::RG_KEYS;
+    edits.iter().rev().find_map(|e| match e {
+        Edit::ReplayGain { track, album } => {
+            let mut out = Vec::new();
+            for ((gain_key, peak_key), pair) in
+                [((keys[0], keys[1]), track), ((keys[2], keys[3]), album)]
+            {
+                if let Some((gain, peak)) = pair {
+                    out.push((gain_key, Some(gain.clone())));
+                    out.push((peak_key, Some(peak.clone())));
+                }
+            }
+            Some(out)
+        }
+        Edit::RemoveReplayGain => Some(keys.iter().map(|k| (*k, None)).collect()),
+        _ => None,
+    })
 }
 
 /// The front cover picture for `data` (error when it is not an image).
@@ -74,7 +103,10 @@ fn apply_edit(map: &mut FieldMap, edit: &Edit) -> Result<(), String> {
     let (raw, values) = match edit {
         Edit::Set { name, values } => (name, clean(values)),
         Edit::Remove { name } => (name, Vec::new()),
-        Edit::Cover { .. } | Edit::Lyrics { .. } => return Ok(()),
+        Edit::Cover { .. }
+        | Edit::Lyrics { .. }
+        | Edit::ReplayGain { .. }
+        | Edit::RemoveReplayGain => return Ok(()),
     };
     let Some(name) = fields::canonical_name(raw) else {
         return Err(format!("Cannot write tags: invalid field name \"{raw}\""));
@@ -124,6 +156,7 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
         Edit::Lyrics { text } => Some(text.as_str()),
         _ => None,
     });
+    let rg = replaygain_changes(edits).filter(|c| !c.is_empty());
     // Fields shown from another tag (or none) are copied into the primary tag whole.
     let seed = loaded.primary.is_none() || !from_primary;
     let changed: BTreeSet<String> = shown
@@ -132,7 +165,7 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
         .filter(|n| seed || shown.get(*n) != target.get(*n))
         .cloned()
         .collect();
-    if changed.is_empty() && cover.is_none() {
+    if changed.is_empty() && cover.is_none() && rg.is_none() {
         return match lyrics {
             Some(text) => write_lyrics(path, text),
             None => Ok(()),
@@ -144,10 +177,13 @@ pub fn write(path: &Path, edits: &[Edit]) -> Result<(), String> {
     if !changed.is_empty() {
         tag.apply(&native::units(&changed), &target, v23)?;
     }
+    if let Some(changes) = &rg {
+        tag.set_replaygain(changes)?;
+    }
     match cover {
         // FLAC pictures are metadata blocks of their own, outside the comments.
         Some(picture) if ft == FileType::Flac => {
-            if !changed.is_empty() {
+            if !changed.is_empty() || rg.is_some() {
                 native::save(path, ft, &tag, v23)?;
             }
             let info = PictureInformation::from_picture(&picture).unwrap_or_default();

@@ -175,7 +175,8 @@ fn column_pairs(columns: Vec<ColumnDe>) -> Vec<(String, i32)> {
 /// The m3u8 entry of a track: its path, the duration in whole seconds
 /// (dropping the fraction like the duration column; `-1` for streams and
 /// unknown durations) and the title "Artist - Title", just the title without
-/// an artist, or the file name of an untagged track.
+/// an artist, or the file name of an untagged track. A CUE sheet track keeps
+/// its number and region (written as `path#N` plus a region line).
 pub fn entry_for(t: &TrackInfo) -> Entry {
     let title = if t.title.is_empty() {
         t.file_name().to_string()
@@ -189,10 +190,14 @@ pub fn entry_for(t: &TrackInfo) -> Entry {
     } else {
         i64::try_from(t.duration_ms / 1000).unwrap_or(i64::MAX)
     };
+    let virtual_track = t.subsong > 0 && !t.is_stream();
     Entry {
         location: t.path.clone(),
         title: Some(title),
         duration_s: Some(duration_s),
+        subsong: if virtual_track { t.subsong } else { 0 },
+        start_ms: if virtual_track { t.start_ms } else { 0 },
+        end_ms: if virtual_track { t.end_ms } else { None },
     }
 }
 
@@ -201,14 +206,23 @@ pub fn entry_for(t: &TrackInfo) -> Entry {
 /// Everything else is default. A title equal to the file name means an
 /// untagged track (artist and title stay empty, so the display falls back to
 /// the file name as before), and stream titles are not split (station names
-/// often contain " - ").
+/// often contain " - "). A CUE sheet track keeps its number and region (so it
+/// plays its part of the image before the sheet is read again); its duration
+/// comes from the region when that has an end.
 pub fn stub_track(e: &Entry) -> TrackInfo {
+    let extinf_ms = e
+        .duration_s
+        .and_then(|d| u64::try_from(d).ok())
+        .map_or(0, |d| d.saturating_mul(1000));
     let mut t = TrackInfo {
         path: e.location.clone(),
-        duration_ms: e
-            .duration_s
-            .and_then(|d| u64::try_from(d).ok())
-            .map_or(0, |d| d.saturating_mul(1000)),
+        subsong: e.subsong,
+        start_ms: e.start_ms,
+        end_ms: e.end_ms,
+        duration_ms: match e.end_ms {
+            Some(end) if e.subsong > 0 => end.saturating_sub(e.start_ms),
+            _ => extinf_ms,
+        },
         ..TrackInfo::default()
     };
     let Some(title) = e.title.as_deref().filter(|s| !s.is_empty()) else {
@@ -473,6 +487,7 @@ mod tests {
             location: location.to_string(),
             title: Some(title.to_string()),
             duration_s: Some(duration_s),
+            ..Entry::default()
         }
     }
 
@@ -911,8 +926,7 @@ mod tests {
         );
         let bare = Entry {
             location: r"C:\a\c.mp3".into(),
-            title: None,
-            duration_s: None,
+            ..Entry::default()
         };
         assert_eq!(
             stub_track(&bare),
@@ -959,6 +973,58 @@ mod tests {
             // Writing the stub again gives the same entry.
             assert_eq!(&entry_for(&s), e);
         }
+    }
+
+    #[test]
+    fn cue_tracks_keep_number_and_region() {
+        let tracks = [
+            TrackInfo {
+                path: r"C:\Music\Album\image.flac".into(),
+                subsong: 2,
+                artist: "A".into(),
+                title: "Second".into(),
+                start_ms: 296_000,
+                end_ms: Some(517_493),
+                duration_ms: 221_493,
+                ..TrackInfo::default()
+            },
+            TrackInfo {
+                path: r"C:\Music\Album\image.flac".into(),
+                subsong: 3,
+                title: "Last".into(),
+                start_ms: 517_493,
+                duration_ms: 60_000,
+                ..TrackInfo::default()
+            },
+        ];
+        let entries: Vec<Entry> = tracks.iter().map(entry_for).collect();
+        assert_eq!(
+            (entries[0].subsong, entries[0].start_ms, entries[0].end_ms),
+            (2, 296_000, Some(517_493))
+        );
+        let text = write_m3u8(&entries, None, false);
+        assert!(
+            text.contains("#EXTLOREM-REGION:296000,517493\r\nC:\\Music\\Album\\image.flac#2\r\n")
+        );
+        let read = parse_m3u(&text, Some(Path::new(r"C:\Data\playlists")));
+        assert_eq!(read, entries);
+        let stub = stub_track(&read[0]);
+        assert_eq!(
+            (stub.key(), stub.start_ms, stub.end_ms, stub.duration_ms),
+            (
+                r"C:\Music\Album\image.flac#2".to_string(),
+                296_000,
+                Some(517_493),
+                221_493
+            )
+        );
+        assert_eq!((stub.artist.as_str(), stub.title.as_str()), ("A", "Second"));
+        let last = stub_track(&read[1]);
+        assert_eq!(
+            (last.subsong, last.start_ms, last.end_ms, last.duration_ms),
+            (3, 517_493, None, 60_000)
+        );
+        assert_eq!(entry_for(&last), read[1]);
     }
 
     #[test]

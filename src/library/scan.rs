@@ -14,10 +14,17 @@
 //!   watcher was not running.
 //! * Folders that cannot be read (a disconnected drive, access denied) never mark their
 //!   rows missing. Directory links are not followed (no cycles); file links are.
+//! * CUE sheets (README §9): an image that a sheet in its folder takes over
+//!   ([`cue::folder_claims`]) is stored as the sheet's tracks `path#N` with their
+//!   regions, never as a file of its own, and its `(size, mtime)` covers the image and
+//!   the sheet; a FLAC file with an embedded sheet is stored as that sheet's tracks.
+//!   The rows a read leaves out (a plain file that became an image, or back; tracks
+//!   dropped from a sheet) are marked missing, so keys stay stable across rescans.
 
 use super::db::{self, Db, RowState};
 use super::query;
 use super::track::TrackInfo;
+use crate::tags::cue;
 use crate::tags::read as tags;
 use std::cmp::Ordering as Order;
 use std::collections::HashMap;
@@ -107,6 +114,9 @@ pub fn scan(
 /// * `removed`: rows at the path or below it (a folder) become missing.
 /// * `renamed`: rows of the old file or folder take the new path and keep their id
 ///   and statistics; a file renamed to a non-audio name counts as removed.
+/// * A CUE sheet that is added, changed, removed or renamed, and an audio file in a
+///   folder with sheets, has every audio file of its folder checked again with the
+///   folder's sheets applied.
 pub fn update_paths(
     db: &mut Db,
     roots: &[PathBuf],
@@ -124,23 +134,36 @@ pub fn update_paths(
     let mut result = ScanResult::default();
     let mut plan = Plan::default();
     let mut check: Vec<String> = Vec::new();
+    // Folders whose files are checked again with their sheets applied.
+    let mut sheet_dirs: Vec<String> = Vec::new();
+    let mut sheets_in = SheetFolders::default();
     for (old, new) in renamed {
         let (Some(old), Some(new)) = (path_text(old), path_text(new)) else {
             continue;
         };
+        if cue::is_cue(Path::new(&old)) || cue::is_cue(Path::new(&new)) {
+            sheet_dirs.extend(parent_text(&old));
+            sheet_dirs.extend(parent_text(&new));
+            continue;
+        }
         let target = Path::new(&new);
         if target.is_dir() || tags::is_audio(target) {
             let moved = db.rename_path(&old, &new)?;
             result.updated += moved;
             if moved == 0 {
                 check.push(new);
+            } else if target.is_file() {
+                // A renamed image may leave a sheet, or join one.
+                sheet_dirs.extend(parent_text(&new).filter(|d| sheets_in.any(d)));
             }
         } else {
             plan.gone.extend(db.rows_at_or_under(&old)?);
         }
     }
     for path in removed.iter().filter_map(|p| path_text(p)) {
-        if Path::new(&path).exists() {
+        if cue::is_cue(Path::new(&path)) {
+            sheet_dirs.extend(parent_text(&path));
+        } else if Path::new(&path).exists() {
             // Re-created since: look at what is there now.
             check.push(path);
         } else {
@@ -150,22 +173,37 @@ pub fn update_paths(
     check.extend(changed.iter().filter_map(|p| path_text(p)));
     check.sort_unstable_by(|a, b| cmp_nocase(a, b));
     check.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    for path in check.iter().filter(|p| cue::is_cue(Path::new(p))) {
+        sheet_dirs.extend(parent_text(path));
+    }
     let never = AtomicBool::new(false);
+    let mut walked: Vec<String> = Vec::new();
     for path in check {
+        if cue::is_cue(Path::new(&path)) {
+            continue;
+        }
         match std::fs::metadata(&path) {
             Ok(meta) if meta.is_dir() => {
                 let tree = walk(&path, &never, &mut |_| {})?;
                 result.errors.extend(failed_folders(&tree));
                 let library = in_library(&path);
                 merge(db, &path, tree, library, &mut plan)?;
+                walked.push(path);
             }
             Ok(meta) => {
                 if meta.is_file() && tags::is_audio(Path::new(&path)) {
+                    if let Some(dir) = parent_text(&path).filter(|d| {
+                        sheet_dirs.iter().any(|s| s.eq_ignore_ascii_case(d)) || sheets_in.any(d)
+                    }) {
+                        sheet_dirs.push(dir);
+                        continue;
+                    }
                     let library = in_library(&path);
                     let file = Found {
                         size: file_size(&meta),
                         mtime: mtime_of(&meta),
                         path,
+                        cue: None,
                     };
                     check_file(db, file, library, &mut plan)?;
                 }
@@ -173,8 +211,45 @@ pub fn update_paths(
             Err(_) => plan.gone.extend(db.rows_at_or_under(&path)?),
         }
     }
+    sheet_dirs.sort_unstable_by(|a, b| cmp_nocase(a, b));
+    sheet_dirs.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    for dir in sheet_dirs {
+        // A folder walked above had its sheets applied already.
+        if walked
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case(&dir) || db::is_under(&dir, w))
+        {
+            continue;
+        }
+        let mut tree = Tree::default();
+        list_dir(Path::new(&dir), &mut tree, None, &mut |_| {});
+        for file in tree.files {
+            let library = in_library(&file.path);
+            check_file(db, file, library, &mut plan)?;
+        }
+    }
     execute(db, plan, now_unix, &never, &mut |_| {}, &mut result)?;
     Ok(result)
+}
+
+/// Whether folders hold CUE sheets, each folder listed once.
+#[derive(Default)]
+struct SheetFolders(HashMap<String, bool>);
+
+impl SheetFolders {
+    fn any(&mut self, dir: &str) -> bool {
+        *self.0.entry(dir.to_lowercase()).or_insert_with(|| {
+            std::fs::read_dir(dir).is_ok_and(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .any(|e| cue::is_cue(&e.path()) && e.file_type().is_ok_and(|t| !t.is_dir()))
+            })
+        })
+    }
+}
+
+/// The folder of a path, as database text.
+fn parent_text(path: &str) -> Option<String> {
+    Path::new(path).parent().and_then(path_text)
 }
 
 /// An audio file found on disk.
@@ -182,6 +257,9 @@ struct Found {
     path: String,
     size: i64,
     mtime: i64,
+    /// The CUE sheet that took this image over; `size` and `mtime` then cover the
+    /// image and the sheet (sizes added, the later mtime).
+    cue: Option<String>,
 }
 
 /// A file whose tags must be read.
@@ -191,6 +269,8 @@ struct Job {
     new: bool,
     /// Stored with `in_library = 1`.
     library: bool,
+    /// (id, subsong, missing) of its stored rows: rows the read leaves out go missing.
+    known: Vec<(i64, u32, bool)>,
 }
 
 /// What a scan or an update decided to do.
@@ -207,6 +287,7 @@ struct Plan {
 }
 
 /// The audio files below a folder.
+#[derive(Default)]
 struct Tree {
     files: Vec<Found>,
     /// Folders that could not be listed: rows below them are left alone.
@@ -216,58 +297,100 @@ struct Tree {
 /// Lists the audio files below `dir` with an explicit stack. Hidden system folders
 /// (`$RECYCLE.BIN`, `System Volume Information`) and directory links are skipped.
 fn walk(dir: &str, cancel: &AtomicBool, found: &mut dyn FnMut(usize)) -> Result<Tree, String> {
-    let mut tree = Tree {
-        files: Vec::new(),
-        failed: Vec::new(),
-    };
+    let mut tree = Tree::default();
     let mut stack = vec![PathBuf::from(dir)];
     while let Some(dir) = stack.pop() {
         check_cancel(cancel)?;
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            tree.failed.extend(path_text(&dir));
+        list_dir(&dir, &mut tree, Some(&mut stack), found);
+    }
+    Ok(tree)
+}
+
+/// Lists the audio files of one folder into `tree`, its CUE sheets applied
+/// ([`apply_sheets`]), and with `subdirs` its subfolders. `found` gets the number of
+/// files every [`PROGRESS_STEP`] files.
+fn list_dir(
+    dir: &Path,
+    tree: &mut Tree,
+    mut subdirs: Option<&mut Vec<PathBuf>>,
+    found: &mut dyn FnMut(usize),
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        tree.failed.extend(path_text(dir));
+        return;
+    };
+    let first = tree.files.len();
+    let mut sheets: Vec<Found> = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            // The listing broke off: treat the folder as unreadable.
+            tree.failed.extend(path_text(dir));
+            break;
+        };
+        let Ok(kind) = entry.file_type() else {
             continue;
         };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                // The listing broke off: treat the folder as unreadable.
-                tree.failed.extend(path_text(&dir));
-                break;
-            };
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let path = entry.path();
-            if kind.is_dir() {
+        let path = entry.path();
+        if kind.is_dir() {
+            if let Some(stack) = subdirs.as_deref_mut() {
                 if !is_hidden_system(&entry) {
                     stack.push(path);
                 }
-                continue;
             }
-            if !tags::is_audio(&path) {
-                continue;
-            }
-            let meta = if kind.is_symlink() {
-                std::fs::metadata(&path)
-            } else {
-                entry.metadata()
-            };
-            let (Ok(meta), Some(text)) = (meta, path_text(&path)) else {
-                continue;
-            };
-            if !meta.is_file() {
-                continue;
-            }
-            tree.files.push(Found {
-                path: text,
-                size: file_size(&meta),
-                mtime: mtime_of(&meta),
-            });
-            if tree.files.len().is_multiple_of(PROGRESS_STEP) {
-                found(tree.files.len());
+            continue;
+        }
+        if !tags::is_audio(&path) {
+            continue;
+        }
+        let meta = if kind.is_symlink() {
+            std::fs::metadata(&path)
+        } else {
+            entry.metadata()
+        };
+        let (Ok(meta), Some(text)) = (meta, path_text(&path)) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let file = Found {
+            path: text,
+            size: file_size(&meta),
+            mtime: mtime_of(&meta),
+            cue: None,
+        };
+        if cue::is_cue(&path) {
+            sheets.push(file);
+            continue;
+        }
+        tree.files.push(file);
+        if tree.files.len().is_multiple_of(PROGRESS_STEP) {
+            found(tree.files.len());
+        }
+    }
+    if let (false, Some(files)) = (sheets.is_empty(), tree.files.get_mut(first..)) {
+        apply_sheets(files, &sheets);
+    }
+}
+
+/// Applies a folder's CUE sheets to its audio files: an image that a sheet takes over
+/// ([`cue::folder_claims`]) is read through that sheet, and its size and mtime cover
+/// both files, so that an edit of either reads its tracks again.
+fn apply_sheets(files: &mut [Found], sheets: &[Found]) {
+    let sheet_paths: Vec<PathBuf> = sheets.iter().map(|s| PathBuf::from(&s.path)).collect();
+    let audio: Vec<PathBuf> = files.iter().map(|f| PathBuf::from(&f.path)).collect();
+    for claim in cue::folder_claims(&sheet_paths, &audio) {
+        let Some(sheet) = sheets.iter().find(|s| Path::new(&s.path) == claim.sheet) else {
+            continue;
+        };
+        for image in &claim.images {
+            if let Some(f) = files.iter_mut().find(|f| Path::new(&f.path) == image) {
+                f.size = f.size.saturating_add(sheet.size);
+                f.mtime = f.mtime.max(sheet.mtime);
+                f.cue = Some(sheet.path.clone());
             }
         }
     }
-    Ok(tree)
 }
 
 #[cfg(windows)]
@@ -356,6 +479,7 @@ impl Merger {
                 file,
                 new: true,
                 library: true,
+                known: Vec::new(),
             });
         }
     }
@@ -376,6 +500,7 @@ fn check_file(db: &Db, file: Found, library: bool, plan: &mut Plan) -> Result<()
                 file,
                 new: true,
                 library,
+                known: Vec::new(),
             });
         }
     } else {
@@ -384,36 +509,37 @@ fn check_file(db: &Db, file: Found, library: bool, plan: &mut Plan) -> Result<()
     Ok(())
 }
 
-/// Decides what to do with a file that has stored rows (`rows` share its path).
+/// Decides what to do with a file that has stored rows (`rows` share its path). The
+/// rows of the last read carry the file's `(size, mtime)` of then: when some match,
+/// nothing is read, and other rows still present (left from an earlier layout, e.g.
+/// the plain file a sheet has taken over since) are gone.
 fn classify(rows: Vec<RowState>, file: Found, library: bool, plan: &mut Plan) {
     let needs_flags = |r: &RowState| r.missing || (library && !r.in_library);
     for row in rows.iter().filter(|r| r.path != file.path) {
         // Same file, different letter case: store the name as it is now.
         plan.renames.push((row.id, file.path.clone()));
     }
-    let unchanged = match rows.iter().find(|r| r.subsong == 0) {
-        Some(main) => main.size == file.size && main.mtime == file.mtime,
-        // Only CUE sub-tracks are stored for this file: nothing to read.
-        None => true,
-    };
-    if unchanged {
+    let current = |r: &RowState| r.size == file.size && r.mtime == file.mtime;
+    if rows.iter().any(current) {
         plan.unchanged += 1;
-        plan.found.extend(
-            rows.iter()
-                .filter(|r| needs_flags(r))
-                .map(|r| (r.id, library)),
-        );
+        for r in rows {
+            if !current(&r) {
+                if !r.missing {
+                    plan.gone.push(r);
+                }
+            } else if needs_flags(&r) {
+                plan.found.push((r.id, library));
+            }
+        }
     } else {
-        // The subsong 0 row is refreshed by the upsert; the others only get flags.
-        plan.found.extend(
-            rows.iter()
-                .filter(|r| r.subsong != 0 && needs_flags(r))
-                .map(|r| (r.id, library)),
-        );
+        // The rows the read gives again are refreshed by the upsert; the others go
+        // missing then.
+        let known = rows.iter().map(|r| (r.id, r.subsong, r.missing)).collect();
         plan.reads.push(Job {
             file,
             new: false,
             library,
+            known,
         });
     }
 }
@@ -438,7 +564,7 @@ fn execute(
     let mut done = plan.unchanged + moved;
     progress(Progress { done, total });
     let jobs = std::mem::take(&mut plan.reads);
-    read_and_store(db, &jobs, now_unix, cancel, result, &mut |n| {
+    let stale = read_and_store(db, &jobs, now_unix, cancel, result, &mut |n| {
         done += n;
         if done.is_multiple_of(PROGRESS_STEP) {
             progress(Progress { done, total });
@@ -449,6 +575,7 @@ fn execute(
         .iter()
         .filter(|r| !r.missing)
         .map(|r| r.id)
+        .chain(stale)
         .collect();
     result.missing += db.mark_missing(&gone, now_unix)?;
     progress(Progress { done: total, total });
@@ -456,18 +583,19 @@ fn execute(
 }
 
 /// Treats new files that match a vanished path (same file name, size and mtime) as
-/// moves: all rows of that path go to `renames` and `found`, the file leaves `reads`.
-/// Returns the number of files moved.
+/// moves: the rows of that path written by one read (same size and mtime: a file's
+/// row, or all tracks of a sheet's image) go to `renames` and `found`, the file leaves
+/// `reads`. Returns the number of files moved.
 fn pair_moves(plan: &mut Plan) -> usize {
     if plan.gone.is_empty() || !plan.reads.iter().any(|j| j.new) {
         return 0;
     }
-    // Vanished paths, each with the indices of its rows in `gone`.
+    // Vanished files, each with the indices of its rows in `gone`.
     let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut group_of: HashMap<String, usize> = HashMap::new();
+    let mut group_of: HashMap<(String, i64, i64), usize> = HashMap::new();
     for (i, row) in plan.gone.iter().enumerate() {
         let g = *group_of
-            .entry(row.path.to_ascii_lowercase())
+            .entry((row.path.to_ascii_lowercase(), row.size, row.mtime))
             .or_insert_with(|| {
                 groups.push(Vec::new());
                 groups.len() - 1
@@ -521,7 +649,8 @@ fn move_key(path: &str, size: i64, mtime: i64) -> (String, i64, i64) {
 }
 
 /// Reads the tags of `jobs` and stores them [`BATCH`] rows per transaction. What was
-/// read is stored even when the scan is cancelled or a write fails.
+/// read is stored even when the scan is cancelled or a write fails. Returns the ids of
+/// present rows that the reads no longer give (to be marked missing).
 fn read_and_store(
     db: &mut Db,
     jobs: &[Job],
@@ -529,36 +658,51 @@ fn read_and_store(
     cancel: &AtomicBool,
     result: &mut ScanResult,
     step: &mut dyn FnMut(usize),
-) -> Result<(), String> {
+) -> Result<Vec<i64>, String> {
     if jobs.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut library: Vec<TrackInfo> = Vec::with_capacity(BATCH.min(jobs.len()));
     let mut other: Vec<TrackInfo> = Vec::new();
+    let mut stale: Vec<i64> = Vec::new();
     let read = read_tags(jobs, cancel, &mut |i, read| {
         let Some(job) = jobs.get(i) else {
             return Ok(());
         };
         match read {
-            Ok(mut t) => {
-                // The walk's values, so that the next walk compares like with like.
-                t.size = job.file.size.max(0) as u64;
-                t.mtime = job.file.mtime;
-                t.added = now_unix;
-                if job.new {
-                    result.added += 1;
-                } else {
-                    result.updated += 1;
-                }
-                let batch = if job.library {
-                    &mut library
-                } else {
-                    &mut other
-                };
-                batch.push(t);
-                if batch.len() >= BATCH {
-                    db.upsert_tracks(batch, job.library)?;
-                    batch.clear();
+            Ok(tracks) => {
+                stale.extend(
+                    job.known
+                        .iter()
+                        .filter(|(_, subsong, missing)| {
+                            !missing && !tracks.iter().any(|t| t.subsong == *subsong)
+                        })
+                        .map(|(id, _, _)| *id),
+                );
+                for mut t in tracks {
+                    // The walk's values, so that the next walk compares like with like.
+                    t.size = job.file.size.max(0) as u64;
+                    t.mtime = job.file.mtime;
+                    t.added = now_unix;
+                    if job
+                        .known
+                        .iter()
+                        .any(|(_, subsong, _)| *subsong == t.subsong)
+                    {
+                        result.updated += 1;
+                    } else {
+                        result.added += 1;
+                    }
+                    let batch = if job.library {
+                        &mut library
+                    } else {
+                        &mut other
+                    };
+                    batch.push(t);
+                    if batch.len() >= BATCH {
+                        db.upsert_tracks(batch, job.library)?;
+                        batch.clear();
+                    }
                 }
             }
             Err(e) => result.errors.push((job.file.path.clone(), e)),
@@ -571,11 +715,21 @@ fn read_and_store(
         .and_then(|_| db.upsert_tracks(&other, false));
     read?;
     stored?;
-    check_cancel(cancel)
+    check_cancel(cancel)?;
+    Ok(stale)
 }
 
-/// Hands a read result (job index, tags) to the calling thread.
-type Deliver<'a> = dyn FnMut(usize, Result<TrackInfo, String>) -> Result<(), String> + 'a;
+/// The tracks of a found file: through the sheet that took it over, else the file
+/// itself (split by an embedded sheet).
+fn read_found(file: &Found) -> Result<Vec<TrackInfo>, String> {
+    match &file.cue {
+        Some(sheet) => cue::tracks_for_image(Path::new(sheet), Path::new(&file.path)),
+        None => cue::read_file(Path::new(&file.path)),
+    }
+}
+
+/// Hands a read result (job index, tracks) to the calling thread.
+type Deliver<'a> = dyn FnMut(usize, Result<Vec<TrackInfo>, String>) -> Result<(), String> + 'a;
 
 /// Reads the tags of `jobs` on up to [`MAX_WORKERS`] threads; `deliver` runs on the
 /// calling thread, in completion order. Stops early on cancel or when `deliver` fails.
@@ -585,7 +739,7 @@ fn read_tags(jobs: &[Job], cancel: &AtomicBool, deliver: &mut Deliver<'_>) -> Re
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            deliver(i, tags::read(Path::new(&job.file.path)))?;
+            deliver(i, read_found(&job.file))?;
         }
         Ok(())
     };
@@ -608,7 +762,7 @@ fn read_tags(jobs: &[Job], cancel: &AtomicBool, deliver: &mut Deliver<'_>) -> Re
                     let Some(job) = jobs.get(i) else {
                         break;
                     };
-                    if tx.send((i, tags::read(Path::new(&job.file.path)))).is_err() {
+                    if tx.send((i, read_found(&job.file))).is_err() {
                         break;
                     }
                 }

@@ -230,6 +230,12 @@ impl Controller {
             self.m.order = o;
         }
         self.m.speed = s.playback.speed;
+        let audio = crate::app::model::AudioPrefs::from_settings(&s.playback);
+        if audio != self.m.audio {
+            // New ReplayGain / crossfade settings apply to what plays now.
+            self.m.audio = audio;
+            self.player.refresh_audio(&self.m, &mut self.rng);
+        }
         self.m.cursor_follows_playback = s.display.cursor_follows_playback;
         if let Some(t) = ThemeMode::parse(s.general.theme.as_str()) {
             self.u.set_theme(t);

@@ -6,12 +6,14 @@ use super::artwork::{ArtEvent, ArtLoader, Reach, APP_ART};
 use super::commands::Cmd;
 use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
 use super::dialogs::autoplaylist::AutoplaylistDialog;
+use super::dialogs::equalizer::{EqState, EqualizerDialog};
 use super::dialogs::format::{self as format_dlg, FormatDialog};
 use super::dialogs::lyrics_editor::LyricsEditorDialog;
 use super::dialogs::lyrics_search::{LyricsSearchDialog, SearchInit};
 use super::dialogs::prefs::PrefsWindow;
 use super::dialogs::properties::{self as props_dlg, PropertiesWindow};
 use super::dialogs::search::SearchWindow;
+use super::dialogs::speed::SpeedDialog;
 use super::dialogs::{self as dlg, Action};
 use super::library::{LibEvent, Library, APP_LIBRARY};
 use super::loader::{AddMode, Loader};
@@ -19,17 +21,20 @@ use super::lyricist::{LyricsEvent, LyricsLoader, APP_LYRICS};
 use super::lyrics_window::LyricsWindow;
 use super::model::{Model, PlayStatus};
 use super::player::Player;
+use super::rgscan::{RgEvent, RgScan, ScanFile, APP_RGSCAN};
 use super::tagger::{TagEvent, Tagger, APP_TAGS};
 use crate::art::cache::Cache;
 use crate::art::lookup::{self as art_lookup, ArtOptions, ArtRequest, RateLimiter};
 use crate::audio::engine::{Engine, Notifier};
 use crate::audio::output::OutputKind;
+use crate::config::settings::OutputSettings;
 use crate::config::{Paths, Settings, State};
 use crate::geom::{px, Rect};
 use crate::log_error;
 use crate::sys::d2d::{DrawOutcome, Gfx, HwndTarget};
 use crate::sys::dragdrop::{self, DropTarget};
 use crate::sys::edit::Edit;
+use crate::sys::mmdevice::{self, DeviceEvent, DeviceInfo, DeviceWatcher};
 use crate::sys::window::{self, Event, Show, WindowId, WindowKind, WindowSpec};
 use crate::sys::{clipboard, dialogs, shell};
 use crate::ui::draw::{font, Ctx, W_REGULAR};
@@ -45,6 +50,8 @@ use std::sync::Arc;
 
 /// `WM_APP` messages from background threads.
 pub const APP_AUDIO: u32 = 1;
+/// Output device notifications (§8.1).
+pub const APP_DEVICE: u32 = 9;
 pub const APP_LOADED: u32 = 2;
 /// A modal dialog run from a deferred task finished.
 pub const APP_DIALOG: u32 = 3;
@@ -236,9 +243,24 @@ pub struct Gui {
     /// (the lyrics panel's when they opened).
     lyrics_search: Option<LyricsSearchDialog>,
     lyrics_editor: Option<LyricsEditorDialog>,
+    equalizer: Option<EqualizerDialog>,
+    speed_dlg: Option<SpeedDialog>,
+    /// `settings` were changed here (not through the controller): saved even though
+    /// [`Controller::settings_out`] reports nothing new.
+    settings_dirty: bool,
     search_target: Option<crate::lyrics::resolve::Query>,
     editor_target: Option<crate::lyrics::resolve::Query>,
     lyrics_seq: u64,
+    /// Running ReplayGain scan (§8.1).
+    rgscan: Option<RgScan>,
+    /// Output devices (Playback › Output device), their notifications and the
+    /// default device they last named (§8.1).
+    devices: Vec<DeviceInfo>,
+    device_watch: Option<DeviceWatcher>,
+    device_rx: Option<mpsc::Receiver<DeviceEvent>>,
+    default_device: Option<String>,
+    /// When a device error was last answered by moving to another device.
+    device_recovered: Option<std::time::Instant>,
     /// The main window is closing: owned windows are not opened again.
     closing: bool,
 }
@@ -257,6 +279,10 @@ enum DialogKind {
     Lyrics,
     LyricsSearch,
     LyricsEditor,
+    Eq,
+    /// The equalizer's preset list popup.
+    EqPopup,
+    Speed,
 }
 
 impl Gui {
@@ -633,6 +659,241 @@ impl Gui {
         }
     }
 
+    // ----- output devices (§8.1) ---------------------------------------------
+
+    /// Lists the output devices and follows their changes (not in the demo fixture,
+    /// which has no engine).
+    fn watch_devices(&mut self) {
+        self.sync_output_env();
+        if !self.ctl.player.has_backend() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let poster = self.main.poster();
+        let watcher = DeviceWatcher::new(Box::new(move |ev| {
+            // MMDevAPI thread: hand over and return at once.
+            let _ = tx.send(ev);
+            poster.post(APP_DEVICE, 0, 0);
+        }));
+        match watcher {
+            Ok(w) => {
+                self.device_watch = Some(w);
+                self.device_rx = Some(rx);
+            }
+            Err(e) => log_error!("device notifications: {e}"),
+        }
+        self.default_device = mmdevice::default_render_id().ok().flatten();
+        self.refresh_devices();
+    }
+
+    fn refresh_devices(&mut self) {
+        match mmdevice::render_devices() {
+            Ok(list) => self.devices = list,
+            Err(e) => log_error!("output devices: {e}"),
+        }
+        self.sync_output_env();
+    }
+
+    /// Device list, chosen device and exclusive mode for the menus.
+    fn sync_output_env(&mut self) {
+        let chosen = self.settings.output.device_id();
+        self.ctl.env.devices = self.devices.iter().map(|d| d.name.clone()).collect();
+        self.ctl.env.device = chosen.and_then(|id| {
+            self.devices
+                .iter()
+                .position(|d| d.id.eq_ignore_ascii_case(id))
+        });
+        self.ctl.env.exclusive = self.settings.output.exclusive;
+    }
+
+    /// Playback › Output device: `None` follows the Windows default device.
+    fn choose_output(&mut self, id: Option<String>) {
+        self.settings.output.device =
+            id.unwrap_or_else(|| OutputSettings::DEFAULT_DEVICE.to_owned());
+        self.output_changed();
+    }
+
+    /// Output settings changed here: saved, and playback moves to the new output.
+    fn output_changed(&mut self) {
+        self.save_settings_now();
+        self.sync_output_env();
+        self.ctl
+            .set_output(OutputKind::configured(&self.settings.output), false);
+        self.apply();
+    }
+
+    /// Device notifications: the default device changed while Lorem follows it →
+    /// playback goes on there from the same position; the chosen device was removed
+    /// → the default device (paused when there is none); the menu lists what is
+    /// there now. Events repeat and include capture devices: only real changes count.
+    fn device_events(&mut self) {
+        let Some(rx) = &self.device_rx else {
+            return;
+        };
+        let events: Vec<DeviceEvent> = rx.try_iter().collect();
+        if events.is_empty() {
+            return;
+        }
+        let chosen = self.settings.output.device_id().map(str::to_owned);
+        let mut reopen = false;
+        for e in &events {
+            if let DeviceEvent::DefaultChanged(id) = e {
+                if *id != self.default_device {
+                    self.default_device = id.clone();
+                    reopen |= chosen.is_none() && id.is_some();
+                }
+            }
+        }
+        self.refresh_devices();
+        if let Some(c) = &chosen {
+            let removed = events
+                .iter()
+                .any(|e| matches!(e, DeviceEvent::Removed(id) if id.eq_ignore_ascii_case(c)));
+            if removed && !self.devices.iter().any(|d| d.id.eq_ignore_ascii_case(c)) {
+                self.settings.output.device = OutputSettings::DEFAULT_DEVICE.to_owned();
+                self.save_settings_now();
+                self.sync_output_env();
+                self.ctl
+                    .message("Output device removed: using the default device");
+                reopen = true;
+            }
+        }
+        if reopen && self.ctl.player.has_backend() {
+            let resume = self.ctl.player.lost_while_playing();
+            self.ctl
+                .set_output(OutputKind::configured(&self.settings.output), resume);
+            self.apply();
+        }
+    }
+
+    /// The output device failed: when there is a device to go to, playback goes on
+    /// there from the same position (once in a while, so a device that keeps
+    /// failing ends up reported); otherwise it stays paused and a message box names
+    /// the error (§23.7: no audio device).
+    fn device_failed(&mut self, reason: String) {
+        let recent = self
+            .device_recovered
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3));
+        let default = mmdevice::default_render_id().ok().flatten();
+        if !recent && default.is_some() && self.ctl.player.has_backend() {
+            self.device_recovered = Some(std::time::Instant::now());
+            self.default_device = default;
+            if let Some(c) = self.settings.output.device_id().map(str::to_owned) {
+                self.refresh_devices();
+                if !self.devices.iter().any(|d| d.id.eq_ignore_ascii_case(&c)) {
+                    self.settings.output.device = OutputSettings::DEFAULT_DEVICE.to_owned();
+                    self.save_settings_now();
+                    self.sync_output_env();
+                }
+            }
+            self.ctl.message(format!("Audio device error: {reason}"));
+            let resume = self.ctl.player.lost_while_playing();
+            self.ctl
+                .set_output(OutputKind::configured(&self.settings.output), resume);
+            self.apply();
+            return;
+        }
+        let owner = self.main;
+        let text = format!("Audio device error: {reason}");
+        window::defer(Box::new(move || {
+            window::message_box(Some(owner), "Lorem", &text, window::MessageKind::Error);
+            None
+        }));
+    }
+
+    /// Saves the settings as they are now (changes made here, outside the
+    /// controller).
+    fn save_settings_now(&mut self) {
+        self.settings_dirty = true;
+        self.save_settings();
+    }
+
+    /// Library › ReplayGain › Scan as tracks / as albums for the selection (§8.1).
+    fn start_rg_scan(&mut self, albums: bool) {
+        if self.rgscan.as_ref().is_some_and(|s| !s.finished()) {
+            self.ctl.message("ReplayGain: a scan is already running");
+            self.apply();
+            return;
+        }
+        let tracks = self.ctl.tag_selection();
+        let tracks: Vec<&crate::library::track::TrackInfo> = tracks
+            .iter()
+            .map(|t| t.as_ref())
+            .filter(|t| crate::app::controller::taggable(t))
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
+        let groups = if albums {
+            super::rgscan::album_groups(&tracks)
+        } else {
+            vec![None; tracks.len()]
+        };
+        let files = tracks
+            .iter()
+            .zip(groups)
+            .map(|(t, group)| ScanFile {
+                path: t.path.clone(),
+                start_ms: 0,
+                end_ms: None,
+                group,
+            })
+            .collect();
+        let poster = (!self.closing).then(|| self.main.poster());
+        self.rgscan = Some(RgScan::start(files, poster));
+    }
+
+    /// Progress and results of the ReplayGain scan.
+    fn rg_events(&mut self) {
+        let events = match &self.rgscan {
+            Some(s) => s.take(),
+            None => return,
+        };
+        for e in events {
+            match e {
+                RgEvent::Progress { done, total } => {
+                    let text = (done < total).then(|| format!("ReplayGain: {done} / {total}"));
+                    self.ctl.set_progress(text);
+                }
+                RgEvent::Done { results } => {
+                    self.ctl.set_progress(None);
+                    let mut batch = Vec::new();
+                    let mut skipped: Vec<(String, String)> = Vec::new();
+                    for (path, r) in results {
+                        match r {
+                            Ok(edit) => batch.push((path, vec![edit])),
+                            Err(e) => skipped.push((path, e)),
+                        }
+                    }
+                    if let Some((path, reason)) = skipped.first() {
+                        let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+                        let more = match skipped.len() {
+                            1 => String::new(),
+                            n => format!(" and {} more", n - 1),
+                        };
+                        self.ctl
+                            .message(format!("ReplayGain: skipped {name} ({reason}){more}"));
+                    }
+                    self.ctl.write_tags(batch);
+                }
+            }
+        }
+        self.apply();
+    }
+
+    /// Equalizer, speed and fade settings → engine (§8.1).
+    fn push_dsp(&mut self) {
+        let d = &self.settings.dsp;
+        let dsp = crate::audio::engine::Dsp {
+            eq_enabled: d.eq_enabled,
+            eq_preamp_db: d.eq_preamp_db,
+            eq_bands_db: d.eq_bands_db,
+            speed: self.ctl.m.speed,
+            fade_ms: self.settings.playback.fade_ms,
+        };
+        self.ctl.player.set_dsp(dsp);
+    }
+
     /// Open dialogs follow the theme (title bar, EDIT colours, repaint).
     fn retheme_dialogs(&mut self) {
         let env = dlg::Env {
@@ -659,6 +920,12 @@ impl Gui {
             w.retheme(&env);
         }
         if let Some(w) = self.lyrics_editor.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.equalizer.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.speed_dlg.as_mut() {
             w.retheme(&env);
         }
         if let Some(w) = &self.lyrics_win {
@@ -999,6 +1266,48 @@ impl Gui {
             Cmd::LyricsEmbed => self.embed_lyrics(),
             Cmd::LyricsSearch => self.open_lyrics_search(),
             Cmd::LyricsEdit => self.open_lyrics_editor(),
+            Cmd::Speed(_) => self.push_dsp(),
+            Cmd::Equalizer => self.open_equalizer(),
+            Cmd::SpeedCustom => {
+                if let Some(w) = &self.speed_dlg {
+                    w.activate();
+                } else {
+                    let env = dlg::Env {
+                        gfx: &self.gfx,
+                        t: &self.ctl.u.t,
+                        software: self.software,
+                    };
+                    self.speed_dlg = SpeedDialog::open(self.main, &env, self.ctl.m.speed);
+                }
+            }
+            Cmd::OutputDefault => self.choose_output(None),
+            Cmd::OutputDevice(i) => {
+                if let Some(d) = self.devices.get(usize::from(i)) {
+                    let id = d.id.clone();
+                    self.choose_output(Some(id));
+                }
+            }
+            Cmd::Exclusive => {
+                self.settings.output.exclusive = !self.settings.output.exclusive;
+                self.output_changed();
+            }
+            Cmd::RgScanTracks | Cmd::RgScanAlbums => self.start_rg_scan(cmd == Cmd::RgScanAlbums),
+            Cmd::RgRemove => {
+                let batch: Vec<(String, Vec<crate::tags::write::Edit>)> = self
+                    .ctl
+                    .tag_selection()
+                    .iter()
+                    .filter(|t| crate::app::controller::taggable(t))
+                    .map(|t| {
+                        (
+                            t.path.clone(),
+                            vec![crate::tags::write::Edit::RemoveReplayGain],
+                        )
+                    })
+                    .collect();
+                self.ctl.write_tags(batch);
+                self.apply();
+            }
             Cmd::FormatFromFileName => {
                 let paths: Vec<String> = self
                     .ctl
@@ -1279,6 +1588,9 @@ impl Gui {
             }
             None => {}
         }
+        if let Some(reason) = fx.device_error {
+            self.device_failed(reason);
+        }
         if let Some(text) = fx.alert {
             let owner = self.main;
             window::defer(Box::new(move || {
@@ -1432,6 +1744,60 @@ impl Gui {
         };
         self.lyrics_search = LyricsSearchDialog::open(self.main, &env, init);
         self.search_target = Some(q);
+    }
+
+    /// Playback › Equalizer… (Ctrl+E): the window with the user presets from `eq\`;
+    /// an open one comes to the front.
+    fn open_equalizer(&mut self) {
+        if let Some(w) = &self.equalizer {
+            w.activate();
+            return;
+        }
+        let presets = match &self.paths {
+            Some(p) => {
+                let loaded = crate::config::eq_presets::load(&p.eq_dir());
+                for problem in &loaded.problems {
+                    log_error!("equalizer preset: {problem}");
+                }
+                if let Some(problem) = loaded.problems.first() {
+                    self.ctl
+                        .message(format!("Equalizer preset skipped: {problem}"));
+                }
+                loaded.presets
+            }
+            None => Vec::new(),
+        };
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let state = EqState::from(&self.settings.dsp);
+        self.equalizer = EqualizerDialog::open(self.main, &env, state, presets);
+        self.apply();
+    }
+
+    /// Equalizer › Save preset…: written to `eq\<name>.toml`; the window then lists
+    /// and selects it.
+    fn save_eq_preset(&mut self, p: crate::audio::dsp::eq::Preset) {
+        let Some(paths) = &self.paths else {
+            return;
+        };
+        match crate::config::eq_presets::save(&paths.eq_dir(), &p) {
+            Ok(_) => {
+                let mut out = Vec::new();
+                let from = self.equalizer.as_mut().map(|w| {
+                    w.preset_saved(p, &mut out);
+                    w.win()
+                });
+                if let Some(from) = from {
+                    for a in out {
+                        self.dialog_action(from, a);
+                    }
+                }
+            }
+            Err(reason) => self.ctl.message(format!("Cannot save preset: {reason}")),
+        }
     }
 
     /// Library › Lyrics › Edit lyrics…: the panel's lyrics (LRC when synced).
@@ -1723,9 +2089,12 @@ impl Gui {
             return;
         };
         let s = self.ctl.settings_out(&self.settings);
-        if s != self.settings {
+        if s != self.settings || self.settings_dirty {
             match s.save(&paths.config_file()) {
-                Ok(()) => self.settings = s,
+                Ok(()) => {
+                    self.settings = s;
+                    self.settings_dirty = false;
+                }
                 Err(e) => log_error!("saving settings: {e}"),
             }
         }
@@ -1812,6 +2181,16 @@ impl Gui {
             Some(DialogKind::LyricsSearch)
         } else if self.lyrics_editor.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::LyricsEditor)
+        } else if self.equalizer.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Eq)
+        } else if self
+            .equalizer
+            .as_ref()
+            .is_some_and(|w| w.popup() == Some(id))
+        {
+            Some(DialogKind::EqPopup)
+        } else if self.speed_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Speed)
         } else {
             None
         }
@@ -1842,6 +2221,13 @@ impl Gui {
             }
             return None;
         }
+        if which == DialogKind::EqPopup {
+            if let (Event::Paint, Some(w)) = (&ev, self.equalizer.as_mut()) {
+                w.paint_popup(&env);
+                return Some(0);
+            }
+            return None;
+        }
         if which == DialogKind::Lyrics {
             let r = self.lyrics_window_event(ev);
             self.apply();
@@ -1856,7 +2242,13 @@ impl Gui {
                 DialogKind::Format => self.format = None,
                 DialogKind::LyricsSearch => self.lyrics_search = None,
                 DialogKind::LyricsEditor => self.lyrics_editor = None,
-                DialogKind::PropsPopup | DialogKind::Lyrics => {}
+                DialogKind::Eq => {
+                    self.equalizer = None;
+                    // Drag steps only touched the settings in memory.
+                    self.save_settings();
+                }
+                DialogKind::Speed => self.speed_dlg = None,
+                DialogKind::PropsPopup | DialogKind::Lyrics | DialogKind::EqPopup => {}
             }
             return None;
         }
@@ -1890,7 +2282,15 @@ impl Gui {
                 .lyrics_editor
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
-            DialogKind::PropsPopup | DialogKind::Lyrics => None,
+            DialogKind::Eq => self
+                .equalizer
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Speed => self
+                .speed_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::PropsPopup | DialogKind::Lyrics | DialogKind::EqPopup => None,
         };
         if !out.is_empty() {
             for a in out {
@@ -1982,6 +2382,25 @@ impl Gui {
                 }
             }
             Action::LyricsSave(text) => self.save_edited_lyrics(text),
+            // The Equalizer window is not opened yet (wired with the engine).
+            Action::EqChanged {
+                enabled,
+                preamp_db,
+                bands_db,
+                preset,
+            } => {
+                // Every drag step is heard at once; the file is written when the
+                // window closes (or at exit).
+                let d = &mut self.settings.dsp;
+                d.eq_enabled = enabled;
+                d.eq_preamp_db = preamp_db;
+                d.eq_bands_db = bands_db;
+                d.eq_preset = preset;
+                self.settings_dirty = true;
+                self.push_dsp();
+            }
+            Action::EqSavePreset(p) => self.save_eq_preset(p),
+            Action::Speed(p) => self.ctl.exec(&self.gfx, Cmd::Speed(p)),
         }
     }
 
@@ -2211,6 +2630,18 @@ impl Gui {
                 msg: APP_LYRICS, ..
             } => {
                 self.lyrics_events();
+                Some(0)
+            }
+            Event::App {
+                msg: APP_RGSCAN, ..
+            } => {
+                self.rg_events();
+                Some(0)
+            }
+            Event::App {
+                msg: APP_DEVICE, ..
+            } => {
+                self.device_events();
                 Some(0)
             }
             Event::EditKey { ctl, vk, .. }
@@ -2470,7 +2901,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         })
     };
     if !args.fixture_demo {
-        match Engine::new(OutputKind::from_env(), notify) {
+        match Engine::new(OutputKind::configured(&settings.output), notify) {
             Ok(e) => ctl.player = Player::new(Some(Box::new(e))),
             Err(e) => log_error!("audio engine: {e}"),
         }
@@ -2520,12 +2951,23 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         lyrics_rect: None,
         lyrics_search: None,
         lyrics_editor: None,
+        equalizer: None,
+        speed_dlg: None,
+        settings_dirty: false,
         search_target: None,
         editor_target: None,
         lyrics_seq: 0,
+        rgscan: None,
+        devices: Vec::new(),
+        device_watch: None,
+        device_rx: None,
+        default_device: None,
+        device_recovered: None,
         closing: false,
     };
     gui.ctl.lyrics_enabled = true;
+    gui.push_dsp();
+    gui.watch_devices();
     if saving {
         gui.http = match crate::sys::winhttp::WinHttp::new() {
             Ok(h) => Some(Arc::new(h)),

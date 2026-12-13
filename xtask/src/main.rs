@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 mod fixtures;
+mod fixtures_mf;
 mod icon;
 mod snapshots;
 

@@ -429,3 +429,71 @@ fn pixels_lyrics_dialogs() {
         assert_eq!(at(&p, 470, 445), border, "Cancel border");
     }
 }
+
+#[test]
+fn pixels_equalizer_dialog() {
+    // Equalizer: 520×250, Enabled, the user preset "Late night", keyboard focus
+    // on the 62 Hz slider (+3.5 dB), Save preset… the default button.
+    for (theme, bg, accent, track, border) in [
+        (ThemeMode::Light, 0xF0F0F0, 0x0078D7, 0xB4B4B4, 0xADADAD),
+        (ThemeMode::Dark, 0x222327, 0x4DB6AC, 0x3A3C42, 0x3A3C41),
+    ] {
+        let o = SnapshotOpts {
+            theme,
+            dialog: Some("equalizer".into()),
+            ..Default::default()
+        };
+        let p = render(&o);
+        assert_eq!((p.0, p.1.len()), (520, 520 * 250), "520×250 client");
+        assert_eq!(at(&p, 2, 2), bg);
+        assert_eq!(at(&p, 12, 17), accent, "Enabled checked");
+        // 62 Hz slider (139, 73, 24×140): track x 149..153, thumb 18×8 at
+        // (142, 120), fill from the 0 dB point (y 143) up to the thumb centre.
+        assert_eq!(at(&p, 150, 90), track, "track above the thumb");
+        assert_eq!(at(&p, 150, 135), accent, "fill below the thumb");
+        assert_eq!(at(&p, 150, 160), track, "track below 0 dB");
+        assert_eq!(at(&p, 142, 124), accent, "thumb");
+        assert_eq!(at(&p, 141, 124), bg, "thumb edge");
+        assert_eq!(at(&p, 145, 119), bg, "thumb top edge");
+        assert_eq!(at(&p, 145, 120), accent, "thumb top row");
+        assert_eq!(at(&p, 145, 127), accent, "thumb bottom row");
+        assert_eq!(at(&p, 145, 128), bg, "thumb bottom edge");
+        // Preamp (−3 dB): the fill runs down from 0 dB to the thumb.
+        assert_eq!(at(&p, 31, 150), accent, "preamp fill");
+        assert_eq!(at(&p, 31, 100), track, "preamp track");
+        // Focus frame 2 px outside the focused slider: light dotted `focus`,
+        // dark solid accent; none around the 125 Hz slider.
+        let (focus, gap) = match theme {
+            ThemeMode::Dark => (accent, accent),
+            _ => (0x000000, bg),
+        };
+        assert_eq!(at(&p, 137, 71), focus, "focus frame corner");
+        assert_eq!(at(&p, 137, 143), focus, "focus frame side");
+        assert_eq!(at(&p, 137, 72), gap, "focus frame dots");
+        assert_eq!(at(&p, 163, 214), focus, "focus frame bottom");
+        assert_eq!(at(&p, 179, 71), bg, "unfocused slider");
+        // Value label "+3.5" under the focused slider.
+        let mut ink = 0;
+        for y in 217..233 {
+            for x in 130..172 {
+                if at(&p, x, y) != bg {
+                    ink += 1;
+                }
+            }
+        }
+        assert!(ink > 20, "value label expected, {ink} pixels");
+        // Save preset… is the default button (accent border); Reset and the
+        // combo (not focused) have control borders.
+        assert_eq!(at(&p, 380, 12), accent, "Save preset… default border");
+        assert_eq!(at(&p, 470, 12), border, "Reset border");
+        assert_eq!(at(&p, 200, 12), border, "combo border");
+        if theme == ThemeMode::Dark {
+            // No light leftovers: nothing brighter than the dark text colour.
+            let light = p.1.iter().filter(|&&c| {
+                let c = c & 0x00FF_FFFF;
+                (c >> 16) & 0xFF > 0xD0 && (c >> 8) & 0xFF > 0xD0 && c & 0xFF > 0xD0
+            });
+            assert_eq!(light.count(), 0, "light pixels in the dark theme");
+        }
+    }
+}

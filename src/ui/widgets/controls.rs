@@ -139,6 +139,45 @@ pub fn draw_checkbox(cx: &Ctx, row: Rect, label: &str, look: CheckLook) -> Rect 
     Rect::new(row.x, row.y, lr.right() - row.x, row.h)
 }
 
+/// Visual state of a combo box.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComboLook {
+    pub hover: bool,
+    /// Its list is open (drawn like hover).
+    pub open: bool,
+    /// Keyboard focus: `accent` border (§7.6 "Combo").
+    pub focused: bool,
+    pub disabled: bool,
+}
+
+/// Combo box (§7.3 "Order combo": text inset 6, arrow 16×16 at right 3 / top 3,
+/// 1 px border; §7.6: `control`, hover / open `control.hover`, focus border
+/// `accent`). Disabled: `control` colours with `text.disabled` / `icon.disabled`.
+pub fn draw_combo(cx: &Ctx, r: Rect, text: &str, look: ComboLook) {
+    let t = cx.t;
+    let (bg, mut border) = if !look.disabled && (look.hover || look.open) {
+        (t.control_hover_bg, t.control_hover_border)
+    } else {
+        (t.control_bg, t.control_border)
+    };
+    if look.focused && !look.disabled {
+        border = t.accent;
+    }
+    cx.c.fill(r, bg);
+    cx.c.frame(r, border, 1);
+    let arrow = cx.px(16);
+    let ax = r.right() - cx.px(3) - arrow;
+    let ay = r.y + cx.px(3);
+    let text_r = Rect::new(r.x + cx.px(6), r.y, (ax - r.x - cx.px(6)).max(0), r.h);
+    let (text_c, icon_c) = if look.disabled {
+        (t.text_disabled, t.icon_disabled)
+    } else {
+        (t.text, t.icon)
+    };
+    cx.text(text, text_r, text_c);
+    cx.icon_at(icons::CHEVRON_DOWN, ax, ay, icon_c);
+}
+
 /// The 1 px frame around a native EDIT (`control` border, `accent` when focused)
 /// and its background. Returns the inner rectangle the EDIT occupies.
 pub fn draw_edit_frame(cx: &Ctx, r: Rect, focused: bool) -> Rect {

@@ -389,10 +389,43 @@ fn demo_lyrics_records() -> Vec<crate::lyrics::lrclib::LrclibRecord> {
     ]
 }
 
+/// Equalizer demo: the user preset "Late night" (bass and treble up, mids and
+/// preamp down) selected and enabled, a second user preset in the list.
+fn demo_equalizer() -> (
+    crate::app::dialogs::equalizer::EqState,
+    Vec<crate::audio::dsp::eq::Preset>,
+) {
+    use crate::app::dialogs::equalizer::EqState;
+    use crate::audio::dsp::eq::Preset;
+    let late = Preset {
+        name: "Late night".into(),
+        preamp_db: -3.0,
+        bands_db: [4.5, 3.5, 2.0, 0.5, -1.0, -1.5, 0.0, 1.5, 2.5, 3.0],
+    };
+    let podcast = Preset {
+        name: "Podcast".into(),
+        preamp_db: -1.0,
+        bands_db: [-4.0, -3.0, -1.5, 0.0, 1.5, 3.0, 3.0, 2.0, 0.0, -2.0],
+    };
+    let state = EqState {
+        enabled: true,
+        preamp_db: late.preamp_db,
+        bands_db: late.bands_db,
+        preset: late.name.clone(),
+    };
+    (state, vec![late, podcast])
+}
+
+/// Equalizer snapshot: the slider with the keyboard focus (62 Hz) and the text
+/// of the name box (`equalizer:save`).
+const DEMO_EQ_FOCUS: usize = 2;
+const DEMO_EQ_NAME: &str = "Late night 2";
+
 /// `--dialog library-search | new-autoplaylist | preferences[:Page] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
-/// lyrics-search | lyrics-editor | lyrics`: the dialog's client area at its default
-/// size (`lyrics`: layout A's Lyrics window).
+/// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed`: the dialog's client
+/// area at its default size (`lyrics`: layout A's Lyrics window; `equalizer:save`:
+/// with the Save preset… name box open).
 fn render_dialog(
     gfx: &Gfx,
     spec: &str,
@@ -500,6 +533,24 @@ fn render_dialog(
             u.scale,
             crate::app::fixture::LYRICS_HARBOUR_LIGHTS,
         ),
+        "equalizer" => {
+            let naming = match page.trim().to_ascii_lowercase().as_str() {
+                "" => None,
+                "save" => Some(DEMO_EQ_NAME),
+                other => return Err(SysError::msg(format!("unknown equalizer page {other:?}"))),
+            };
+            let (state, user) = demo_equalizer();
+            crate::app::dialogs::equalizer::snapshot(
+                gfx,
+                &u.t,
+                u.scale,
+                &state,
+                &user,
+                Some(DEMO_EQ_FOCUS),
+                naming,
+            )
+        }
+        "speed" => crate::app::dialogs::speed::snapshot(gfx, &u.t, u.scale, 125),
         other => Err(SysError::msg(format!("unknown dialog {other:?}"))),
     }
 }
@@ -993,6 +1044,20 @@ pub const MATRIX: &[(&str, &str)] = &[
         "--theme light --dialog lyrics",
     ),
     ("dialog-lyrics-window-dark", "--theme dark --dialog lyrics"),
+    // Faz 11: equalizer.
+    ("dialog-equalizer-light", "--theme light --dialog equalizer"),
+    ("dialog-equalizer-dark", "--theme dark --dialog equalizer"),
+    (
+        "dialog-equalizer-150",
+        "--theme light --scale 1.5 --dialog equalizer",
+    ),
+    // Faz 11: playback speed (Speed › Custom…).
+    ("dialog-speed-light", "--theme light --dialog speed"),
+    ("dialog-speed-dark", "--theme dark --dialog speed"),
+    (
+        "dialog-speed-150",
+        "--theme light --scale 1.5 --dialog speed",
+    ),
 ];
 
 /// Snapshots kept as golden images in `tests/golden/` (§20.3).

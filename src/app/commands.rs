@@ -76,6 +76,8 @@ pub enum Cmd {
     FormatFromFileName,
     /// Properties › Tools › Capitalize (not bindable: it acts on the window's fields).
     Capitalize,
+    /// Equalizer window › preset list: preset N of the window's list (not bindable).
+    EqPreset(u16),
     LyricsSearch,
     LyricsSaveLrc,
     LyricsEmbed,

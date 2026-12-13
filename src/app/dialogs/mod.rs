@@ -1,7 +1,8 @@
 //! Self-drawn dialog windows (§7.7): Library search, New autoplaylist,
-//! Preferences, Properties, Format from file name, Lyrics search and Lyrics
-//! editor. Each owns its window and render target; the application routes the
-//! window's events to it and carries out the [`Action`]s it returns.
+//! Preferences, Properties, Format from file name, Lyrics search, Lyrics
+//! editor and Equalizer. Each owns its window and render target; the
+//! application routes the window's events to it and carries out the
+//! [`Action`]s it returns.
 
 use super::controller::SendMode;
 use crate::geom::{Color, Rect};
@@ -14,12 +15,14 @@ use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, ButtonLook};
 
 pub mod autoplaylist;
+pub mod equalizer;
 pub mod format;
 pub mod lyrics_editor;
 pub mod lyrics_search;
 pub mod prefs;
 pub mod properties;
 pub mod search;
+pub mod speed;
 
 /// What a dialog asks the application to do.
 #[derive(Debug)]
@@ -61,6 +64,22 @@ pub enum Action {
     LyricsUse(crate::lyrics::lrclib::LrclibRecord),
     /// Lyrics editor › Save: the edited text (LF line ends).
     LyricsSave(String),
+    /// Equalizer: the settings changed (sent on every change, for a live
+    /// preview). Apply them to the engine and keep them in `[dsp]`;
+    /// `preset` is the name of the preset the gains match, empty when they
+    /// match none (the window shows "Custom").
+    EqChanged {
+        enabled: bool,
+        preamp_db: f32,
+        bands_db: [f32; 10],
+        preset: String,
+    },
+    /// Equalizer › Save preset…: write this user preset
+    /// (`config::eq_presets::save`), then confirm with
+    /// `EqualizerDialog::preset_saved`.
+    EqSavePreset(crate::audio::dsp::eq::Preset),
+    /// Playback speed window: play at this speed (hundredths, as `Cmd::Speed`).
+    Speed(u16),
 }
 
 /// What dialogs need from the application while handling an event.

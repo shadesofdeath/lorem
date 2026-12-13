@@ -142,6 +142,9 @@ pub struct Effects {
     pub tooltip: Option<Option<Tooltip>>,
     /// Critical error for a message box (§23.7: no audio device).
     pub alert: Option<String>,
+    /// The output device failed: the platform layer moves to another device or
+    /// shows the error (§8.1).
+    pub device_error: Option<String>,
     /// Show or hide the native EDIT used to rename a tab.
     pub inline_edit: Option<InlineEdit>,
     /// Background loads for the window layer's loader (drops, paste).
@@ -2147,6 +2150,21 @@ impl Controller {
         }
     }
 
+    /// Output settings changed or the device under them did (§8.1): the track goes on
+    /// on the new device from its position; `resume` also restarts playback that a
+    /// device loss paused.
+    pub fn set_output(&mut self, kind: crate::audio::output::OutputKind, resume: bool) {
+        let now = (self.clock)();
+        self.player.tick(&mut self.m, now);
+        if resume && self.m.status == PlayStatus::Paused && self.m.now.is_some() {
+            self.m.status = PlayStatus::Playing;
+        }
+        self.player.set_output(kind, &self.m, &mut self.rng);
+        self.fx.title = true;
+        self.tick_position();
+        self.redraw_all();
+    }
+
     /// The engine reported something (track change, error, end, device loss).
     pub fn audio_wake(&mut self, gfx: &Gfx) {
         let out = self.player.poll(&mut self.m, &mut self.rng);
@@ -2154,7 +2172,7 @@ impl Controller {
             self.message(msg);
         }
         if let Some(reason) = out.device_error {
-            self.fx.alert = Some(format!("Audio device error: {reason}"));
+            self.fx.device_error = Some(reason);
         }
         if out.info_changed {
             self.u.invalidate_lists();

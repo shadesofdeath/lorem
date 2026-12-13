@@ -1,5 +1,6 @@
-//! Settings: paths, `config.toml`, `state.toml`.
+//! Settings: paths, `config.toml`, `state.toml`, equalizer preset files.
 
+pub mod eq_presets;
 mod file;
 pub mod paths;
 pub mod settings;

@@ -2,12 +2,17 @@
 //!
 //! * Without `--many`: WAV (16/24-bit, float) and AIFF (16/24-bit) signal files.
 //!   The encoders for the other formats arrive with their decoders (Phase 11).
+//! * Also without `--many`: Ogg Opus (stereo, 5.1), WavPack (16/24-bit, float, hybrid
+//!   with and without `.wvc`) and APE (16/24-bit) files from the vendored encoders.
 //! * `--many N`: N small real WAVs with `LIST`/`INFO` tags in an
 //!   `Artist\Year - Album\NN Title.wav` tree, for library scan tests.
+//! * CUE (WAV + .cue), always with the signal files: `cue-image.wav` (three tones)
+//!   and `cue-image.cue` describing them as three tracks (README §9).
 //!
 //! Default output: `%TEMP%\lorem-fixtures` or `%TEMP%\lorem-many`.
 
 use lorem::audio::fixtures::{sweep, write_aiff, write_wav, write_wav_tagged, InfoTags, Pcm};
+use lorem::audio::fixtures::{write_ape, write_opus, write_wavpack, OpusFixture, WavPackFixture};
 use std::path::{Path, PathBuf};
 
 const FIRST: [&str; 10] = [
@@ -130,6 +135,65 @@ fn signals(out: &Path) -> Result<(), String> {
         r.map_err(|e| format!("{}: {e}", path.display()))?;
     }
     println!("{} files in {}", files.len(), out.display());
+    crate::fixtures_mf::write_all(out)?;
+    Ok(())
+}
+
+/// Opus, WavPack and APE files made with libopus, libwavpack and the Monkey's Audio SDK.
+fn vendored(out: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let err = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    let stereo48 = sweep(48_000, 2, 96_000, 0.5);
+    let surround = sweep(48_000, 6, 96_000, 0.3);
+    let opus = [
+        ("sweep.opus", 2u8, 128_000, &stereo48),
+        ("sweep-5.1.opus", 6, 256_000, &surround),
+    ];
+    for (name, channels, bitrate, signal) in opus {
+        let path = out.join(name);
+        let f = OpusFixture {
+            channels,
+            bitrate,
+            ..OpusFixture::default()
+        };
+        write_opus(&path, signal, &f).map_err(|e| err(&path, e))?;
+    }
+    let stereo = sweep(44_100, 2, 88_200, 0.5);
+    let wavpack = [
+        ("sweep-16.wv", Pcm::I16, None, false),
+        ("sweep-24.wv", Pcm::I24, None, false),
+        ("sweep-float.wv", Pcm::F32, None, false),
+        ("sweep-hybrid.wv", Pcm::I16, Some(3.0), true),
+        ("sweep-hybrid-lossy.wv", Pcm::I16, Some(3.0), false),
+    ];
+    for (name, pcm, hybrid_bits, correction) in wavpack {
+        let path = out.join(name);
+        let f = WavPackFixture {
+            rate: 44_100,
+            channels: 2,
+            pcm,
+            hybrid_bits,
+            correction,
+        };
+        write_wavpack(&path, &stereo, &f).map_err(|e| err(&path, e))?;
+    }
+    for (name, pcm) in [("sweep-16.ape", Pcm::I16), ("sweep-24.ape", Pcm::I24)] {
+        let path = out.join(name);
+        write_ape(
+            &path,
+            44_100,
+            2,
+            pcm,
+            &stereo,
+            lorem::sys::ape::LEVEL_NORMAL,
+        )
+        .map_err(|e| err(&path, e))?;
+    }
+    println!(
+        "{} Opus/WavPack/APE files in {}",
+        opus.len() + wavpack.len() + 2,
+        out.display()
+    );
     Ok(())
 }
 
@@ -158,8 +222,61 @@ pub fn run(_root: &Path, rest: &[String]) -> Result<(), String> {
     let out = out.unwrap_or_else(|| std::env::temp_dir().join(default));
     match count {
         Some(n) => many(&out, n),
-        None => signals(&out),
+        None => signals(&out)
+            .and_then(|()| cue(&out))
+            .and_then(|()| vendored(&out)),
     }
+}
+
+/// Sample rate of the CUE image.
+const CUE_RATE: u32 = 44_100;
+/// Track starts of the CUE image in CD frames (75 per second): `00:00:00`,
+/// `00:03:00` and `00:05:37` (5493 ms, not a whole second); the image is 8 s long.
+const CUE_STARTS: [u64; 3] = [0, 225, 412];
+const CUE_LENGTH_MS: u64 = 8_000;
+const CUE_TONES: [f64; 3] = [440.0, 554.37, 659.25];
+
+/// The sheet of `cue-image.wav`.
+fn cue_sheet() -> String {
+    let mut s = String::from(
+        "REM GENRE \"Test\"\r\nREM DATE 2026\r\nPERFORMER \"Lorem Fixtures\"\r\n\
+         TITLE \"Three Tones\"\r\nFILE \"cue-image.wav\" WAVE\r\n",
+    );
+    let names = ["A4 (440 Hz)", "C#5 (554 Hz)", "E5 (659 Hz)"];
+    for (i, (frames, name)) in CUE_STARTS.iter().zip(names).enumerate() {
+        let (m, sec, f) = (frames / 75 / 60, frames / 75 % 60, frames % 75);
+        s.push_str(&format!(
+            "  TRACK {:02} AUDIO\r\n    TITLE \"{name}\"\r\n    INDEX 01 {m:02}:{sec:02}:{f:02}\r\n",
+            i + 1
+        ));
+    }
+    s
+}
+
+/// `cue-image.wav` (stereo 16-bit, one tone per track) and `cue-image.cue`.
+fn cue(out: &Path) -> Result<(), String> {
+    // Sample frame of a millisecond, and of a CD frame's millisecond (as players
+    // read the sheet: rounded down to whole ms).
+    let frame_of = |ms: u64| (ms * u64::from(CUE_RATE) / 1000) as usize;
+    let start_of = |cd: u64| frame_of(cd * 1000 / 75);
+    let total = frame_of(CUE_LENGTH_MS);
+    let mut samples = Vec::with_capacity(total * 2);
+    for i in 0..total {
+        let track = CUE_STARTS
+            .iter()
+            .rposition(|&s| start_of(s) <= i)
+            .unwrap_or(0);
+        let t = i as f64 / f64::from(CUE_RATE);
+        let v = (0.25 * (std::f64::consts::TAU * CUE_TONES[track] * t).sin()) as f32;
+        samples.extend([v, v]);
+    }
+    let image = out.join("cue-image.wav");
+    write_wav(&image, CUE_RATE, 2, Pcm::I16, &samples)
+        .map_err(|e| format!("{}: {e}", image.display()))?;
+    let sheet = out.join("cue-image.cue");
+    std::fs::write(&sheet, cue_sheet()).map_err(|e| format!("{}: {e}", sheet.display()))?;
+    println!("CUE image and sheet in {}", out.display());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -173,5 +290,32 @@ mod tests {
         assert_ne!(artist(1), artist(2));
         assert_eq!(safe("a/b:c?"), "a_b_c_");
         assert_ne!(words(0, 1), words(1, 1));
+    }
+
+    #[test]
+    fn cue_fixture_describes_three_tracks() {
+        let sheet = lorem::playlist::cue::parse(&cue_sheet()).expect("sheet");
+        assert_eq!(sheet.title.as_deref(), Some("Three Tones"));
+        let ranges = lorem::playlist::cue::track_ranges(&sheet.files[0]);
+        let starts: Vec<(u32, u64, Option<u64>)> = ranges
+            .iter()
+            .map(|r| (r.number, r.start_ms, r.end_ms))
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                (1, 0, Some(3_000)),
+                (2, 3_000, Some(5_493)),
+                (3, 5_493, None)
+            ]
+        );
+        let dir = std::env::temp_dir().join(format!("lorem-xtask-cue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        cue(&dir).expect("write");
+        let tracks = lorem::tags::cue::expand_cue(&dir.join("cue-image.cue")).expect("expand");
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[2].duration_ms, CUE_LENGTH_MS - 5_493);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

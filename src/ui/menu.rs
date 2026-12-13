@@ -301,10 +301,20 @@ pub fn step(menu: &Menu, from: Option<usize>, dir: i32) -> Option<usize> {
 
 /// Item whose mnemonic is `c` (lowercase).
 pub fn mnemonic(menu: &Menu, c: char) -> Option<usize> {
-    let c = c.to_lowercase().next()?;
+    mnemonics(menu, c).first().copied()
+}
+
+/// Every active item whose mnemonic is `c`, in menu order.
+pub fn mnemonics(menu: &Menu, c: char) -> Vec<usize> {
+    let Some(c) = c.to_lowercase().next() else {
+        return Vec::new();
+    };
     menu.items
         .iter()
-        .position(|it| it.is_active() && parse_label(&it.label).2 == Some(c))
+        .enumerate()
+        .filter(|(_, it)| it.is_active() && parse_label(&it.label).2 == Some(c))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 pub fn draw(cx: &Ctx, menu: &Menu, l: &MenuLayout, hot: Option<usize>, mnemonics: bool) {
@@ -720,17 +730,29 @@ impl Stack {
         }
     }
 
-    /// Character typed: mnemonic of the deepest menu.
+    /// Character typed: mnemonic of the deepest menu. A unique mnemonic activates its
+    /// item; one shared by several items only moves the highlight to the next of them
+    /// (Windows menus), Enter then activates it.
     pub fn char(&mut self, c: char, measure: Measure) -> Outcome {
         let l = self.levels.len().saturating_sub(1);
-        let Some(i) = self.levels.get(l).and_then(|lv| mnemonic(&lv.menu, c)) else {
+        let Some(lv) = self.levels.get_mut(l) else {
+            return Outcome::None;
+        };
+        let matches = mnemonics(&lv.menu, c);
+        let Some(&first) = matches.first() else {
             return Outcome::None;
         };
         self.keyboard = true;
-        if let Some(lv) = self.levels.get_mut(l) {
-            lv.hot = Some(i);
+        if matches.len() > 1 {
+            let next = lv
+                .hot
+                .and_then(|h| matches.iter().copied().find(|&i| i > h))
+                .unwrap_or(first);
+            lv.hot = Some(next);
+            return Outcome::Redraw;
         }
-        self.activate(l, i, measure)
+        lv.hot = Some(first);
+        self.activate(l, first, measure)
     }
 
     /// Union of all level rectangles (for invalidation in snapshots).
@@ -861,6 +883,27 @@ mod tests {
         assert_eq!(st.depth(), 2);
         assert_eq!(st.key(0x1B, &measure6), Outcome::Redraw);
         assert_eq!(st.key(0x1B, &measure6), Outcome::Close);
+    }
+
+    #[test]
+    fn shared_mnemonics_cycle_without_activating() {
+        let m = Menu::new(vec![
+            Item::cmd("Pre&vious", Cmd::Previous),
+            Item::cmd("&Next", Cmd::Next),
+            Item::sep(),
+            Item::cmd("Output de&vice", Cmd::OutputDefault),
+            Item::cmd("&Video", Cmd::Exit).enabled(false),
+        ]);
+        assert_eq!(mnemonics(&m, 'V'), vec![0, 3]);
+        let bounds = Rect::new(0, 0, 1000, 800);
+        let mut st = Stack::open(m, Anchor::At(10, 10), bounds, 1.0, &measure6).with_keyboard();
+        assert_eq!(st.char('v', &measure6), Outcome::Redraw);
+        assert_eq!(st.levels[0].hot, Some(3));
+        assert_eq!(st.char('v', &measure6), Outcome::Redraw);
+        assert_eq!(st.levels[0].hot, Some(0));
+        assert_eq!(st.key(0x0D, &measure6), Outcome::Invoke(Cmd::Previous));
+        // A unique mnemonic still activates at once.
+        assert_eq!(st.char('n', &measure6), Outcome::Invoke(Cmd::Next));
     }
 
     #[test]

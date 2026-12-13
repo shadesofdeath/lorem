@@ -1,8 +1,13 @@
 //! Decoder interface (README §8.1): `open(source) -> Box<dyn Decoder>`; `spec()`,
 //! `duration()`, `seek(time)`, `read(&mut [f32]) -> frames`, interleaved `f32`.
 
+pub mod aac;
+pub mod ape;
 pub mod dsd;
+pub mod mf;
+pub mod opus;
 pub mod sym;
+pub mod wavpack;
 
 use std::fmt;
 use std::path::Path;
@@ -68,8 +73,41 @@ pub trait Decoder: Send {
     fn read(&mut self, out: &mut [f32]) -> Result<usize, DecodeError>;
 }
 
-/// Opens a local file with the first decoder that accepts it.
+/// Opens a local file with the first decoder that accepts it (README §9):
+/// 1. DSF / DSDIFF (by content) → [`dsd::DsdDecoder`];
+/// 2. Symphonia; AAC whose AudioSpecificConfig signals SBR / PS (HE-AAC) goes to Media
+///    Foundation instead (Symphonia keeps it, core only, if Media Foundation fails);
+/// 3. anything Symphonia cannot probe or decode → Media Foundation (`IMFSourceReader`,
+///    PCM float). When that fails too, Symphonia's short reason is reported.
 pub fn open(path: &Path) -> Result<Box<dyn Decoder>, DecodeError> {
-    let d = sym::SymphoniaDecoder::open(path)?;
-    Ok(Box::new(d))
+    if let Some(d) = open_vendored(path) {
+        return d;
+    }
+    if dsd::is_dsd_file(path) {
+        return Ok(Box::new(dsd::DsdDecoder::open(path)?));
+    }
+    match sym::SymphoniaDecoder::open(path) {
+        Ok(d) if d.is_he_aac() => match mf::MfDecoder::open(path) {
+            Ok(m) => Ok(Box::new(m)),
+            Err(_) => Ok(Box::new(d)),
+        },
+        Ok(d) => Ok(Box::new(d)),
+        Err(e) if matches!(e.0.as_str(), "file not found" | "access denied") => Err(e),
+        Err(e) => match mf::MfDecoder::open(path) {
+            Ok(m) => Ok(Box::new(m)),
+            Err(_) => Err(e),
+        },
+    }
+}
+
+/// Formats decoded by the vendored C libraries (README §9), chosen by extension; Ogg
+/// files only when they carry Opus (Vorbis and FLAC in Ogg stay with Symphonia).
+fn open_vendored(path: &Path) -> Option<Result<Box<dyn Decoder>, DecodeError>> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "opus" | "ogg" | "oga" if opus::is_opus(path) => Some(opus::open(path)),
+        "wv" => Some(wavpack::open(path)),
+        "ape" => Some(ape::open(path)),
+        _ => None,
+    }
 }

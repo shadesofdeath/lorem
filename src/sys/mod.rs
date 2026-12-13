@@ -4,12 +4,16 @@
 //! Media Foundation / WinHTTP / Shell / WinRT and the vendored C libraries behind
 //! safe Rust APIs. The rest of the crate is `#![deny(unsafe_code)]`.
 
+pub mod ape;
 pub mod clipboard;
 pub mod com;
 pub mod d2d;
 pub mod dialogs;
 pub mod dragdrop;
 pub mod edit;
+pub mod mf;
+pub mod mmdevice;
+pub mod opus;
 pub mod process;
 pub mod registry;
 pub mod shell;
@@ -18,6 +22,7 @@ pub mod text;
 pub mod time;
 pub mod wasapi;
 pub mod watch;
+pub mod wavpack;
 pub mod wic;
 pub mod window;
 pub mod winhttp;

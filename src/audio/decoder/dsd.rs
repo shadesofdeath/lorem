@@ -11,11 +11,16 @@
 //! of everything that would alias into the output band; the response is flat to
 //! 0.34·fs_out (30 kHz at 88.2 kHz) and the last stage fully stops at fs_out/2, where
 //! the shaped DSD noise has already risen steeply.
+//!
+//! [`DsdDecoder`] plays DSF / DSDIFF files through the [`Decoder`] interface.
 
+use super::{DecodeError, Decoder, Spec};
 use std::error::Error;
 use std::f64::consts::PI;
 use std::fmt;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::fs::File;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
 
 /// DSD64 sample rate (64 × 44.1 kHz).
 pub const DSD64_RATE: u32 = 2_822_400;
@@ -730,6 +735,23 @@ impl DsdToPcm {
         self.channels
     }
 
+    /// DSD bytes per channel consumed for each output frame.
+    pub fn bytes_per_frame(&self) -> u64 {
+        u64::from(self.dsd_rate / self.out_rate.max(1) / 8).max(1)
+    }
+
+    /// Output frames after which the output no longer depends on what came before (the
+    /// span of all filter stages): starting [`DsdToPcm::reset`] at a frame boundary this
+    /// many frames early reproduces continuous decoding exactly.
+    pub fn history_frames(&self) -> u64 {
+        let mut bytes = self.lut.len() as u64;
+        for (s, taps) in self.stages.iter().enumerate() {
+            // Stage `s` takes one input per 2^s DSD bytes.
+            bytes += (taps.len() as u64) << s;
+        }
+        bytes.div_ceil(self.bytes_per_frame()) + 1
+    }
+
     /// Converts one slice of planar DSD bytes per channel (all slices the same length;
     /// extra bytes of longer slices are ignored, missing channels yield silence) and
     /// appends interleaved `f32` frames at [`DsdToPcm::output_rate`] to `out`. With
@@ -959,6 +981,251 @@ pub fn write_dsf_with_id3(
     }
     out.extend_from_slice(meta);
     out
+}
+
+/// Text fields of a DSDIFF `DIIN` chunk written by [`write_dff`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DffInfoText<'a> {
+    /// `DIAR` (artist).
+    pub artist: Option<&'a str>,
+    /// `DITI` (title).
+    pub title: Option<&'a str>,
+}
+
+/// DSDIFF writer for test fixtures: modulates each channel (mono PCM at `dsd_rate`)
+/// with [`sigma_delta_modulate`] and writes an uncompressed (`DSD `) file, byte
+/// interleaved, MSB first, with an optional `DIIN` chunk and an optional raw ID3v2 tag
+/// in an `ID3 ` chunk at the end. Shorter channels are padded with silence.
+pub fn write_dff(
+    channels_pcm_at_dsd_rate: &[Vec<f32>],
+    dsd_rate: u32,
+    text: DffInfoText<'_>,
+    id3: Option<&[u8]>,
+) -> Vec<u8> {
+    fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(13 + body.len());
+        v.extend_from_slice(id);
+        v.extend_from_slice(&(body.len() as u64).to_be_bytes());
+        v.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            v.push(0);
+        }
+        v
+    }
+    let streams: Vec<Vec<u8>> = channels_pcm_at_dsd_rate
+        .iter()
+        .map(|pcm| sigma_delta_modulate(pcm))
+        .collect();
+    let n = streams.iter().map(Vec::len).max().unwrap_or(0);
+    let mut audio = Vec::with_capacity(n * streams.len());
+    for i in 0..n {
+        for s in &streams {
+            audio.push(s.get(i).copied().unwrap_or(IDLE_BYTE));
+        }
+    }
+    let ch = streams.len();
+    let mut prop = b"SND ".to_vec();
+    prop.extend(chunk(b"FS  ", &dsd_rate.to_be_bytes()));
+    let mut chnl = (ch as u16).to_be_bytes().to_vec();
+    for i in 0..ch {
+        let id: [u8; 4] = match (ch, i) {
+            (2, 0) => *b"SLFT",
+            (2, 1) => *b"SRGT",
+            _ => {
+                let d = |n: usize| b'0' + (n % 10) as u8;
+                [b'C', d(i / 100), d(i / 10), d(i)]
+            }
+        };
+        chnl.extend_from_slice(&id);
+    }
+    prop.extend(chunk(b"CHNL", &chnl));
+    let mut cmpr = b"DSD ".to_vec();
+    cmpr.push(14);
+    cmpr.extend_from_slice(b"not compressed");
+    cmpr.push(0); // pstring pad to an even length
+    prop.extend(chunk(b"CMPR", &cmpr));
+    let mut body = b"DSD ".to_vec();
+    body.extend(chunk(b"FVER", &0x0105_0000u32.to_be_bytes()));
+    body.extend(chunk(b"PROP", &prop));
+    let mut diin = Vec::new();
+    for (id, value) in [(b"DIAR", text.artist), (b"DITI", text.title)] {
+        if let Some(value) = value {
+            let mut field = (value.len() as u32).to_be_bytes().to_vec();
+            field.extend_from_slice(value.as_bytes());
+            diin.extend(chunk(id, &field));
+        }
+    }
+    if !diin.is_empty() {
+        body.extend(chunk(b"DIIN", &diin));
+    }
+    body.extend(chunk(b"DSD ", &audio));
+    if let Some(tag) = id3 {
+        body.extend(chunk(b"ID3 ", tag));
+    }
+    let mut file = b"FRM8".to_vec();
+    file.extend_from_slice(&(body.len() as u64).to_be_bytes());
+    file.extend(body);
+    file
+}
+
+/// True when `path` starts like a DSF (`DSD `) or DSDIFF (`FRM8` … `DSD `) file.
+pub fn is_dsd_file(path: &Path) -> bool {
+    let mut head = [0u8; 16];
+    File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && (head.starts_with(b"DSD ") || (head.starts_with(b"FRM8") && &head[12..] == b"DSD "))
+}
+
+fn decode_error(e: DsdError) -> DecodeError {
+    match e {
+        DsdError::Io(e) => DecodeError::from_io(&e),
+        DsdError::Truncated => DecodeError::new("unexpected end of file"),
+        DsdError::InvalidHeader(_) | DsdError::BadArgument(_) => DecodeError::new("corrupt data"),
+        DsdError::NoAudioData => DecodeError::new("no audio track"),
+        DsdError::NotDsf
+        | DsdError::NotDff
+        | DsdError::UnsupportedCompression(_)
+        | DsdError::UnsupportedRate(_)
+        | DsdError::UnsupportedChannels(_) => DecodeError::new("unsupported format"),
+    }
+}
+
+/// DSD bytes per channel converted per refill.
+const READ_BYTES: usize = 4096;
+
+/// DSF / DSDIFF playback (README §9): DSD64 and DSD128 → 88.2 kHz, DSD256 → 176.4 kHz
+/// (the 48 kHz family → 96 / 192 kHz), 24-bit quality, −6 dB. Seeking is sample exact
+/// and restarts the converter [`DsdToPcm::history_frames`] early, so the frames after a
+/// seek are identical to those of continuous decoding.
+pub struct DsdDecoder {
+    reader: DsdReader<BufReader<File>>,
+    conv: DsdToPcm,
+    spec: Spec,
+    frames: u64,
+    lsb_first: bool,
+    bufs: Vec<Vec<u8>>,
+    pcm: Vec<f32>,
+    pos: usize,
+    /// Frames delivered so far (stream position).
+    position: u64,
+    /// Converted frames still to drop (pre-roll after a seek).
+    discard: u64,
+}
+
+impl DsdDecoder {
+    pub fn open(path: &Path) -> Result<DsdDecoder, DecodeError> {
+        let file = File::open(path).map_err(|e| DecodeError::from_io(&e))?;
+        let mut r = BufReader::new(file);
+        let mut magic = [0u8; 4];
+        r.read_exact(&mut magic)
+            .map_err(|_| DecodeError::new("unsupported format"))?;
+        let info = match &magic {
+            b"FRM8" => parse_dff(&mut r),
+            _ => parse_dsf(&mut r),
+        }
+        .map_err(decode_error)?;
+        let conv = DsdToPcm::new(info.dsd_rate, info.channels.into()).map_err(decode_error)?;
+        let per_frame = conv.bytes_per_frame();
+        let frames = info
+            .samples_per_channel
+            .min(info.bytes_per_channel().saturating_mul(8))
+            / (8 * per_frame);
+        let base = if info.dsd_rate.is_multiple_of(44_100) {
+            44_100
+        } else {
+            48_000
+        };
+        let spec = Spec {
+            rate: conv.output_rate(),
+            channels: info.channels,
+            mask: crate::audio::dsp::channels::default_mask(info.channels.into()),
+            bits: 24,
+            codec: format!("DSD{}", info.dsd_rate / base),
+            bitrate_kbps: u32::try_from(u64::from(info.dsd_rate) * u64::from(info.channels) / 1000)
+                .unwrap_or(u32::MAX),
+            lossless: true,
+        };
+        Ok(DsdDecoder {
+            lsb_first: info.lsb_first,
+            bufs: vec![Vec::with_capacity(READ_BYTES); usize::from(info.channels)],
+            reader: DsdReader::new(r, info),
+            conv,
+            spec,
+            frames,
+            pcm: Vec::new(),
+            pos: 0,
+            position: 0,
+            discard: 0,
+        })
+    }
+}
+
+impl Decoder for DsdDecoder {
+    fn spec(&self) -> &Spec {
+        &self.spec
+    }
+
+    fn frames(&self) -> Option<u64> {
+        Some(self.frames)
+    }
+
+    fn seek(&mut self, ms: u64) -> Result<u64, DecodeError> {
+        let target = (ms * u64::from(self.spec.rate) / 1000).min(self.frames);
+        let preroll = self.conv.history_frames().min(target);
+        self.reader
+            .seek((target - preroll) * self.conv.bytes_per_frame());
+        self.conv.reset();
+        self.pcm.clear();
+        self.pos = 0;
+        self.discard = preroll;
+        self.position = target;
+        Ok(target)
+    }
+
+    fn read(&mut self, out: &mut [f32]) -> Result<usize, DecodeError> {
+        let ch = usize::from(self.spec.channels.max(1));
+        let left = usize::try_from(self.frames.saturating_sub(self.position)).unwrap_or(usize::MAX);
+        let want = (out.len() / ch).min(left) * ch;
+        let mut written = 0;
+        while written < want {
+            if self.pos < self.pcm.len() {
+                let n = (self.pcm.len() - self.pos).min(want - written);
+                out[written..written + n].copy_from_slice(&self.pcm[self.pos..self.pos + n]);
+                self.pos += n;
+                written += n;
+                continue;
+            }
+            self.pcm.clear();
+            self.pos = 0;
+            if self
+                .reader
+                .read(&mut self.bufs, READ_BYTES)
+                .map_err(decode_error)?
+                == 0
+            {
+                break;
+            }
+            let mut slices: [&[u8]; MAX_CHANNELS as usize] = [&[]; MAX_CHANNELS as usize];
+            for (slot, b) in slices.iter_mut().zip(&self.bufs) {
+                *slot = b;
+            }
+            self.conv.process(
+                &slices[..ch.min(slices.len())],
+                self.lsb_first,
+                &mut self.pcm,
+            );
+            if self.discard > 0 {
+                let drop = usize::try_from(self.discard)
+                    .unwrap_or(usize::MAX)
+                    .min(self.pcm.len() / ch);
+                self.pos = drop * ch;
+                self.discard -= drop as u64;
+            }
+        }
+        self.position += (written / ch) as u64;
+        Ok(written / ch)
+    }
 }
 
 #[cfg(test)]
@@ -1418,5 +1685,147 @@ mod tests {
         let mut two = vec![Vec::new(), Vec::new()];
         deinterleave_dff(&[1, 2, 3, 4], 0, &mut two);
         assert!(two.iter().all(Vec::is_empty));
+    }
+
+    struct TempFile(std::path::PathBuf);
+
+    impl TempFile {
+        fn new(name: &str, bytes: &[u8]) -> TempFile {
+            let dir =
+                std::env::temp_dir().join(format!("lorem-dsd-decoder-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            TempFile(path)
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn read_to_end(d: &mut DsdDecoder, chunk: usize) -> Vec<f32> {
+        let ch = usize::from(d.spec().channels);
+        let mut out = Vec::new();
+        let mut buf = vec![0.0; chunk * ch];
+        loop {
+            let n = d.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n * ch]);
+        }
+        out
+    }
+
+    #[test]
+    fn decoder_spec_length_and_sample_exact_seek() {
+        let tone = sine(1000.0, DSD64_RATE, 0.2, 0.5, 1);
+        let f = TempFile::new(
+            "exact-seek.dsf",
+            &write_dsf(&[tone.clone(), tone], DSD64_RATE),
+        );
+        assert!(is_dsd_file(&f.0));
+        let mut d = DsdDecoder::open(&f.0).unwrap();
+        assert_eq!(
+            d.spec(),
+            &Spec {
+                rate: 88_200,
+                channels: 2,
+                mask: 3,
+                bits: 24,
+                codec: "DSD64".into(),
+                bitrate_kbps: 5644,
+                lossless: true,
+            }
+        );
+        assert_eq!(d.frames(), Some(17_640));
+        assert_eq!(d.duration_ms(), Some(200));
+        let all = read_to_end(&mut d, 1000);
+        assert_eq!(all.len(), 2 * 17_640);
+        check_tone(&channel(&all, 2, 0), 88_200, 0.25);
+        // Restarting the converter `history_frames` early reproduces the continuous
+        // output bit for bit, near the start, in the middle and at the end.
+        let span = DsdToPcm::new(DSD64_RATE, 2).unwrap().history_frames();
+        assert!((10..1000).contains(&span), "history {span} frames");
+        for ms in [100, 7, 0, 199, 1] {
+            let at = d.seek(ms).unwrap();
+            assert_eq!(at, ms * 88_200 / 1000);
+            let rest = read_to_end(&mut d, 333);
+            assert!(
+                rest == all[2 * at as usize..],
+                "seek to {ms} ms is not exact"
+            );
+        }
+        assert_eq!(d.seek(10_000).unwrap(), 17_640);
+        assert!(read_to_end(&mut d, 100).is_empty());
+    }
+
+    #[test]
+    fn decoder_names_rates_and_reads_dff() {
+        for (dsd_rate, name, out_rate) in [
+            (DSD64_RATE, "DSD64", 88_200),
+            (DSD128_RATE, "DSD128", 88_200),
+            (DSD256_RATE, "DSD256", 176_400),
+            (3_072_000, "DSD64", 96_000),
+            (6_144_000, "DSD128", 96_000),
+        ] {
+            let pcm = vec![0.0f32; dsd_rate as usize / 100];
+            let name_ = format!("names-{dsd_rate}.dsf");
+            let f = TempFile::new(&name_, &write_dsf(&[pcm], dsd_rate));
+            let d = DsdDecoder::open(&f.0).unwrap();
+            assert_eq!((d.spec().codec.as_str(), d.spec().rate), (name, out_rate));
+            assert_eq!(d.spec().mask, 4, "mono = front centre");
+            assert_eq!(d.duration_ms(), Some(10), "{name}");
+        }
+        let tone = sine(1000.0, DSD64_RATE, 0.1, 0.5, 1);
+        let dff = write_dff(
+            &[tone.clone(), tone],
+            DSD64_RATE,
+            DffInfoText::default(),
+            None,
+        );
+        let f = TempFile::new("names-tone.dff", &dff);
+        assert!(is_dsd_file(&f.0));
+        let mut d = DsdDecoder::open(&f.0).unwrap();
+        assert_eq!((d.spec().channels, d.frames()), (2, Some(8_820)));
+        let all = read_to_end(&mut d, 4096);
+        check_tone(&channel(&all, 2, 1), 88_200, 0.25);
+    }
+
+    #[test]
+    fn decoder_errors_are_short() {
+        let missing = std::env::temp_dir().join("lorem-no-such-file.dsf");
+        assert_eq!(
+            DsdDecoder::open(&missing).err().unwrap().0,
+            "file not found"
+        );
+        let good = write_dsf(&[vec![0.1; 6400]], DSD64_RATE);
+        for (name, bytes) in [
+            ("err-empty.dsf", Vec::new()),
+            ("err-short.dsf", good[..40].to_vec()),
+            ("err-rate.dsf", {
+                let mut b = good.clone();
+                b[56..60].copy_from_slice(&12_345u32.to_le_bytes()); // sampling frequency
+                b
+            }),
+            (
+                "err-text.dsf",
+                b"DSD not really a file at all, just text".to_vec(),
+            ),
+        ] {
+            let f = TempFile::new(name, &bytes);
+            let e = DsdDecoder::open(&f.0).err().unwrap();
+            assert!(!e.0.is_empty() && e.0.len() < 40, "{name}: {e}");
+        }
+        assert!(!is_dsd_file(&missing));
+        // Data cut short: the whole blocks that are there play (4096 bytes = 1024 frames).
+        let two_blocks = write_dsf(&[vec![0.1; 8 * 6400]], DSD64_RATE);
+        let f = TempFile::new("err-cut.dsf", &two_blocks[..two_blocks.len() - 1000]);
+        let mut d = DsdDecoder::open(&f.0).unwrap();
+        assert_eq!(d.frames(), Some(1024));
+        assert_eq!(read_to_end(&mut d, 512).len(), 1024);
     }
 }

@@ -136,7 +136,17 @@ impl Controller {
         let paths: Vec<String> = fresh.iter().map(|t| t.path.clone()).collect();
         self.fx.tagged.extend(fresh.iter().cloned());
         self.refresh_tracks(fresh);
-        self.player.reload_next(&paths, &self.m, &mut self.rng);
+        let playing = self
+            .m
+            .now
+            .as_ref()
+            .is_some_and(|n| paths.iter().any(|p| p.eq_ignore_ascii_case(&n.info.path)));
+        if playing {
+            // New ReplayGain values apply to the playing track at once.
+            self.player.refresh_audio(&self.m, &mut self.rng);
+        } else {
+            self.player.reload_next(&paths, &self.m, &mut self.rng);
+        }
     }
 }
 

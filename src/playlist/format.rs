@@ -8,25 +8,40 @@
 //! duration get `-1`. Writers use CRLF. Paths follow Windows rules (`\` and `/`
 //! both separate, drive letters and UNC shares, case-insensitive comparison)
 //! regardless of the host OS.
+//!
+//! CUE sheet tracks (§9 "her track sanal öğe `path#N`") are written as their image's
+//! location followed by `#N` and read back from that form (a `#` and digits after a
+//! file name with an extension). M3U also keeps their region in a
+//! `#EXTLOREM-REGION:<start_ms>,<end_ms>` line before the location (an empty end
+//! means "to the end of the file"); like `#EXTINF` it applies to the next location.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// One playlist entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Entry {
-    /// Absolute local path or URL.
+    /// Absolute local path or URL (a virtual track's image file).
     pub location: String,
     pub title: Option<String>,
     /// Duration in seconds; `-1` for streams and unknown durations.
     pub duration_s: Option<i64>,
+    /// Virtual track number (CUE sheet tracks, `path#N`); 0 = the whole file.
+    pub subsong: u32,
+    /// A virtual track's region in its file (M3U only; 0 / `None` when unknown).
+    pub start_ms: u64,
+    pub end_ms: Option<u64>,
 }
+
+/// M3U line holding a virtual track's region.
+const REGION_TAG: &str = "#EXTLOREM-REGION:";
 
 /// Parses an M3U / M3U8 playlist (extended or plain).
 pub fn parse_m3u(text: &str, base_dir: Option<&Path>) -> Vec<Entry> {
     let mut entries = Vec::new();
     let mut info: Option<(Option<i64>, Option<String>)> = None;
+    let mut region: Option<(u64, Option<u64>)> = None;
     for raw in split_lines(text) {
         let line = raw.trim();
         if line.is_empty() {
@@ -35,15 +50,18 @@ pub fn parse_m3u(text: &str, base_dir: Option<&Path>) -> Vec<Entry> {
         if line.starts_with('#') {
             if let Some(rest) = strip_prefix_ci(line, "#EXTINF:") {
                 info = Some(parse_extinf(rest));
+            } else if let Some(rest) = strip_prefix_ci(line, REGION_TAG) {
+                region = parse_region(rest);
             }
             continue;
         }
         let (duration_s, title) = info.take().unwrap_or_default();
-        entries.push(make_entry(
-            resolve_location(line, base_dir),
-            title,
-            duration_s,
-        ));
+        let mut e = make_entry(resolve_location(line, base_dir), title, duration_s);
+        if let Some((start, end)) = region.take().filter(|_| e.subsong > 0) {
+            e.start_ms = start;
+            e.end_ms = end;
+        }
+        entries.push(e);
     }
     entries
 }
@@ -122,7 +140,8 @@ pub fn detect_and_parse(file_name: &str, text: &str, base_dir: Option<&Path>) ->
 /// Each entry gets an `#EXTINF:<seconds>,<title>` line when it has a duration
 /// or title, and always when it is a URL (`#EXTINF:-1,<name>` for streams);
 /// an unknown duration is written as `-1`. With `relative` and a `base_dir`,
-/// local paths on the same drive / share are written relative to it.
+/// local paths on the same drive / share are written relative to it. Virtual
+/// tracks get their region line and `#N` after the location.
 pub fn write_m3u8(entries: &[Entry], base_dir: Option<&Path>, relative: bool) -> String {
     let mut out = String::from("#EXTM3U\r\n");
     for e in entries {
@@ -131,6 +150,11 @@ pub fn write_m3u8(entries: &[Entry], base_dir: Option<&Path>, relative: bool) ->
             let title = e.title.as_deref().map(one_line).unwrap_or_default();
             let _ = write!(out, "#EXTINF:{},{title}\r\n", e.duration_s.unwrap_or(-1));
         }
+        let virtual_track = e.subsong > 0 && !url;
+        if virtual_track {
+            let end = e.end_ms.map(|v| v.to_string()).unwrap_or_default();
+            let _ = write!(out, "{REGION_TAG}{},{end}\r\n", e.start_ms);
+        }
         let location = match base_dir {
             Some(base) if relative && !url => relative_path(Path::new(&e.location), base)
                 .map(|p| p.to_string_lossy().into_owned())
@@ -138,6 +162,9 @@ pub fn write_m3u8(entries: &[Entry], base_dir: Option<&Path>, relative: bool) ->
             _ => e.location.clone(),
         };
         out.push_str(&one_line(&location));
+        if virtual_track {
+            let _ = write!(out, "#{}", e.subsong);
+        }
         out.push_str("\r\n");
     }
     out
@@ -149,7 +176,11 @@ pub fn write_pls(entries: &[Entry]) -> String {
     let mut out = String::from("[playlist]\r\n");
     for (i, e) in entries.iter().enumerate() {
         let n = i + 1;
-        let _ = write!(out, "File{n}={}\r\n", one_line(&e.location));
+        let _ = write!(out, "File{n}={}", one_line(&e.location));
+        if e.subsong > 0 && !is_any_url(&e.location) {
+            let _ = write!(out, "#{}", e.subsong);
+        }
+        out.push_str("\r\n");
         if let Some(title) = &e.title {
             let _ = write!(out, "Title{n}={}\r\n", one_line(title));
         }
@@ -245,11 +276,46 @@ fn make_entry(location: String, title: Option<String>, duration_s: Option<i64>) 
         None if is_any_url(&location) => Some(-1),
         d => d,
     };
+    let (location, subsong) = split_subsong(location);
     Entry {
         location,
         title,
         duration_s,
+        subsong,
+        ..Entry::default()
     }
+}
+
+/// `C:\x\album.flac#3` → (`C:\x\album.flac`, 3): the location of a virtual track.
+/// URLs, and anything but `#` and 1–9 digits (not 0) after a file name with a short
+/// alphanumeric extension, stay whole.
+fn split_subsong(location: String) -> (String, u32) {
+    if is_any_url(&location) {
+        return (location, 0);
+    }
+    let parsed = location.rsplit_once('#').and_then(|(path, n)| {
+        if !is_digits(n) || n.len() > 9 {
+            return None;
+        }
+        let number = n.parse::<u32>().ok().filter(|&n| n > 0)?;
+        let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
+        let (stem, ext) = name.rsplit_once('.')?;
+        let ext_ok = (1..=5).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric());
+        (ext_ok && !stem.is_empty()).then(|| (path.to_string(), number))
+    });
+    parsed.unwrap_or((location, 0))
+}
+
+/// `<start_ms>,<end_ms>` of a region line; an empty end is `None`.
+fn parse_region(rest: &str) -> Option<(u64, Option<u64>)> {
+    let (start, end) = rest.split_once(',')?;
+    let start = start.trim().parse().ok()?;
+    let end = end.trim();
+    if end.is_empty() {
+        return Some((start, None));
+    }
+    let end: u64 = end.parse().ok()?;
+    (end > start).then_some((start, Some(end)))
 }
 
 /// `<seconds>[ attributes],<title>`; a comma inside quoted attributes does not
@@ -525,6 +591,19 @@ mod tests {
             location: location.to_string(),
             title: title.map(str::to_string),
             duration_s,
+            ..Entry::default()
+        }
+    }
+
+    /// A virtual track entry.
+    fn v(location: &str, subsong: u32, start_ms: u64, end_ms: Option<u64>) -> Entry {
+        Entry {
+            location: location.to_string(),
+            title: Some(format!("Track {subsong}")),
+            duration_s: Some(1),
+            subsong,
+            start_ms,
+            end_ms,
         }
     }
 
@@ -999,6 +1078,88 @@ Version=2
         );
         assert_eq!(resolve_location("icy://host:8000", b), "icy://host:8000");
         assert_eq!(resolve_location("C://Music/a.mp3", None), r"C:\Music\a.mp3");
+    }
+
+    #[test]
+    fn virtual_tracks_round_trip() {
+        let entries = vec![
+            v(r"C:\Music\Album\image.flac", 1, 0, Some(296_000)),
+            v(r"C:\Music\Album\image.flac", 2, 296_000, None),
+            e(r"C:\Music\Song #1.mp3", Some("Plain"), Some(5)),
+        ];
+        let text = write_m3u8(&entries, Some(base()), true);
+        assert_eq!(
+            text,
+            "#EXTM3U\r\n#EXTINF:1,Track 1\r\n#EXTLOREM-REGION:0,296000\r\n\
+             ..\\Album\\image.flac#1\r\n#EXTINF:1,Track 2\r\n#EXTLOREM-REGION:296000,\r\n\
+             ..\\Album\\image.flac#2\r\n#EXTINF:5,Plain\r\n..\\Song #1.mp3\r\n"
+        );
+        assert!(!is_hls(&text));
+        for relative in [false, true] {
+            let text = write_m3u8(&entries, Some(base()), relative);
+            assert_eq!(
+                parse_m3u(&text, Some(base())),
+                entries,
+                "relative={relative}"
+            );
+        }
+        // PLS keeps the number (no region).
+        let pls = write_pls(&entries);
+        assert!(
+            pls.contains("File2=C:\\Music\\Album\\image.flac#2\r\n"),
+            "{pls}"
+        );
+        let read = parse_pls(&pls, None);
+        assert_eq!(
+            read.iter()
+                .map(|x| (x.location.as_str(), x.subsong, x.start_ms, x.end_ms))
+                .collect::<Vec<_>>(),
+            [
+                (r"C:\Music\Album\image.flac", 1, 0, None),
+                (r"C:\Music\Album\image.flac", 2, 0, None),
+                (r"C:\Music\Song #1.mp3", 0, 0, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn subsong_suffix_rules() {
+        let split = |s: &str| split_subsong(s.to_string());
+        assert_eq!(split(r"C:\a\x.flac#3"), (r"C:\a\x.flac".into(), 3));
+        assert_eq!(split("x.ape#12"), ("x.ape".into(), 12));
+        for whole in [
+            r"C:\a\x.flac#0",
+            r"C:\a\x.flac#",
+            r"C:\a\x.flac#3a",
+            r"C:\a\x.flac#1234567890",
+            r"C:\a\Best of #2",
+            r"C:\a\Vol. #2",
+            r"C:\Mix #2\a.mp3",
+            r"C:\a\.flac#2",
+            "http://radio.example/live#1",
+        ] {
+            assert_eq!(split(whole), (whole.to_string(), 0), "{whole}");
+        }
+        // A region line only applies to the next location, and only to a virtual track.
+        let got = parse_m3u(
+            "#EXTLOREM-REGION:5,9\na.flac\n#EXTLOREM-REGION:1000,\nb.flac#4\n\
+             #EXTLOREM-REGION:7,3\nc.flac#5\n#extlorem-region:x\nd.flac#6\ne.flac#7\n",
+            None,
+        );
+        let regions: Vec<(u32, u64, Option<u64>)> = got
+            .iter()
+            .map(|x| (x.subsong, x.start_ms, x.end_ms))
+            .collect();
+        assert_eq!(
+            regions,
+            [
+                (0, 0, None),
+                (4, 1000, None),
+                (5, 0, None),
+                (6, 0, None),
+                (7, 0, None)
+            ]
+        );
     }
 
     #[test]

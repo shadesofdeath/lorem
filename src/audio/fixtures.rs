@@ -1,6 +1,7 @@
 //! Test signal files written in pure Rust (README §9 `xtask gen-fixtures`: WAV/AIFF,
-//! plus FLAC, MP3, Ogg Opus, MP4 and DSF containers for the tag tests). Used by the
-//! decoder / engine / tag tests and by `cargo xtask gen-fixtures`.
+//! plus FLAC, MP3, Ogg Opus, MP4 and DSF containers for the tag tests), and real Opus,
+//! WavPack and APE files from the vendored encoders. Used by the decoder / engine / tag
+//! tests and by `cargo xtask gen-fixtures`.
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -390,6 +391,87 @@ pub fn write_flac(
     std::fs::File::create(path)?.write_all(&f)
 }
 
+/// Body of a FLAC CUESHEET metadata block (type 5; not CD-DA, no catalog, no ISRCs):
+/// one audio track per `(number, sample)` with its INDEX 01 at that sample, then the
+/// lead-out (number 255) at `lead_out`.
+pub fn flac_cuesheet(tracks: &[(u8, u64)], lead_out: u64) -> Vec<u8> {
+    let mut b = vec![0u8; 128 + 8 + 259];
+    b.push(u8::try_from(tracks.len() + 1).unwrap_or(u8::MAX));
+    for &(number, sample) in tracks {
+        b.extend_from_slice(&sample.to_be_bytes());
+        b.push(number);
+        b.extend_from_slice(&[0; 12 + 14]);
+        b.push(1);
+        b.extend_from_slice(&0u64.to_be_bytes());
+        b.extend_from_slice(&[1, 0, 0, 0]);
+    }
+    b.extend_from_slice(&lead_out.to_be_bytes());
+    b.push(255);
+    b.extend_from_slice(&[0; 12 + 14 + 1]);
+    b
+}
+
+/// Rewrites the metadata of a FLAC file written by [`write_flac`]: its VORBIS_COMMENT
+/// block gets exactly `comments` (`KEY=value`) and `blocks` (type, body) are inserted
+/// after STREAMINFO; the other blocks and the audio stay.
+pub fn flac_add_metadata(
+    path: &Path,
+    comments: &[(&str, &str)],
+    blocks: &[(u8, Vec<u8>)],
+) -> io::Result<()> {
+    let data = std::fs::read(path)?;
+    if data.get(..4) != Some(b"fLaC".as_slice()) {
+        return Err(invalid_input("not a FLAC file"));
+    }
+    let mut pos = 4;
+    let mut kept: Vec<(u8, Vec<u8>)> = Vec::new();
+    loop {
+        let head = data
+            .get(pos..pos + 4)
+            .ok_or_else(|| invalid_input("truncated FLAC metadata"))?;
+        let last = head[0] & 0x80 != 0;
+        let len = (usize::from(head[1]) << 16) | (usize::from(head[2]) << 8) | usize::from(head[3]);
+        let body = data
+            .get(pos + 4..pos + 4 + len)
+            .ok_or_else(|| invalid_input("truncated FLAC metadata"))?;
+        kept.push((head[0] & 0x7F, body.to_vec()));
+        pos += 4 + len;
+        if last {
+            break;
+        }
+    }
+    let vendor = b"Lorem fixtures";
+    let mut vc = (vendor.len() as u32).to_le_bytes().to_vec();
+    vc.extend_from_slice(vendor);
+    vc.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+    for (key, value) in comments {
+        let item = format!("{key}={value}");
+        vc.extend_from_slice(&(item.len() as u32).to_le_bytes());
+        vc.extend_from_slice(item.as_bytes());
+    }
+    let mut out: Vec<(u8, Vec<u8>)> = Vec::new();
+    for (kind, body) in kept {
+        match kind {
+            0 => {
+                out.push((0, body));
+                out.extend(blocks.iter().cloned());
+            }
+            4 => out.push((4, vc.clone())),
+            _ => out.push((kind, body)),
+        }
+    }
+    let mut f = b"fLaC".to_vec();
+    let n = out.len();
+    for (i, (kind, body)) in out.iter().enumerate() {
+        let last = if i + 1 == n { 0x80 } else { 0 };
+        f.push(last | kind);
+        f.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+        f.extend_from_slice(body);
+    }
+    f.extend_from_slice(data.get(pos..).unwrap_or_default());
+    std::fs::File::create(path)?.write_all(&f)
+}
+
 /// Samples per MPEG-1 Layer III frame.
 pub const MP3_FRAME_SAMPLES: usize = 1152;
 
@@ -481,6 +563,185 @@ pub fn write_opus_silent(path: &Path, channels: u8, packets: usize) -> io::Resul
         sequence += 1;
     }
     std::fs::File::create(path)?.write_all(&f)
+}
+
+fn io_error(what: impl std::fmt::Display) -> io::Error {
+    io::Error::other(what.to_string())
+}
+
+/// Ogg Opus settings for [`write_opus`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpusFixture {
+    pub channels: u8,
+    /// Target bitrate in bits per second.
+    pub bitrate: i32,
+    /// OpusHead output gain in Q7.8 dB (−1541 ≈ −6.02 dB = half amplitude).
+    pub gain_q8: i16,
+    /// OpusHead input sample rate (informational only).
+    pub input_rate: u32,
+    /// 20 ms packets per Ogg page (fewer when a page would need over 255 segments).
+    pub packets_per_page: usize,
+}
+
+impl Default for OpusFixture {
+    fn default() -> OpusFixture {
+        OpusFixture {
+            channels: 2,
+            bitrate: 128_000,
+            gain_q8: 0,
+            input_rate: 48_000,
+            packets_per_page: 10,
+        }
+    }
+}
+
+/// Encodes interleaved 48 kHz `samples` (WAVE channel order) with libopus into an Ogg
+/// Opus file (RFC 7845): OpusHead carrying the encoder's pre-skip (mapping family 0 for
+/// mono and stereo, 1 for 3–8 channels), OpusTags, 20 ms packets, and a final granule
+/// position that trims the padding, so exactly `samples.len() / channels` frames decode.
+/// Returns the pre-skip.
+pub fn write_opus(path: &Path, samples: &[f32], f: &OpusFixture) -> io::Result<u16> {
+    use crate::sys::opus::{self, MsEncoder};
+    let ch = usize::from(f.channels);
+    if !(1..=8).contains(&ch) {
+        return Err(invalid_input("Opus fixtures have 1 to 8 channels"));
+    }
+    let frames = samples.len() / ch;
+    let mut enc = MsEncoder::new(48_000, f.channels).map_err(io_error)?;
+    enc.set_bitrate(f.bitrate).map_err(io_error)?;
+    enc.set_complexity(10).map_err(io_error)?;
+    let pre_skip = enc.lookahead().map_err(io_error)?;
+    let pre_skip = u16::try_from(pre_skip).map_err(|_| invalid_input("pre-skip"))?;
+    let family = u8::from(ch > 2);
+    let mut head = b"OpusHead".to_vec();
+    head.push(1);
+    head.push(f.channels);
+    head.extend_from_slice(&pre_skip.to_le_bytes());
+    head.extend_from_slice(&f.input_rate.to_le_bytes());
+    head.extend_from_slice(&f.gain_q8.to_le_bytes());
+    head.push(family);
+    if family == 1 {
+        head.push(enc.streams());
+        head.push(enc.coupled());
+        head.extend_from_slice(enc.mapping());
+    }
+    let vendor = format!("Lorem fixtures ({})", opus::version());
+    let mut tags = b"OpusTags".to_vec();
+    tags.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
+    tags.extend_from_slice(vendor.as_bytes());
+    tags.extend_from_slice(&0u32.to_le_bytes());
+    let mut out = Vec::new();
+    ogg_page(&mut out, 0x02, 0, 0, &[&head]);
+    ogg_page(&mut out, 0x00, 0, 1, &[&tags]);
+    // The encoder takes Vorbis channel order.
+    let order = super::decoder::opus::wave_order(ch);
+    let total = frames + usize::from(pre_skip);
+    let packets = total.div_ceil(960).max(1);
+    let mut pcm = vec![0.0f32; 960 * ch];
+    let mut buf = vec![0u8; 1500 * ch];
+    let mut page: Vec<Vec<u8>> = Vec::new();
+    let mut segments = 0;
+    let mut sequence = 2u32;
+    let per_page = f.packets_per_page.max(1);
+    for p in 0..packets {
+        pcm.fill(0.0);
+        for i in 0..960 {
+            let frame = p * 960 + i;
+            if frame >= frames {
+                break;
+            }
+            let src = &samples[frame * ch..frame * ch + ch];
+            let dst = &mut pcm[i * ch..i * ch + ch];
+            match order {
+                Some(o) => o.iter().zip(src).for_each(|(&v, &s)| dst[v] = s),
+                None => dst.copy_from_slice(src),
+            }
+        }
+        let n = enc.encode(&pcm, &mut buf).map_err(io_error)?;
+        let need = n / 255 + 1;
+        if segments + need > 255 {
+            // Page full: flush the packets before this one.
+            let refs: Vec<&[u8]> = page.iter().map(Vec::as_slice).collect();
+            ogg_page(&mut out, 0, (p * 960) as u64, sequence, &refs);
+            sequence += 1;
+            page.clear();
+            segments = 0;
+        }
+        page.push(buf[..n].to_vec());
+        segments += need;
+        let last = p + 1 == packets;
+        if page.len() >= per_page || last {
+            let (flags, granule) = if last {
+                (0x04, total as u64)
+            } else {
+                (0, ((p + 1) * 960) as u64)
+            };
+            let refs: Vec<&[u8]> = page.iter().map(Vec::as_slice).collect();
+            ogg_page(&mut out, flags, granule, sequence, &refs);
+            sequence += 1;
+            page.clear();
+            segments = 0;
+        }
+    }
+    std::fs::File::create(path)?.write_all(&out)?;
+    Ok(pre_skip)
+}
+
+/// WavPack settings for [`write_wavpack`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct WavPackFixture {
+    pub rate: u32,
+    pub channels: u16,
+    pub pcm: Pcm,
+    /// Hybrid (lossy) mode at this many bits per sample, e.g. 3.0; `None` = lossless.
+    pub hybrid_bits: Option<f32>,
+    /// Hybrid only: also write the correction file (`.wvc` next to the `.wv`).
+    pub correction: bool,
+}
+
+/// Encodes interleaved samples (quantised like [`quantize`]) with libwavpack.
+pub fn write_wavpack(path: &Path, samples: &[f32], f: &WavPackFixture) -> io::Result<()> {
+    use crate::sys::wavpack::{encode, EncodeParams};
+    let ints: Vec<i32> = samples
+        .iter()
+        .map(|&s| match f.pcm {
+            Pcm::I16 => int_value(s, 16),
+            Pcm::I24 => int_value(s, 24),
+            Pcm::F32 => s.to_bits() as i32,
+        })
+        .collect();
+    let params = EncodeParams {
+        rate: f.rate,
+        channels: f.channels,
+        channel_mask: super::dsp::channels::default_mask(usize::from(f.channels)),
+        bits: f.pcm.bits(),
+        float: f.pcm == Pcm::F32,
+        hybrid_bits: f.hybrid_bits,
+        correction: f.correction,
+    };
+    let (wv, wvc) = encode(&params, &ints).map_err(io_error)?;
+    std::fs::File::create(path)?.write_all(&wv)?;
+    if let Some(wvc) = wvc {
+        std::fs::File::create(path.with_extension("wvc"))?.write_all(&wvc)?;
+    }
+    Ok(())
+}
+
+/// Compresses interleaved samples (quantised like [`quantize`]) with the Monkey's Audio
+/// SDK at `level` (`sys::ape::LEVEL_FAST` 1000 … `LEVEL_INSANE` 5000).
+pub fn write_ape(
+    path: &Path,
+    rate: u32,
+    channels: u16,
+    pcm: Pcm,
+    samples: &[f32],
+    level: i32,
+) -> io::Result<()> {
+    let data = encode(samples, pcm, false);
+    let bytes =
+        crate::sys::ape::compress(&data, rate, channels, pcm.bits(), pcm == Pcm::F32, level)
+            .map_err(io_error)?;
+    std::fs::File::create(path)?.write_all(&bytes)
 }
 
 fn mp4_atom(name: &[u8; 4], body: &[u8]) -> Vec<u8> {

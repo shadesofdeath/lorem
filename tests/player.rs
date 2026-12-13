@@ -197,15 +197,16 @@ fn engine_events_update_model_and_window() {
         msg,
         format!("Cannot play: {} (file not found)", file(&c, 3))
     );
-    // Losing the device pauses and asks for a message box.
+    // Losing the device pauses; the platform layer moves to another device or
+    // shows a message box (§8.1, §23.7).
     s.lock().expect("lock").events.push(Event::DeviceError {
         reason: "device removed".into(),
     });
     c.audio_wake(&gfx);
     assert_eq!(c.m.status, PlayStatus::Paused);
     assert_eq!(
-        c.take_effects().alert.as_deref(),
-        Some("Audio device error: device removed")
+        c.take_effects().device_error.as_deref(),
+        Some("device removed")
     );
 }
 

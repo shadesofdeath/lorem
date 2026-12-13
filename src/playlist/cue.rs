@@ -89,6 +89,12 @@ impl std::error::Error for CueError {}
 /// UTF-16 LE/BE with BOM, otherwise Windows-1252. Invalid sequences become
 /// U+FFFD.
 pub fn decode_bytes(bytes: &[u8]) -> String {
+    decode_bytes_with(bytes, |b| b.iter().map(|&c| cp1252(c)).collect())
+}
+
+/// [`decode_bytes`] with another decoder for text that is neither UTF-8 nor
+/// UTF-16 with a BOM (the application passes the system's ANSI code page).
+pub fn decode_bytes_with(bytes: &[u8], legacy: impl Fn(&[u8]) -> String) -> String {
     if let Some(rest) = bytes.strip_prefix(b"\xEF\xBB\xBF") {
         return String::from_utf8_lossy(rest).into_owned();
     }
@@ -100,7 +106,7 @@ pub fn decode_bytes(bytes: &[u8]) -> String {
     }
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),
-        Err(_) => bytes.iter().map(|&b| cp1252(b)).collect(),
+        Err(_) => legacy(bytes),
     }
 }
 
@@ -739,6 +745,17 @@ FILE "Northern Static - Low Tide Radio.flac" WAVE
             decode_bytes(&[0xFF, 0xFE, 0x00, 0xD8, 0x41, 0x00]),
             "\u{FFFD}A"
         );
+    }
+
+    #[test]
+    fn legacy_decoder_is_used_only_without_unicode() {
+        let upper = |b: &[u8]| String::from_utf8_lossy(b).to_uppercase();
+        // Neither UTF-8 nor UTF-16: the given decoder.
+        assert_eq!(decode_bytes_with(b"ab\xFF", upper), "AB\u{FFFD}");
+        // Unicode text never reaches it.
+        assert_eq!(decode_bytes_with("ça".as_bytes(), upper), "ça");
+        assert_eq!(decode_bytes_with(b"\xEF\xBB\xBFab", upper), "ab");
+        assert_eq!(decode_bytes_with(&[0xFF, 0xFE, b'a', 0], upper), "a");
     }
 
     #[test]
