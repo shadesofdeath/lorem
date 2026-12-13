@@ -182,6 +182,8 @@ pub enum Event {
         sys: bool,
     },
     Char(char),
+    /// Alt + character (`WM_SYSCHAR`), used for menu bar mnemonics.
+    SysChar(char),
     SetFocus,
     KillFocus,
     CaptureLost,
@@ -261,6 +263,8 @@ struct WinData {
     ctl_bg: u32,
     ctl_brush: isize,
     popup: bool,
+    /// Size grip in client pixels: reported as `HTBOTTOMRIGHT` (empty = none).
+    grip: Rect,
 }
 
 thread_local! {
@@ -271,6 +275,13 @@ thread_local! {
     static MSG_TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static MSG_TASKBAR_BUTTON: Cell<u32> = const { Cell::new(0) };
     static CLASSES_REGISTERED: Cell<bool> = const { Cell::new(false) };
+    /// Update rectangle of the `WM_PAINT` being dispatched.
+    static PAINT_RECT: Cell<Option<Rect>> = const { Cell::new(None) };
+}
+
+/// The rectangle that needs repainting during [`Event::Paint`] (client pixels).
+pub fn paint_rect() -> Option<Rect> {
+    PAINT_RECT.with(|c| c.get())
 }
 
 /// Internal message used for tray icon callbacks.
@@ -815,6 +826,15 @@ impl WindowId {
         }
     }
 
+    /// Sets the size-grip rectangle (client pixels); empty disables it.
+    pub fn set_grip_rect(self, r: Rect) {
+        WINDATA.with(|m| {
+            if let Some(d) = m.borrow_mut().get_mut(&self.0) {
+                d.grip = r;
+            }
+        });
+    }
+
     /// Positions a popup above all windows without activating it.
     pub fn set_popup_rect(self, r: Rect, visible: bool) {
         let mut flags = SWP_NOACTIVATE;
@@ -1051,6 +1071,36 @@ pub fn work_area_at(x: i32, y: i32) -> Rect {
 pub fn double_click_ms() -> u32 {
     // SAFETY: no preconditions.
     unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }
+}
+
+/// Submenu hover delay (`SPI_GETMENUSHOWDELAY`), default 400 ms.
+pub fn menu_show_delay_ms() -> u32 {
+    let mut v: u32 = 400;
+    // SAFETY: valid out pointer of the documented type.
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETMENUSHOWDELAY,
+            0,
+            Some(&mut v as *mut u32 as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    v.min(5000)
+}
+
+/// Lines scrolled per wheel notch (`SPI_GETWHEELSCROLLLINES`); `u32::MAX` = one page.
+pub fn wheel_scroll_lines() -> u32 {
+    let mut v: u32 = 3;
+    // SAFETY: valid out pointer of the documented type.
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some(&mut v as *mut u32 as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    v
 }
 
 /// Finds the main window of an already running instance.
@@ -1363,8 +1413,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_SYSCHAR => {
-            // Unhandled Alt+letter would make DefWindowProc beep: swallow it.
-            return LRESULT(0);
+            // Alt+Space opens the system menu (DefWindowProc). Every other Alt+key goes
+            // to our menu bar; DefWindowProc would beep on it, so it is swallowed.
+            let unit = wp.0 as u32;
+            if unit != 0x20 {
+                if let Some(ch) = char::from_u32(unit) {
+                    dispatch(id, Event::SysChar(ch));
+                }
+                return LRESULT(0);
+            }
+        }
+        WM_NCHITTEST => {
+            let grip = WINDATA.with(|m| m.borrow().get(&id.0).map(|d| d.grip));
+            if let Some(g) = grip.filter(|g| !g.is_empty()) {
+                let r = DefWindowProcW(hwnd, msg, wp, lp);
+                if r.0 as u32 == HTCLIENT && !IsZoomed(hwnd).as_bool() {
+                    let mut pt = POINT {
+                        x: lo_i16(lp.0),
+                        y: hi_i16(lp.0),
+                    };
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                    if g.contains(pt.x, pt.y) {
+                        return LRESULT(HTBOTTOMRIGHT as isize);
+                    }
+                }
+                return r;
+            }
         }
         WM_SYSCOMMAND => {
             // SC_KEYMENU (Alt / F10 without a native menu) would also beep or enter
@@ -1377,7 +1451,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let mut ps = PAINTSTRUCT::default();
             let _hdc = BeginPaint(hwnd, &mut ps);
             if !IsIconic(hwnd).as_bool() {
+                let r = ps.rcPaint;
+                PAINT_RECT.with(|c| {
+                    c.set(Some(Rect::new(
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                    )))
+                });
                 dispatch(id, Event::Paint);
+                PAINT_RECT.with(|c| c.set(None));
             }
             let _ = EndPaint(hwnd, &ps);
             return LRESULT(0);

@@ -23,3 +23,14 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 2] Dar pencerede sütunların toplamı genişliği aşarsa (800×469'da) sağdaki sütunlar kırpılır; yatay kaydırma yok (README sabit genişlik veriyor, kullanıcı sütunları daraltabilir — Faz 5).
 - [Faz 2] Properties ad sütunu 88 px (dolgu 0 6) sabit; "Bits per sample" üç noktayla kırpılır (§20.4 kontrol listesi kırpılan yerde üç nokta ister).
 - [Faz 2] Altın görüntü karşılaştırması: kanal farkı > 2 olan piksel oranı ≤ %0.05 (yazılım WIC hedefi deterministik; tolerans sürücü/yuvarlama farkları için).
+- [Faz 3] Giriş mimarisi: bütün etkileşim pencereden bağımsız `app::controller::Controller`'da (Model + UiState + Frame sahibi); olaylar `Effects` (kirli dikdörtgenler, yakalama, zamanlayıcılar, menüler, ipucu, platform komutları) döndürür, `gui.rs` yalnızca uygular — snapshot ve testler aynı kodu sürer (§20 "pencere ve snapshot aynı kod").
+- [Faz 3] Açılır menüler kendi popup pencerelerimiz (`WS_EX_NOACTIVATE`, topmost, ana pencereye ait): menü açıkken ana pencere fareyi yakalar (Win32 menü döngüsü gibi), koordinatlar istemci alanında tutulur ve çalışma alanına sığdırılır; alt menü gecikmesi `SPI_GETMENUSHOWDELAY`, tıklama/klavye anında açar (§23.5).
+- [Faz 3] Sağ tık: basışta satır seçili değilse seçilir, menü bırakınca imleç konumunda (sol üst köşe) açılır — Explorer davranışı.
+- [Faz 3] Seçili bir satıra değiştiricisiz basış çoklu seçimi bırakmada daraltır (Faz 5 sürüklemesi için); grup başlığına tıklama grubu seçer (Ctrl ekler), boş liste alanına tıklama seçimi temizler — Explorer davranışı.
+- [Faz 3] Klavye odağı sırası Tab ile liste → etkin toolbar butonları → order combo → liste; Esc ve fare tıklaması buton odağını bırakır. Ctrl+↑/↓ §6.1'de ses kısayolu olduğundan listede yalnız-odak hareketi Ctrl+PgUp/PgDn/Home/End ile yapılır.
+- [Faz 3] Space: type-to-find tamponu (1 sn) etkinken aramaya eklenir, değilse Pause (§6.1). Type-to-find sıralama sütununda (yoksa Title) katlanmış önek eşleşmesi yapar, odaktan sonraki satırdan başlar.
+- [Faz 3] Toolbar butonlarına ad ipucu (Stop, Play, …) eklendi: §7.3 ipucu stili, 500 ms — ikon-only Win32 toolbar varsayılanı (§23.5).
+- [Faz 3] Çalma bu fazda yalnızca model geçişi (durum, çalan öğe, kuyruk, order); ses motoru Faz 4'te aynı `app::playback` fonksiyonlarının arkasına bağlanır. Diyalog açan komutlar kendi fazlarına kadar `Effects.platform` üzerinden işlemsiz geçer.
+- [Faz 3] `WM_SYSCHAR` Alt+harf menü çubuğunu açar ve 0 döndürür (bip yok); Alt+Space sistem menüsü için `DefWindowProc`'a bırakılır.
+- [Faz 3] New playlist (şerit boşluğuna çift tık / Ctrl+N) sekme etkileşimi için şimdi uygulandı; yeniden adlandırma, kapatma, sekme/sütun sürükleme, sütun genişliği ve sıralama §15 kapsamında Faz 5'te.
+- [Faz 3] Altın görüntülere `a-light-menu-file` ve `a-dark-context` eklendi (mevcut 6 görüntü yeniden üretilmeden eşleşti).

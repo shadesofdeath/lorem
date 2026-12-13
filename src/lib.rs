@@ -8,11 +8,18 @@
 pub mod sys;
 
 pub mod app;
+pub mod art;
+pub mod audio;
 pub mod build_info;
 pub mod config;
 pub mod geom;
+pub mod integrations;
 pub mod library;
+pub mod lyrics;
+pub mod net;
 pub mod playlist;
+pub mod radio;
+pub mod tags;
 pub mod ui;
 pub mod util;
 

@@ -13,7 +13,7 @@ pub enum PlayStatus {
     Paused,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Order {
     #[default]
     Default,

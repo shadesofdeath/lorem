@@ -1,0 +1,357 @@
+//! Playback state transitions (§6.3): what Play / Pause / Stop / Next / Previous /
+//! Random do to the model. The audio engine executes the result; these functions
+//! only decide *what* plays.
+
+use super::model::{Model, NowPlaying, Order, PlayStatus};
+
+/// Small xorshift generator for Random / Shuffle (no external crates).
+#[derive(Clone, Debug)]
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Rng {
+        Rng(seed | 1)
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    /// Uniform index in `0..n` (`n > 0`).
+    pub fn below(&mut self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (self.next_u64() % n as u64) as usize
+        }
+    }
+}
+
+/// Starts item `i` of playlist `pl` from the beginning.
+pub fn play_item(m: &mut Model, pl: usize, i: usize) -> bool {
+    let Some(&id) = m.playlists.get(pl).and_then(|p| p.items.get(i)) else {
+        return false;
+    };
+    let Some(info) = m.store.get(id).cloned() else {
+        return false;
+    };
+    m.now = Some(NowPlaying {
+        playlist: Some(pl),
+        item: Some(i),
+        track: id,
+        duration_ms: info.duration_ms,
+        info,
+        position_ms: 0,
+        stream_title: None,
+    });
+    m.status = PlayStatus::Playing;
+    // A queued entry that starts playing leaves the queue.
+    m.queue.retain(|&(qp, qi)| !(qp == pl && qi == i));
+    if m.cursor_follows_playback {
+        if let Some(p) = m.playlists.get_mut(pl) {
+            p.click(i);
+        }
+    }
+    true
+}
+
+/// The row Play starts when nothing is paused: the focused row, else the first
+/// selected row, else the first row of the active playlist (§6.3).
+pub fn start_item(m: &Model) -> Option<(usize, usize)> {
+    let p = m.active_playlist()?;
+    if p.is_empty() {
+        return None;
+    }
+    let i = p.focus.or_else(|| p.first_selected()).unwrap_or(0);
+    Some((m.active, i.min(p.len() - 1)))
+}
+
+pub fn play(m: &mut Model) -> bool {
+    if m.status == PlayStatus::Paused && m.now.is_some() {
+        m.status = PlayStatus::Playing;
+        return true;
+    }
+    match start_item(m) {
+        Some((pl, i)) => play_item(m, pl, i),
+        None => false,
+    }
+}
+
+/// Pause toggles playing ⇄ paused (§6.3).
+pub fn pause(m: &mut Model) -> bool {
+    match m.status {
+        PlayStatus::Playing => {
+            m.status = PlayStatus::Paused;
+            true
+        }
+        PlayStatus::Paused => {
+            m.status = PlayStatus::Playing;
+            true
+        }
+        PlayStatus::Stopped => false,
+    }
+}
+
+pub fn play_pause(m: &mut Model) -> bool {
+    match m.status {
+        PlayStatus::Stopped => play(m),
+        _ => pause(m),
+    }
+}
+
+pub fn stop(m: &mut Model) -> bool {
+    if m.status == PlayStatus::Stopped && m.now.is_none() {
+        return false;
+    }
+    m.status = PlayStatus::Stopped;
+    m.now = None;
+    true
+}
+
+/// Playlist and item the transport buttons work relative to.
+fn current(m: &Model) -> Option<(usize, usize)> {
+    match &m.now {
+        Some(NowPlaying {
+            playlist: Some(pl),
+            item: Some(i),
+            ..
+        }) => Some((*pl, *i)),
+        _ => start_item(m),
+    }
+}
+
+/// Next item for the Next button (queue first, then the order mode).
+pub fn next_target(m: &Model, rng: &mut Rng) -> Option<(usize, usize)> {
+    if let Some(&q) = m.queue.first() {
+        return Some(q);
+    }
+    let (pl, i) = current(m)?;
+    let n = m.playlists.get(pl)?.len();
+    if n == 0 {
+        return None;
+    }
+    if m.now.is_none() {
+        return Some((pl, i));
+    }
+    match m.order {
+        Order::Shuffle => Some((pl, random_other(n, i, rng))),
+        Order::RepeatPlaylist => Some((pl, (i + 1) % n)),
+        Order::Default | Order::RepeatTrack => (i + 1 < n).then_some((pl, i + 1)),
+    }
+}
+
+/// Previous item for the Previous button.
+pub fn prev_target(m: &Model, rng: &mut Rng) -> Option<(usize, usize)> {
+    let (pl, i) = current(m)?;
+    let n = m.playlists.get(pl)?.len();
+    if n == 0 {
+        return None;
+    }
+    if m.now.is_none() {
+        return Some((pl, i));
+    }
+    match m.order {
+        Order::Shuffle => Some((pl, random_other(n, i, rng))),
+        Order::RepeatPlaylist => Some((pl, (i + n - 1) % n)),
+        Order::Default | Order::RepeatTrack => Some((pl, i.saturating_sub(1))),
+    }
+}
+
+fn random_other(n: usize, cur: usize, rng: &mut Rng) -> usize {
+    if n <= 1 {
+        return 0;
+    }
+    let k = rng.below(n - 1);
+    if k >= cur {
+        k + 1
+    } else {
+        k
+    }
+}
+
+pub fn next(m: &mut Model, rng: &mut Rng) -> bool {
+    match next_target(m, rng) {
+        Some((pl, i)) => play_item(m, pl, i),
+        None => stop(m),
+    }
+}
+
+pub fn previous(m: &mut Model, rng: &mut Rng) -> bool {
+    match prev_target(m, rng) {
+        Some((pl, i)) => play_item(m, pl, i),
+        None => false,
+    }
+}
+
+/// Random: a random row of the active playlist.
+pub fn random(m: &mut Model, rng: &mut Rng) -> bool {
+    let Some(p) = m.active_playlist() else {
+        return false;
+    };
+    if p.is_empty() {
+        return false;
+    }
+    let cur = m
+        .now
+        .as_ref()
+        .filter(|n| n.playlist == Some(m.active))
+        .and_then(|n| n.item)
+        .unwrap_or(usize::MAX);
+    let i = if cur < p.len() {
+        random_other(p.len(), cur, rng)
+    } else {
+        rng.below(p.len())
+    };
+    let pl = m.active;
+    play_item(m, pl, i)
+}
+
+/// Can the playing item be seeked (not stopped, not a stream, known length)?
+pub fn can_seek(m: &Model) -> bool {
+    m.status != PlayStatus::Stopped
+        && m.now
+            .as_ref()
+            .is_some_and(|n| n.duration_ms > 0 && !n.info.is_stream())
+}
+
+/// Seeks to a fraction of the playing item.
+pub fn seek_frac(m: &mut Model, frac: f32) -> bool {
+    if !can_seek(m) {
+        return false;
+    }
+    if let Some(n) = m.now.as_mut() {
+        n.position_ms = (n.duration_ms as f64 * frac.clamp(0.0, 1.0) as f64) as u64;
+    }
+    true
+}
+
+/// Seeks relative to the current position (Back / Forward 5 s).
+pub fn seek_by(m: &mut Model, delta_ms: i64) -> bool {
+    if !can_seek(m) {
+        return false;
+    }
+    if let Some(n) = m.now.as_mut() {
+        let p = n.position_ms as i64 + delta_ms;
+        n.position_ms = p.clamp(0, n.duration_ms as i64) as u64;
+    }
+    true
+}
+
+/// Volume in dB, clamped to −60…0 (−inf = muted).
+pub fn set_volume_db(m: &mut Model, db: f32) -> bool {
+    let v = if db == f32::NEG_INFINITY {
+        db
+    } else if db.is_nan() {
+        return false;
+    } else {
+        db.clamp(-60.0, 0.0)
+    };
+    if v == m.volume_db {
+        return false;
+    }
+    m.volume_db = v;
+    true
+}
+
+/// `Ctrl+Up/Down`: ±1 dB (from mute, up starts at −60 dB).
+pub fn volume_step(m: &mut Model, delta: f32) -> bool {
+    let cur = if m.volume_db == f32::NEG_INFINITY {
+        if delta < 0.0 {
+            return false;
+        }
+        -61.0
+    } else {
+        m.volume_db
+    };
+    set_volume_db(m, ((cur + delta) * 10.0).round() / 10.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn demo(status: PlayStatus) -> Model {
+        Model::demo(status)
+    }
+
+    #[test]
+    fn play_pause_stop_rules() {
+        let mut m = demo(PlayStatus::Stopped);
+        assert!(m.now.is_none());
+        // Play starts the focused row (Paper Boats, index 2).
+        assert!(play(&mut m));
+        assert_eq!(m.status, PlayStatus::Playing);
+        assert_eq!(m.now.as_ref().and_then(|n| n.item), Some(2));
+        assert!(pause(&mut m));
+        assert_eq!(m.status, PlayStatus::Paused);
+        // Play resumes when paused.
+        assert!(play(&mut m));
+        assert_eq!(m.status, PlayStatus::Playing);
+        assert_eq!(m.now.as_ref().map(|n| n.position_ms), Some(0));
+        assert!(stop(&mut m));
+        assert!(m.now.is_none());
+        assert!(!pause(&mut m));
+        assert!(play_pause(&mut m));
+        assert_eq!(m.status, PlayStatus::Playing);
+    }
+
+    #[test]
+    fn next_previous_and_orders() {
+        let mut rng = Rng::new(7);
+        let mut m = demo(PlayStatus::Playing);
+        assert_eq!(m.now.as_ref().and_then(|n| n.item), Some(0));
+        assert!(next(&mut m, &mut rng));
+        assert_eq!(m.now.as_ref().and_then(|n| n.item), Some(1));
+        assert!(previous(&mut m, &mut rng));
+        assert_eq!(m.now.as_ref().and_then(|n| n.item), Some(0));
+        // Default order stops after the last row; repeat playlist wraps.
+        let last = m.playlists[0].len() - 1;
+        play_item(&mut m, 0, last);
+        assert!(next(&mut m, &mut rng));
+        assert_eq!(m.status, PlayStatus::Stopped);
+        play_item(&mut m, 0, last);
+        m.order = Order::RepeatPlaylist;
+        next(&mut m, &mut rng);
+        assert_eq!(m.now.as_ref().and_then(|n| n.item), Some(0));
+        previous(&mut m, &mut rng);
+        assert_eq!(m.now.as_ref().and_then(|n| n.item), Some(last));
+        // The queue wins over the order.
+        m.queue.push((0, 5));
+        next(&mut m, &mut rng);
+        assert_eq!(m.now.as_ref().and_then(|n| n.item), Some(5));
+        assert!(m.queue.is_empty());
+        // Shuffle / Random never repeat the current row.
+        m.order = Order::Shuffle;
+        for _ in 0..50 {
+            let before = m.now.as_ref().and_then(|n| n.item);
+            next(&mut m, &mut rng);
+            assert_ne!(m.now.as_ref().and_then(|n| n.item), before);
+            let before = m.now.as_ref().and_then(|n| n.item);
+            random(&mut m, &mut rng);
+            assert_ne!(m.now.as_ref().and_then(|n| n.item), before);
+        }
+    }
+
+    #[test]
+    fn seeking_and_volume() {
+        let mut m = demo(PlayStatus::Playing);
+        assert!(seek_frac(&mut m, 0.5));
+        assert_eq!(m.now.as_ref().map(|n| n.position_ms), Some(148_000));
+        assert!(seek_by(&mut m, -200_000));
+        assert_eq!(m.now.as_ref().map(|n| n.position_ms), Some(0));
+        let mut s = demo(PlayStatus::Stopped);
+        assert!(!seek_frac(&mut s, 0.5));
+        assert!(volume_step(&mut m, 1.0));
+        assert!((m.volume_db - -1.9).abs() < 1e-4);
+        set_volume_db(&mut m, 0.0);
+        assert!(!volume_step(&mut m, 1.0));
+        set_volume_db(&mut m, f32::NEG_INFINITY);
+        assert!(volume_step(&mut m, 1.0));
+        assert!((m.volume_db - -60.0).abs() < 1e-4);
+    }
+}

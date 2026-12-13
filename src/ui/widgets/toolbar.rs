@@ -31,6 +31,8 @@ pub struct ToolbarView<'a> {
     pub combo_text: &'a str,
     pub combo_hover: bool,
     pub combo_open: bool,
+    /// Keyboard focus on the combo: `accent` border (§7.6).
+    pub combo_focus: bool,
     pub seek_frac: f32,
     pub seek: ThumbState,
     pub volume_frac: f32,
@@ -80,20 +82,30 @@ pub fn draw(cx: &Ctx, bar: Rect, l: &ToolbarLayout, v: &ToolbarView) {
     for s in [l.sep1, l.sep2, l.sep3] {
         cx.c.fill(s, t.line_toolbar);
     }
-    draw_combo(cx, l.combo, v.combo_text, v.combo_hover, v.combo_open);
+    draw_combo(
+        cx,
+        l.combo,
+        v.combo_text,
+        v.combo_hover,
+        v.combo_open,
+        v.combo_focus,
+    );
     draw_slider(cx, l.seek, v.seek_frac, v.seek);
     cx.icon(icons::VOLUME, l.volume_icon, t.icon);
     draw_slider(cx, l.volume, v.volume_frac, v.volume);
 }
 
 /// Combo box (§7.3: text inset 6, arrow 16×16 at right 3 / top 3, 1 px border).
-pub fn draw_combo(cx: &Ctx, r: Rect, text: &str, hover: bool, open: bool) {
+pub fn draw_combo(cx: &Ctx, r: Rect, text: &str, hover: bool, open: bool, focus: bool) {
     let t = cx.t;
-    let (bg, border) = if hover || open {
+    let (bg, mut border) = if hover || open {
         (t.control_hover_bg, t.control_hover_border)
     } else {
         (t.control_bg, t.control_border)
     };
+    if focus {
+        border = t.accent;
+    }
     cx.c.fill(r, bg);
     cx.c.frame(r, border, 1);
     let arrow = cx.px(16);

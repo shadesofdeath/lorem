@@ -1,0 +1,442 @@
+//! Command identities shared by menus, keyboard shortcuts, the toolbar,
+//! remote commands and the shortcut editor (§6.1, §17.1 `[shortcuts]`).
+
+use super::model::Order;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Cmd {
+    // File
+    Open,
+    AddFiles,
+    AddFolder,
+    AddLocation,
+    NewPlaylist,
+    LoadPlaylist,
+    SavePlaylist,
+    Preferences,
+    Exit,
+    // Edit
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    InvertSelection,
+    Remove,
+    Crop,
+    RemoveDead,
+    RemoveDuplicates,
+    SortArtist,
+    SortAlbum,
+    SortTitle,
+    SortTrackNumber,
+    SortPath,
+    SortRandomize,
+    SortReverse,
+    // View
+    LayoutClassic,
+    LayoutAdvanced,
+    ThemeSystem,
+    ThemeLight,
+    ThemeDark,
+    Lyrics,
+    StatusBar,
+    AlwaysOnTop,
+    // Playback
+    Play,
+    Pause,
+    PlayPause,
+    Stop,
+    Previous,
+    Next,
+    Random,
+    SetOrder(Order),
+    StopAfterCurrent,
+    CursorFollowsPlayback,
+    /// Playback speed in percent (75, 100, 125, 150).
+    Speed(u16),
+    SpeedCustom,
+    Equalizer,
+    OutputDefault,
+    /// Output device by index in the enumerated list.
+    OutputDevice(u16),
+    Exclusive,
+    SeekBack,
+    SeekForward,
+    // Library
+    LibrarySearch,
+    RadioBrowser,
+    Rescan,
+    ConfigureFolders,
+    RgScanTracks,
+    RgScanAlbums,
+    RgRemove,
+    AutoTrackNumber,
+    FormatFromFileName,
+    LyricsSearch,
+    LyricsSaveLrc,
+    LyricsEmbed,
+    LyricsEdit,
+    // Help
+    CheckUpdates,
+    About,
+    // Playlist rows / context menu
+    PlayFocused,
+    AddToQueue,
+    ShowInExplorer,
+    SendToNew,
+    /// Send the selection to playlist N.
+    SendTo(u16),
+    /// Rating 1–5, 0 = clear.
+    Rate(u8),
+    Properties,
+    // Tabs
+    RenamePlaylist,
+    ClosePlaylist,
+    NextTab,
+    PrevTab,
+    NewAutoplaylist,
+    DuplicatePlaylist,
+    SavePlaylistAs,
+    // Volume
+    VolumeUp,
+    VolumeDown,
+    // Columns
+    ToggleColumn(u8),
+    ResetColumns,
+    // Art panel
+    SaveCover,
+    CopyCover,
+    EmbedCover,
+    // Tray
+    ShowWindow,
+}
+
+/// Commands that can be bound to shortcuts, with their config ids (§17.1).
+pub const BINDABLE: &[(Cmd, &str)] = &[
+    (Cmd::Open, "file.open"),
+    (Cmd::AddFiles, "file.add_files"),
+    (Cmd::AddFolder, "file.add_folder"),
+    (Cmd::AddLocation, "file.add_location"),
+    (Cmd::NewPlaylist, "file.new_playlist"),
+    (Cmd::LoadPlaylist, "file.load_playlist"),
+    (Cmd::SavePlaylist, "file.save_playlist"),
+    (Cmd::Preferences, "file.preferences"),
+    (Cmd::Exit, "file.exit"),
+    (Cmd::Undo, "edit.undo"),
+    (Cmd::Redo, "edit.redo"),
+    (Cmd::Cut, "edit.cut"),
+    (Cmd::Copy, "edit.copy"),
+    (Cmd::Paste, "edit.paste"),
+    (Cmd::SelectAll, "edit.select_all"),
+    (Cmd::InvertSelection, "edit.invert_selection"),
+    (Cmd::Remove, "edit.remove"),
+    (Cmd::Crop, "edit.crop"),
+    (Cmd::RemoveDead, "edit.remove_dead"),
+    (Cmd::RemoveDuplicates, "edit.remove_duplicates"),
+    (Cmd::SortArtist, "edit.sort_artist"),
+    (Cmd::SortAlbum, "edit.sort_album"),
+    (Cmd::SortTitle, "edit.sort_title"),
+    (Cmd::SortTrackNumber, "edit.sort_tracknumber"),
+    (Cmd::SortPath, "edit.sort_path"),
+    (Cmd::SortRandomize, "edit.sort_randomize"),
+    (Cmd::SortReverse, "edit.sort_reverse"),
+    (Cmd::LayoutClassic, "view.layout_classic"),
+    (Cmd::LayoutAdvanced, "view.layout_advanced"),
+    (Cmd::ThemeSystem, "view.theme_system"),
+    (Cmd::ThemeLight, "view.theme_light"),
+    (Cmd::ThemeDark, "view.theme_dark"),
+    (Cmd::Lyrics, "view.lyrics"),
+    (Cmd::StatusBar, "view.status_bar"),
+    (Cmd::AlwaysOnTop, "view.always_on_top"),
+    (Cmd::Play, "playback.play"),
+    (Cmd::Pause, "playback.pause"),
+    (Cmd::PlayPause, "playback.playpause"),
+    (Cmd::Stop, "playback.stop"),
+    (Cmd::Previous, "playback.previous"),
+    (Cmd::Next, "playback.next"),
+    (Cmd::Random, "playback.random"),
+    (Cmd::SetOrder(Order::Default), "playback.order_default"),
+    (
+        Cmd::SetOrder(Order::RepeatPlaylist),
+        "playback.order_repeat_playlist",
+    ),
+    (
+        Cmd::SetOrder(Order::RepeatTrack),
+        "playback.order_repeat_track",
+    ),
+    (Cmd::SetOrder(Order::Shuffle), "playback.order_shuffle"),
+    (Cmd::StopAfterCurrent, "playback.stop_after_current"),
+    (Cmd::CursorFollowsPlayback, "playback.cursor_follows"),
+    (Cmd::Speed(75), "playback.speed_075"),
+    (Cmd::Speed(100), "playback.speed_100"),
+    (Cmd::Speed(125), "playback.speed_125"),
+    (Cmd::Speed(150), "playback.speed_150"),
+    (Cmd::Equalizer, "playback.equalizer"),
+    (Cmd::Exclusive, "playback.exclusive"),
+    (Cmd::SeekBack, "playback.seek_back"),
+    (Cmd::SeekForward, "playback.seek_forward"),
+    (Cmd::VolumeUp, "playback.volume_up"),
+    (Cmd::VolumeDown, "playback.volume_down"),
+    (Cmd::LibrarySearch, "library.search"),
+    (Cmd::RadioBrowser, "library.radio"),
+    (Cmd::Rescan, "library.rescan"),
+    (Cmd::ConfigureFolders, "library.configure"),
+    (Cmd::RgScanTracks, "library.rg_scan_tracks"),
+    (Cmd::RgScanAlbums, "library.rg_scan_albums"),
+    (Cmd::RgRemove, "library.rg_remove"),
+    (Cmd::AutoTrackNumber, "library.auto_track_number"),
+    (Cmd::FormatFromFileName, "library.format_from_file_name"),
+    (Cmd::LyricsSearch, "library.lyrics_search"),
+    (Cmd::LyricsSaveLrc, "library.lyrics_save"),
+    (Cmd::LyricsEmbed, "library.lyrics_embed"),
+    (Cmd::LyricsEdit, "library.lyrics_edit"),
+    (Cmd::CheckUpdates, "help.check_updates"),
+    (Cmd::About, "help.about"),
+    (Cmd::PlayFocused, "list.play_focused"),
+    (Cmd::AddToQueue, "list.add_to_queue"),
+    (Cmd::Properties, "list.properties"),
+    (Cmd::ShowInExplorer, "list.show_in_explorer"),
+    (Cmd::RenamePlaylist, "playlist.rename"),
+    (Cmd::ClosePlaylist, "playlist.close"),
+    (Cmd::NextTab, "playlist.next_tab"),
+    (Cmd::PrevTab, "playlist.prev_tab"),
+    (Cmd::Rate(1), "list.rate_1"),
+    (Cmd::Rate(2), "list.rate_2"),
+    (Cmd::Rate(3), "list.rate_3"),
+    (Cmd::Rate(4), "list.rate_4"),
+    (Cmd::Rate(5), "list.rate_5"),
+    (Cmd::Rate(0), "list.rate_clear"),
+];
+
+/// Default key bindings (§6.1). Global shortcuts default to none.
+pub const DEFAULT_SHORTCUTS: &[(&str, Cmd)] = &[
+    ("Ctrl+O", Cmd::Open),
+    ("Ctrl+U", Cmd::AddLocation),
+    ("Ctrl+N", Cmd::NewPlaylist),
+    ("Ctrl+S", Cmd::SavePlaylist),
+    ("Ctrl+P", Cmd::Preferences),
+    ("Ctrl+Z", Cmd::Undo),
+    ("Ctrl+Y", Cmd::Redo),
+    ("Ctrl+X", Cmd::Cut),
+    ("Ctrl+C", Cmd::Copy),
+    ("Ctrl+V", Cmd::Paste),
+    ("Ctrl+A", Cmd::SelectAll),
+    ("Del", Cmd::Remove),
+    ("Ctrl+L", Cmd::Lyrics),
+    ("Space", Cmd::Pause),
+    ("Ctrl+Left", Cmd::Previous),
+    ("Ctrl+Right", Cmd::Next),
+    ("Ctrl+E", Cmd::Equalizer),
+    ("Alt+Left", Cmd::SeekBack),
+    ("Alt+Right", Cmd::SeekForward),
+    ("Ctrl+F", Cmd::LibrarySearch),
+    ("Ctrl+R", Cmd::RadioBrowser),
+    ("Enter", Cmd::PlayFocused),
+    ("Ctrl+Q", Cmd::AddToQueue),
+    ("Alt+Enter", Cmd::Properties),
+    ("F2", Cmd::RenamePlaylist),
+    ("Ctrl+W", Cmd::ClosePlaylist),
+    ("Ctrl+Tab", Cmd::NextTab),
+    ("Ctrl+Shift+Tab", Cmd::PrevTab),
+    ("Ctrl+Up", Cmd::VolumeUp),
+    ("Ctrl+Down", Cmd::VolumeDown),
+    ("Ctrl+1", Cmd::Rate(1)),
+    ("Ctrl+2", Cmd::Rate(2)),
+    ("Ctrl+3", Cmd::Rate(3)),
+    ("Ctrl+4", Cmd::Rate(4)),
+    ("Ctrl+5", Cmd::Rate(5)),
+    ("Ctrl+0", Cmd::Rate(0)),
+];
+
+impl Cmd {
+    pub fn id(self) -> Option<&'static str> {
+        BINDABLE.iter().find(|(c, _)| *c == self).map(|(_, id)| *id)
+    }
+
+    pub fn from_id(id: &str) -> Option<Cmd> {
+        BINDABLE.iter().find(|(_, i)| *i == id).map(|(c, _)| *c)
+    }
+}
+
+/// A key chord: virtual key + modifiers.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Chord {
+    pub vk: u16,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+const NAMED_KEYS: &[(&str, u16)] = &[
+    ("Space", 0x20),
+    ("Enter", 0x0D),
+    ("Tab", 0x09),
+    ("Esc", 0x1B),
+    ("Backspace", 0x08),
+    ("Del", 0x2E),
+    ("Ins", 0x2D),
+    ("Home", 0x24),
+    ("End", 0x23),
+    ("PgUp", 0x21),
+    ("PgDn", 0x22),
+    ("Left", 0x25),
+    ("Up", 0x26),
+    ("Right", 0x27),
+    ("Down", 0x28),
+    ("Plus", 0xBB),
+    ("Minus", 0xBD),
+    ("MediaPlayPause", 0xB3),
+    ("MediaNext", 0xB0),
+    ("MediaPrev", 0xB1),
+    ("MediaStop", 0xB2),
+];
+
+impl Chord {
+    pub fn parse(s: &str) -> Option<Chord> {
+        let mut c = Chord {
+            vk: 0,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        };
+        for part in s.split('+').map(str::trim) {
+            match part.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => c.ctrl = true,
+                "shift" => c.shift = true,
+                "alt" => c.alt = true,
+                "" => return None,
+                _ => {
+                    c.vk = key_from_name(part)?;
+                }
+            }
+        }
+        if c.vk == 0 {
+            None
+        } else {
+            Some(c)
+        }
+    }
+
+    pub fn label(&self) -> String {
+        let mut s = String::new();
+        if self.ctrl {
+            s.push_str("Ctrl+");
+        }
+        if self.shift {
+            s.push_str("Shift+");
+        }
+        if self.alt {
+            s.push_str("Alt+");
+        }
+        s.push_str(&key_name(self.vk));
+        s
+    }
+}
+
+fn key_from_name(name: &str) -> Option<u16> {
+    if let Some((_, vk)) = NAMED_KEYS
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+    {
+        return Some(*vk);
+    }
+    let up = name.to_ascii_uppercase();
+    let b = up.as_bytes();
+    if b.len() == 1 && (b[0].is_ascii_uppercase() || b[0].is_ascii_digit()) {
+        return Some(b[0] as u16);
+    }
+    if let Some(n) = up.strip_prefix('F').and_then(|d| d.parse::<u16>().ok()) {
+        if (1..=24).contains(&n) {
+            return Some(0x70 + n - 1);
+        }
+    }
+    None
+}
+
+pub fn key_name(vk: u16) -> String {
+    if let Some((n, _)) = NAMED_KEYS.iter().find(|(_, v)| *v == vk) {
+        return n.to_string();
+    }
+    match vk {
+        0x30..=0x39 | 0x41..=0x5A => char::from(vk as u8).to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
+        _ => format!("#{vk}"),
+    }
+}
+
+/// Active key map: chord → command.
+#[derive(Clone, Debug, Default)]
+pub struct KeyMap {
+    pub bindings: Vec<(Chord, Cmd)>,
+    /// Global (system-wide) bindings registered with `RegisterHotKey`.
+    pub global: Vec<(Chord, Cmd)>,
+}
+
+impl KeyMap {
+    pub fn defaults() -> KeyMap {
+        KeyMap {
+            bindings: DEFAULT_SHORTCUTS
+                .iter()
+                .filter_map(|(k, c)| Chord::parse(k).map(|ch| (ch, *c)))
+                .collect(),
+            global: Vec::new(),
+        }
+    }
+
+    pub fn lookup(&self, ch: Chord) -> Option<Cmd> {
+        self.bindings
+            .iter()
+            .find(|(c, _)| *c == ch)
+            .map(|(_, cmd)| *cmd)
+    }
+
+    /// Shortcut label shown in menus (first binding of the command).
+    pub fn label_for(&self, cmd: Cmd) -> String {
+        self.bindings
+            .iter()
+            .find(|(_, c)| *c == cmd)
+            .map(|(ch, _)| ch.label())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chords() {
+        let c = Chord::parse("Ctrl+Shift+Tab");
+        assert_eq!(
+            c,
+            Some(Chord {
+                vk: 0x09,
+                ctrl: true,
+                shift: true,
+                alt: false
+            })
+        );
+        assert_eq!(c.map(|c| c.label()).as_deref(), Some("Ctrl+Shift+Tab"));
+        assert_eq!(Chord::parse("F2").map(|c| c.vk), Some(0x71));
+        assert_eq!(Chord::parse("Ctrl+O").map(|c| c.vk), Some(b'O' as u16));
+        assert_eq!(Chord::parse("Ctrl+"), None);
+        assert_eq!(Chord::parse("Bogus"), None);
+    }
+
+    #[test]
+    fn defaults_and_ids() {
+        let k = KeyMap::defaults();
+        assert_eq!(k.label_for(Cmd::Open), "Ctrl+O");
+        assert_eq!(k.label_for(Cmd::Pause), "Space");
+        assert_eq!(Cmd::Open.id(), Some("file.open"));
+        assert_eq!(Cmd::from_id("playback.playpause"), Some(Cmd::PlayPause));
+        assert_eq!(k.bindings.len(), DEFAULT_SHORTCUTS.len());
+        // Every bindable id is unique.
+        let mut ids: Vec<_> = BINDABLE.iter().map(|(_, i)| *i).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), BINDABLE.len());
+    }
+}

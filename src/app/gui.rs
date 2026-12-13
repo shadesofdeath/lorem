@@ -1,60 +1,136 @@
-//! The windowed application: owns the model, the UI state and the render target.
+//! The windowed application: owns the render targets and the popup windows,
+//! forwards window events to the [`Controller`] and applies its effects.
 
 use super::args::Args;
+use super::commands::Cmd;
+use super::controller::{Controller, Effects, Tooltip};
 use super::model::{Model, PlayStatus};
 use crate::config::Paths;
+use crate::geom::{px, Rect};
 use crate::log_error;
 use crate::sys::d2d::{DrawOutcome, Gfx, HwndTarget};
 use crate::sys::window::{self, Event, Show, WindowId, WindowKind, WindowSpec};
-use crate::ui::frame::Frame;
+use crate::ui::draw::{font, Ctx, W_REGULAR};
+use crate::ui::menu;
 use crate::ui::state::UiState;
 use crate::ui::theme::{SystemTheme, ThemeMode};
+
+/// A borderless popup window (menu level or tooltip).
+struct Popup {
+    win: WindowId,
+    target: Option<HwndTarget>,
+    /// Screen rectangle.
+    rect: Rect,
+    visible: bool,
+}
+
+impl Popup {
+    fn create(owner: WindowId) -> Option<Popup> {
+        let win = window::create(&WindowSpec {
+            kind: WindowKind::Popup { transparent: false },
+            title: "",
+            owner: Some(owner),
+            client_size: (1, 1),
+            min_client: (0, 0),
+            popup_rect: Some(Rect::new(0, 0, 1, 1)),
+        })
+        .map_err(|e| log_error!("popup creation failed: {e}"))
+        .ok()?;
+        Some(Popup {
+            win,
+            target: None,
+            rect: Rect::default(),
+            visible: false,
+        })
+    }
+
+    fn place(&mut self, r: Rect) {
+        if self.rect != r || !self.visible {
+            self.win.set_popup_rect(r, true);
+            if let Some(t) = &self.target {
+                t.resize(r.w, r.h);
+            }
+            self.rect = r;
+            self.visible = true;
+        }
+        self.win.invalidate();
+    }
+
+    fn hide(&mut self) {
+        if self.visible {
+            self.win.show(Show::Hide);
+            self.visible = false;
+        }
+    }
+}
 
 pub struct Gui {
     pub gfx: Gfx,
     pub main: WindowId,
     target: Option<HwndTarget>,
     software: bool,
-    pub m: Model,
-    pub u: UiState,
-    pub frame: Frame,
-    pub size: (i32, i32),
+    pub ctl: Controller,
+    popups: Vec<Popup>,
+    tip: Option<Popup>,
+    tip_text: Option<Tooltip>,
 }
 
 impl Gui {
-    fn measure_frame(&mut self) {
-        let s = self.u.scale;
-        let gfx = &self.gfx;
-        let measure = |t: &str, w: u16| gfx.measure(t, crate::ui::draw::font(s, w));
-        self.u.prepare(&self.m);
-        self.frame =
-            crate::ui::frame::compute(&self.m, &self.u, self.size.0, self.size.1, &measure);
-    }
-
     fn refresh_art(&mut self) {
-        self.u.art = crate::ui::snapshot::art_image(&self.gfx, &self.m, &self.frame);
+        self.ctl.u.art = crate::ui::snapshot::art_image(&self.gfx, &self.ctl.m, &self.ctl.f);
     }
 
-    pub fn relayout(&mut self) {
-        self.measure_frame();
+    /// Client origin in screen pixels.
+    fn origin(&self) -> (i32, i32) {
+        self.main.client_to_screen(0, 0)
+    }
+
+    /// Menus stay inside the work area of the window's monitor.
+    fn update_menu_bounds(&mut self) {
+        let wr = self.main.window_rect();
+        let work = window::work_area_at(wr.x + wr.w / 2, wr.y + wr.h / 2);
+        let (ox, oy) = self.origin();
+        self.ctl.menu_bounds = Some(work.offset(-ox, -oy));
+    }
+
+    fn relayout(&mut self, w: i32, h: i32) {
+        self.ctl.layout(&self.gfx, w, h);
         self.refresh_art();
+        self.update_grip();
         self.main.invalidate();
+    }
+
+    fn update_grip(&self) {
+        let grip = match (&self.ctl.f.status, self.ctl.u.maximized) {
+            (Some(sl), false) => sl.grip,
+            _ => Rect::default(),
+        };
+        self.main.set_grip_rect(grip);
     }
 
     fn apply_theme(&mut self) {
-        self.u.system = SystemTheme::read();
-        let mode = self.u.theme_mode;
-        self.u.set_theme(mode);
-        self.main
-            .set_titlebar_theme(self.u.t.dark, Some(self.u.t.caption));
+        self.ctl.u.system = SystemTheme::read();
+        let mode = self.ctl.u.theme_mode;
+        self.ctl.u.set_theme(mode);
+        self.apply_titlebar();
+        self.refresh_art();
         self.main.invalidate();
+        for p in &self.popups {
+            p.win.invalidate();
+        }
+    }
+
+    fn apply_titlebar(&self) {
+        let t = &self.ctl.u.t;
+        self.main.set_titlebar_theme(t.dark, Some(t.caption));
     }
 
     fn set_scale(&mut self, scale: f32) {
-        if (scale - self.u.scale).abs() > f32::EPSILON {
+        if (scale - self.ctl.u.scale).abs() > f32::EPSILON {
+            self.ctl.close_menu();
             self.gfx.clear_fonts();
-            self.u.set_scale(scale);
-            self.u.invalidate_lists();
+            self.ctl.u.set_scale(scale);
+            self.ctl.u.invalidate_lists();
         }
     }
 
@@ -68,21 +144,233 @@ impl Gui {
         let Some(target) = &self.target else {
             return;
         };
-        let (m, u, f) = (&self.m, &self.u, &self.frame);
-        if target.draw(&self.gfx, |c| crate::ui::paint::paint_main(c, m, u, f))
-            == DrawOutcome::Recreate
-        {
+        let clip = window::paint_rect().filter(|r| !r.is_empty());
+        let (m, u, f) = (&self.ctl.m, &self.ctl.u, &self.ctl.f);
+        let outcome = target.draw(&self.gfx, |c| {
+            if let Some(r) = clip {
+                c.push_clip(r);
+            }
+            crate::ui::paint::paint_main(c, m, u, f);
+            if clip.is_some() {
+                c.pop_clip();
+            }
+        });
+        if outcome == DrawOutcome::Recreate {
             self.target = None;
             self.main.invalidate();
         }
     }
 
-    fn update_title(&self) {
-        self.main.set_title(&crate::ui::fmt::window_title(&self.m));
+    fn paint_popup(&mut self, idx: usize) {
+        let Gui {
+            gfx,
+            ctl,
+            popups,
+            software,
+            ..
+        } = self;
+        let Some(om) = &ctl.menu else {
+            return;
+        };
+        let Some(level) = om.stack.levels.get(idx) else {
+            return;
+        };
+        let Some(p) = popups.get_mut(idx) else {
+            return;
+        };
+        if p.target.is_none() {
+            p.target = gfx.hwnd_target(p.win, *software).ok();
+        }
+        let Some(t) = &p.target else {
+            return;
+        };
+        let r = level.layout.rect;
+        let local = level.layout.translated(-r.x, -r.y);
+        let underline = om.stack.keyboard || ctl.u.mnemonics;
+        let (tokens, scale) = (&ctl.u.t, ctl.u.scale);
+        if t.draw(gfx, |c| {
+            let cx = Ctx::new(c, tokens, scale);
+            menu::draw(&cx, &level.menu, &local, level.hot, underline);
+        }) == DrawOutcome::Recreate
+        {
+            p.target = None;
+            p.win.invalidate();
+        }
     }
 
-    fn on_event(&mut self, ev: Event) -> Option<isize> {
-        match ev {
+    fn paint_tip(&mut self) {
+        let Gui {
+            gfx,
+            ctl,
+            tip,
+            tip_text,
+            software,
+            ..
+        } = self;
+        let (Some(p), Some(tt)) = (tip.as_mut(), tip_text.as_ref()) else {
+            return;
+        };
+        if p.target.is_none() {
+            p.target = gfx.hwnd_target(p.win, *software).ok();
+        }
+        let Some(t) = &p.target else {
+            return;
+        };
+        let s = ctl.u.scale;
+        let tokens = &ctl.u.t;
+        let r = Rect::new(0, 0, p.rect.w, p.rect.h);
+        if t.draw(gfx, |c| {
+            let cx = Ctx::new(c, tokens, s);
+            c.fill(r, tokens.menu_bg);
+            c.frame(r, tokens.menu_border, 1);
+            let inner = r.inset(1, px(6, s) + 1, 1, px(6, s) + 1);
+            cx.text(&tt.text, inner, tokens.text);
+        }) == DrawOutcome::Recreate
+        {
+            p.target = None;
+            p.win.invalidate();
+        }
+    }
+
+    fn sync_popups(&mut self) {
+        let (ox, oy) = self.origin();
+        let rects: Vec<Rect> = self
+            .ctl
+            .menu
+            .as_ref()
+            .map(|om| {
+                om.stack
+                    .levels
+                    .iter()
+                    .map(|l| l.layout.rect.offset(ox, oy))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (i, r) in rects.iter().enumerate() {
+            if self.popups.len() <= i {
+                match Popup::create(self.main) {
+                    Some(p) => self.popups.push(p),
+                    None => break,
+                }
+            }
+            if let Some(p) = self.popups.get_mut(i) {
+                p.place(*r);
+            }
+        }
+        for p in self.popups.iter_mut().skip(rects.len()) {
+            p.hide();
+        }
+    }
+
+    fn set_tooltip(&mut self, t: Option<Tooltip>) {
+        let Some(t) = t else {
+            if let Some(p) = self.tip.as_mut() {
+                p.hide();
+            }
+            self.tip_text = None;
+            return;
+        };
+        if self.tip.is_none() {
+            self.tip = Popup::create(self.main);
+        }
+        let s = self.ctl.u.scale;
+        let tw = self.gfx.measure(&t.text, font(s, W_REGULAR)).ceil() as i32;
+        let w = tw + 2 * px(6, s) + 2;
+        let h = px(16, s) + 2 * px(4, s) + 2;
+        let (ox, oy) = self.origin();
+        let mut r = Rect::new(t.x + ox, t.y + oy, w, h);
+        let work = window::work_area_at(r.x, r.y);
+        if r.right() > work.right() {
+            r.x = (work.right() - w).max(work.x);
+        }
+        if r.bottom() > work.bottom() {
+            r.y = (r.y - h - px(24, s)).max(work.y);
+        }
+        self.tip_text = Some(t);
+        if let Some(p) = self.tip.as_mut() {
+            p.place(r);
+        }
+    }
+
+    fn update_title(&self) {
+        self.main
+            .set_title(&crate::ui::fmt::window_title(&self.ctl.m));
+    }
+
+    fn platform(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Exit => self.main.destroy(),
+            Cmd::AlwaysOnTop => self.main.set_topmost(self.ctl.env.always_on_top),
+            Cmd::ThemeSystem | Cmd::ThemeLight | Cmd::ThemeDark => {
+                self.apply_titlebar();
+                for p in &self.popups {
+                    p.win.invalidate();
+                }
+            }
+            // Later phases: dialogs, shell, clipboard, playlist persistence …
+            _ => {}
+        }
+    }
+
+    fn apply(&mut self) {
+        let fx: Effects = self.ctl.take_effects();
+        if fx.relayout {
+            self.update_grip();
+        }
+        if fx.art {
+            self.refresh_art();
+            if let Some(a) = &self.ctl.f.a {
+                self.main.invalidate_rect(a.art);
+            }
+        }
+        if fx.title {
+            self.update_title();
+        }
+        if fx.redraw_all {
+            self.main.invalidate();
+        } else {
+            for r in &fx.dirty {
+                self.main.invalidate_rect(*r);
+            }
+        }
+        match fx.capture {
+            Some(true) if !self.main.has_capture() => self.main.set_capture(),
+            Some(false) if self.main.has_capture() => WindowId::release_capture(),
+            _ => {}
+        }
+        if let Some(c) = fx.cursor {
+            self.main.set_cursor(c);
+        }
+        for (id, t) in &fx.timers {
+            match t {
+                Some(ms) => self.main.set_timer(*id, *ms),
+                None => self.main.kill_timer(*id),
+            }
+        }
+        if fx.menus {
+            self.sync_popups();
+        }
+        if let Some(t) = fx.tooltip {
+            self.set_tooltip(t);
+        }
+        for cmd in fx.platform {
+            self.platform(cmd);
+        }
+    }
+
+    fn on_event(&mut self, id: WindowId, ev: Event) -> Option<isize> {
+        if id != self.main {
+            if let Event::Paint = ev {
+                if let Some(i) = self.popups.iter().position(|p| p.win == id) {
+                    self.paint_popup(i);
+                } else if self.tip.as_ref().is_some_and(|p| p.win == id) {
+                    self.paint_tip();
+                }
+                return Some(0);
+            }
+            return None;
+        }
+        let r = match ev {
             Event::Paint => {
                 self.paint();
                 Some(0)
@@ -93,25 +381,97 @@ impl Gui {
                 minimized,
                 maximized,
             } => {
-                if minimized {
-                    return None;
+                self.ctl.close_menu();
+                if !minimized {
+                    self.ctl.u.maximized = maximized;
+                    if let Some(t) = &self.target {
+                        t.resize(w, h);
+                    }
+                    self.update_menu_bounds();
+                    self.relayout(w, h);
                 }
-                self.size = (w, h);
-                self.u.maximized = maximized;
-                if let Some(t) = &self.target {
-                    t.resize(w, h);
-                }
-                self.relayout();
+                None
+            }
+            Event::Moved => {
+                self.update_menu_bounds();
                 None
             }
             Event::DpiChanged { dpi } => {
                 self.set_scale(dpi as f32 / 96.0);
                 None
             }
+            Event::MouseMove { x, y, mods } => {
+                self.ctl.mouse_move(&self.gfx, x, y, mods);
+                Some(0)
+            }
+            Event::MouseLeave => {
+                self.ctl.mouse_leave();
+                Some(0)
+            }
+            Event::MouseDown {
+                button,
+                x,
+                y,
+                mods,
+                double,
+            } => {
+                self.main.focus();
+                self.ctl.mouse_down(&self.gfx, button, x, y, mods, double);
+                Some(0)
+            }
+            Event::MouseUp { button, x, y, mods } => {
+                self.ctl.mouse_up(&self.gfx, button, x, y, mods);
+                Some(0)
+            }
+            Event::Wheel { delta, x, y, mods } => {
+                self.ctl.wheel(&self.gfx, delta, x, y, mods);
+                Some(0)
+            }
+            Event::KeyDown {
+                vk, mods, repeat, ..
+            } => {
+                self.ctl.key_down(&self.gfx, vk, mods, repeat);
+                // DefWindowProc still sees system keys (Alt+F4, Alt+Space).
+                None
+            }
+            Event::KeyUp { vk, .. } => {
+                self.ctl.key_up(&self.gfx, vk);
+                None
+            }
+            Event::Char(c) => {
+                self.ctl.char(&self.gfx, c);
+                Some(0)
+            }
+            Event::SysChar(c) => {
+                self.ctl.sys_char(&self.gfx, c);
+                Some(0)
+            }
+            Event::SetFocus => {
+                self.ctl.focus_changed(true);
+                None
+            }
+            Event::KillFocus => {
+                self.ctl.focus_changed(false);
+                None
+            }
+            Event::Activate(false) | Event::ActivateApp(false) | Event::CancelMode => {
+                self.ctl.close_menu();
+                None
+            }
+            Event::CaptureLost => {
+                self.ctl.capture_lost();
+                None
+            }
+            Event::Timer(t) => {
+                self.ctl.timer(&self.gfx, t);
+                Some(0)
+            }
             Event::SettingChange(s) => {
                 if s == "ImmersiveColorSet" || s.is_empty() {
                     self.apply_theme();
                 }
+                self.ctl.menu_delay_ms = window::menu_show_delay_ms();
+                self.ctl.wheel_lines = window::wheel_scroll_lines();
                 None
             }
             Event::ThemeChanged => {
@@ -123,7 +483,9 @@ impl Gui {
                 None
             }
             _ => None,
-        }
+        };
+        self.apply();
+        r
     }
 }
 
@@ -158,25 +520,25 @@ pub fn run(args: &Args, _paths: &Paths) -> i32 {
     let mut u = UiState::new(ThemeMode::System, SystemTheme::read());
     u.set_scale(main.scale());
     let software = matches!(args.render.as_deref(), Some("software"));
+    let mut ctl = Controller::new(m, u);
+    ctl.menu_delay_ms = window::menu_show_delay_ms();
+    ctl.wheel_lines = window::wheel_scroll_lines();
     let mut gui = Gui {
         gfx,
         main,
         target: None,
         software,
-        m,
-        u,
-        frame: Frame::default(),
-        size: main.client_size(),
+        ctl,
+        popups: Vec::new(),
+        tip: None,
+        tip_text: None,
     };
     gui.apply_theme();
-    gui.relayout();
+    let (w, h) = main.client_size();
+    gui.update_menu_bounds();
+    gui.relayout(w, h);
     gui.update_title();
-    window::set_dispatcher(Box::new(move |id, ev| {
-        if id != gui.main {
-            return None;
-        }
-        gui.on_event(ev)
-    }));
+    window::set_dispatcher(Box::new(move |id, ev| gui.on_event(id, ev)));
     main.show(Show::Normal);
     let code = window::run_message_loop();
     window::clear_dispatcher();

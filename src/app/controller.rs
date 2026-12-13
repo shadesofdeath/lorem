@@ -1,0 +1,1983 @@
+//! Input controller of the main window: mouse, keyboard, menus, drags and
+//! commands. It does not touch Win32 windows: the window layer forwards events
+//! and applies the returned [`Effects`]; tests and the snapshot renderer drive
+//! the very same code paths.
+
+use super::commands::{Chord, Cmd, KeyMap};
+use super::menus::{self, MenuEnv};
+use super::model::{Model, PlayStatus};
+use super::playback::{self, Rng};
+use crate::audio::dsp::gain;
+use crate::geom::{px, Rect};
+use crate::playlist::groups::RowAt;
+use crate::sys::d2d::Gfx;
+use crate::sys::window::{CursorKind, Mods, MouseButton};
+use crate::ui::draw::font;
+use crate::ui::frame::{self, Frame};
+use crate::ui::hit::{Button, Hit, BUTTONS};
+use crate::ui::hittest::{hit_test, scroll_thumb};
+use crate::ui::layout;
+use crate::ui::layout_a;
+use crate::ui::menu::{self, Anchor, Menu, Outcome, Stack};
+use crate::ui::paint::button_enabled;
+use crate::ui::state::{Pane, UiState};
+use crate::ui::theme::ThemeMode;
+use crate::ui::widgets::{listview, menubar, props};
+
+pub const TIMER_MENU: usize = 1;
+pub const TIMER_TOOLTIP: usize = 2;
+pub const TIMER_REPEAT: usize = 3;
+pub const TIMER_MESSAGE: usize = 4;
+
+/// Tooltip delay (§7.3).
+pub const TOOLTIP_DELAY_MS: u32 = 500;
+/// Type-to-find buffer lifetime (§15).
+pub const FIND_TIMEOUT_MS: u64 = 1000;
+/// Status bar message lifetime (§23.7).
+pub const MESSAGE_MS: u64 = 5000;
+const REPEAT_FIRST_MS: u32 = 300;
+const REPEAT_NEXT_MS: u32 = 50;
+
+const VK_TAB: u32 = 0x09;
+const VK_RETURN: u32 = 0x0D;
+const VK_SHIFT: u32 = 0x10;
+const VK_CONTROL: u32 = 0x11;
+const VK_MENU: u32 = 0x12;
+const VK_ESCAPE: u32 = 0x1B;
+const VK_SPACE: u32 = 0x20;
+const VK_PRIOR: u32 = 0x21;
+const VK_NEXT: u32 = 0x22;
+const VK_END: u32 = 0x23;
+const VK_HOME: u32 = 0x24;
+const VK_LEFT: u32 = 0x25;
+const VK_UP: u32 = 0x26;
+const VK_RIGHT: u32 = 0x27;
+const VK_DOWN: u32 = 0x28;
+const VK_APPS: u32 = 0x5D;
+const VK_F4: u32 = 0x73;
+const VK_F10: u32 = 0x79;
+
+/// Commands of the six toolbar buttons.
+pub const BUTTON_CMDS: [Cmd; 6] = [
+    Cmd::Stop,
+    Cmd::Play,
+    Cmd::Pause,
+    Cmd::Previous,
+    Cmd::Next,
+    Cmd::Random,
+];
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MenuSource {
+    MenuBar(usize),
+    Combo,
+    Row,
+    Tab(Option<usize>),
+    Header,
+    Art,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenMenu {
+    pub source: MenuSource,
+    pub stack: Stack,
+}
+
+/// Tooltip text and its top-left corner in client pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tooltip {
+    pub text: String,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// What the window layer has to do after an event.
+#[derive(Debug, Default)]
+pub struct Effects {
+    /// Regions to repaint (client pixels).
+    pub dirty: Vec<Rect>,
+    pub redraw_all: bool,
+    /// The frame geometry changed.
+    pub relayout: bool,
+    /// The album art panel may show another image (or size).
+    pub art: bool,
+    pub title: bool,
+    pub capture: Option<bool>,
+    pub cursor: Option<CursorKind>,
+    /// Popup menus opened, closed, moved or changed their hot item.
+    pub menus: bool,
+    /// Timers to start (`Some(ms)`) or stop (`None`).
+    pub timers: Vec<(usize, Option<u32>)>,
+    /// Commands the window layer carries out (dialogs, shell, clipboard, exit…).
+    pub platform: Vec<Cmd>,
+    /// Show (`Some(Some)`) or hide (`Some(None)`) the tooltip.
+    pub tooltip: Option<Option<Tooltip>>,
+}
+
+/// State the menus show that lives outside the model.
+#[derive(Clone, Debug, Default)]
+pub struct Env {
+    pub always_on_top: bool,
+    pub exclusive: bool,
+    pub lyrics_visible: bool,
+    pub devices: Vec<String>,
+    pub device: Option<usize>,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Drag {
+    None,
+    VSplit {
+        grab: i32,
+    },
+    HSplit {
+        grab: i32,
+    },
+    Thumb {
+        grab: i32,
+    },
+    Track {
+        dir: i32,
+    },
+    Seek,
+    Volume,
+    Button(usize),
+    /// Left press on a row; `deferred`: the press hit a selected row, so the
+    /// selection collapses to it on release (Explorer behaviour).
+    Row {
+        index: usize,
+        deferred: bool,
+    },
+    /// Press that opened a menu (menu bar, combo): releasing on an item invokes it.
+    MenuPress,
+}
+
+pub struct Controller {
+    pub m: Model,
+    pub u: UiState,
+    pub f: Frame,
+    pub keys: KeyMap,
+    pub menu: Option<OpenMenu>,
+    /// Area menus must stay inside (client coordinates); `None` = the client area.
+    pub menu_bounds: Option<Rect>,
+    pub env: Env,
+    pub menu_delay_ms: u32,
+    /// Wheel lines per notch (`u32::MAX` = page).
+    pub wheel_lines: u32,
+    pub fx: Effects,
+    pub clock: fn() -> u64,
+    drag: Drag,
+    find: String,
+    find_at: u64,
+    alt_pending: bool,
+    mouse: (i32, i32),
+    wheel_rest: i32,
+    context_tab: Option<usize>,
+    rng: Rng,
+    tooltip_on: bool,
+}
+
+fn default_clock() -> u64 {
+    crate::sys::time::ticks_ms()
+}
+
+impl Controller {
+    pub fn new(m: Model, u: UiState) -> Controller {
+        let seed = crate::sys::time::unix_now() as u64 ^ 0x9E37_79B9_7F4A_7C15;
+        Controller {
+            m,
+            u,
+            f: Frame::default(),
+            keys: KeyMap::defaults(),
+            menu: None,
+            menu_bounds: None,
+            env: Env::default(),
+            menu_delay_ms: 400,
+            wheel_lines: 3,
+            fx: Effects::default(),
+            clock: default_clock,
+            drag: Drag::None,
+            find: String::new(),
+            find_at: 0,
+            alt_pending: false,
+            mouse: (-1, -1),
+            wheel_rest: 0,
+            context_tab: None,
+            rng: Rng::new(seed),
+            tooltip_on: false,
+        }
+    }
+
+    pub fn take_effects(&mut self) -> Effects {
+        std::mem::take(&mut self.fx)
+    }
+
+    // ----- geometry -------------------------------------------------------
+
+    pub fn layout(&mut self, gfx: &Gfx, w: i32, h: i32) {
+        let s = self.u.scale;
+        self.u.prepare(&self.m);
+        let measure = |t: &str, wt: u16| gfx.measure(t, font(s, wt));
+        self.f = frame::compute(&self.m, &self.u, w, h, &measure);
+        self.clamp_scroll();
+    }
+
+    fn relayout(&mut self, gfx: &Gfx) {
+        let (w, h) = (self.f.w, self.f.h);
+        self.layout(gfx, w, h);
+        self.fx.relayout = true;
+    }
+
+    fn bounds(&self) -> Rect {
+        self.menu_bounds
+            .unwrap_or_else(|| Rect::new(0, 0, self.f.w, self.f.h))
+    }
+
+    fn redraw_all(&mut self) {
+        self.fx.redraw_all = true;
+    }
+
+    fn dirty(&mut self, r: Rect) {
+        if !r.is_empty() {
+            self.fx.dirty.push(r);
+        }
+    }
+
+    fn dirty_hit(&mut self, h: Hit) {
+        if let Some(r) = self.hit_rect(h) {
+            self.dirty(r);
+        }
+    }
+
+    fn dirty_side(&mut self) {
+        if let Some(a) = &self.f.a {
+            let side = a.side;
+            self.dirty(side);
+        }
+    }
+
+    fn dirty_status(&mut self) {
+        if let Some(r) = self.f.chrome.status {
+            self.dirty(r);
+        }
+    }
+
+    fn dirty_toolbar(&mut self) {
+        self.dirty(self.f.chrome.toolbar);
+    }
+
+    fn dirty_menubar(&mut self) {
+        self.dirty(self.f.chrome.menubar);
+    }
+
+    fn row_rect(&self, i: usize) -> Option<Rect> {
+        let p = self.m.active_playlist()?;
+        let cache = self.u.lists.get(self.m.active)?;
+        let y = cache.groups.item_y(i)? as i64 - p.scroll_y.max(0);
+        let rh = cache.groups.row_h as i64;
+        let top = self.f.rows.y as i64 + y;
+        if top + rh <= self.f.rows.y as i64 || top >= self.f.rows.bottom() as i64 {
+            return None;
+        }
+        Some(Rect::new(self.f.rows.x, top as i32, self.f.rows.w, rh as i32).intersect(&self.f.rows))
+    }
+
+    fn hit_rect(&self, h: Hit) -> Option<Rect> {
+        let tb = &self.f.toolbar;
+        match h {
+            Hit::MenuBar(i) => self.f.menu_items.get(i).copied(),
+            Hit::Button(i) => tb.buttons.get(i).copied(),
+            Hit::Combo => Some(tb.combo),
+            Hit::Seek => Some(tb.seek),
+            Hit::Volume => Some(tb.volume),
+            Hit::Tab(_) | Hit::TabStrip => Some(self.f.tab_strip),
+            Hit::HeaderCell(_) | Hit::HeaderDivider(_) => Some(self.f.header),
+            Hit::Row(i) => self.row_rect(i),
+            Hit::ScrollThumb | Hit::ScrollTrack => Some(self.f.scrollbar),
+            _ => None,
+        }
+    }
+
+    // ----- scrolling ------------------------------------------------------
+
+    fn content_height(&self) -> u64 {
+        self.u
+            .lists
+            .get(self.m.active)
+            .map(|c| c.groups.total_height())
+            .unwrap_or(0)
+    }
+
+    pub fn max_scroll(&self) -> i64 {
+        (self.content_height() as i64 - self.f.rows.h.max(0) as i64).max(0)
+    }
+
+    fn clamp_scroll(&mut self) {
+        let max = self.max_scroll();
+        if let Some(p) = self.m.active_playlist_mut() {
+            p.scroll_y = p.scroll_y.clamp(0, max);
+        }
+    }
+
+    fn set_scroll(&mut self, y: i64) -> bool {
+        let max = self.max_scroll();
+        let y = y.clamp(0, max);
+        let changed = match self.m.active_playlist_mut() {
+            Some(p) if p.scroll_y != y => {
+                p.scroll_y = y;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            self.dirty(self.f.rows);
+            self.dirty(self.f.scrollbar);
+        }
+        changed
+    }
+
+    fn scroll_by(&mut self, dy: i64) -> bool {
+        let cur = self.m.active_playlist().map(|p| p.scroll_y).unwrap_or(0);
+        self.set_scroll(cur + dy)
+    }
+
+    /// Scrolls so that item `i` (and its group header, for a group's first
+    /// item) is fully visible.
+    fn ensure_visible(&mut self, i: usize) {
+        let Some(cache) = self.u.lists.get(self.m.active) else {
+            return;
+        };
+        let g = &cache.groups;
+        let Some(y) = g.item_y(i) else {
+            return;
+        };
+        let first_of_group = g
+            .group_of(i)
+            .and_then(|k| g.spans.get(k))
+            .is_some_and(|s| s.first as usize == i);
+        let top = if first_of_group {
+            y.saturating_sub(g.header_h as u64)
+        } else {
+            y
+        } as i64;
+        let bottom = (y + g.row_h as u64) as i64;
+        let view = self.f.rows.h.max(0) as i64;
+        let cur = self.m.active_playlist().map(|p| p.scroll_y).unwrap_or(0);
+        if top < cur {
+            self.set_scroll(top);
+        } else if bottom > cur + view {
+            self.set_scroll(bottom - view);
+        }
+    }
+
+    fn page(&mut self, dir: i32) {
+        let view = self.f.rows.h.max(0) as i64;
+        let row = self
+            .u
+            .lists
+            .get(self.m.active)
+            .map(|c| c.groups.row_h as i64)
+            .unwrap_or(19);
+        self.scroll_by(dir as i64 * (view - row).max(row));
+    }
+
+    // ----- hover / tooltip ------------------------------------------------
+
+    fn cursor_for(h: Hit) -> CursorKind {
+        match h {
+            Hit::VSplit | Hit::RightSplit => CursorKind::SizeWE,
+            Hit::HSplit => CursorKind::SizeNS,
+            _ => CursorKind::Arrow,
+        }
+    }
+
+    fn set_hover(&mut self, h: Hit) {
+        if h == self.u.hover {
+            return;
+        }
+        let old = self.u.hover;
+        self.dirty_hit(old);
+        self.dirty_hit(h);
+        // The menu bar shows hover only without keyboard mode.
+        self.u.hover = h;
+        if self.drag == Drag::None {
+            self.fx.cursor = Some(Self::cursor_for(h));
+        }
+        self.hide_tooltip();
+        if self.tooltip_text(h).is_some() {
+            self.fx.timers.push((TIMER_TOOLTIP, Some(TOOLTIP_DELAY_MS)));
+        } else {
+            self.fx.timers.push((TIMER_TOOLTIP, None));
+        }
+    }
+
+    fn tooltip_text(&self, h: Hit) -> Option<String> {
+        match h {
+            Hit::Volume | Hit::VolumeIcon => Some(gain::format_volume_tooltip(self.m.volume_db)),
+            Hit::Button(i) => BUTTONS.get(i).map(|b| {
+                match b {
+                    Button::Stop => "Stop",
+                    Button::Play => "Play",
+                    Button::Pause => "Pause",
+                    Button::Previous => "Previous",
+                    Button::Next => "Next",
+                    Button::Random => "Random",
+                }
+                .to_string()
+            }),
+            _ => None,
+        }
+    }
+
+    fn show_tooltip(&mut self, h: Hit) {
+        let Some(text) = self.tooltip_text(h) else {
+            return;
+        };
+        let s = self.u.scale;
+        let (x, y) = match h {
+            // Below the slider, following the thumb.
+            Hit::Volume => {
+                let r = self.f.toolbar.volume;
+                let frac = gain::db_to_slider(self.m.volume_db);
+                let parts = layout::slider_parts(r, frac, s);
+                (parts.thumb.x, r.bottom() + px(4, s))
+            }
+            _ => (self.mouse.0, self.mouse.1 + px(20, s)),
+        };
+        self.tooltip_on = true;
+        self.fx.tooltip = Some(Some(Tooltip { text, x, y }));
+    }
+
+    fn hide_tooltip(&mut self) {
+        if self.tooltip_on {
+            self.tooltip_on = false;
+            self.fx.tooltip = Some(None);
+        }
+    }
+
+    // ----- selection helpers ------------------------------------------------
+
+    fn selection_changed(&mut self) {
+        self.dirty(self.f.rows);
+        self.dirty_side();
+        if self.m.status == PlayStatus::Stopped {
+            self.fx.art = true;
+        }
+    }
+
+    fn set_pane(&mut self, p: Pane) {
+        if self.u.pane != p {
+            self.u.pane = p;
+            self.dirty(self.f.rows);
+        }
+    }
+
+    fn clear_keyboard_focus(&mut self) {
+        if self.u.focused_button.is_some() || self.u.combo_focused {
+            self.u.focused_button = None;
+            self.u.combo_focused = false;
+            self.dirty_toolbar();
+        }
+    }
+
+    fn seek_enabled(&self) -> bool {
+        playback::can_seek(&self.m)
+    }
+
+    fn set_volume_frac(&mut self, frac: f32) {
+        let db = gain::slider_to_db(frac);
+        if playback::set_volume_db(&mut self.m, db) {
+            self.dirty(self.f.toolbar.volume);
+            if self.tooltip_on || self.drag == Drag::Volume {
+                self.show_tooltip(Hit::Volume);
+            }
+        }
+    }
+
+    // ----- mouse ------------------------------------------------------------
+
+    pub fn mouse_move(&mut self, gfx: &Gfx, x: i32, y: i32, _mods: Mods) {
+        self.mouse = (x, y);
+        self.u.prepare(&self.m);
+        if self.menu.is_some() {
+            self.menu_mouse_move(gfx, x, y);
+            return;
+        }
+        let s = self.u.scale;
+        match self.drag {
+            Drag::VSplit { grab } => {
+                let w = self.f.w;
+                let st = self.u.a;
+                let v = layout_a::side_from_drag(w, x - grab, &st);
+                if v != self.u.a.side_w {
+                    self.u.a.side_w = v;
+                    self.relayout(gfx);
+                    self.fx.art = true;
+                    self.redraw_all();
+                }
+                return;
+            }
+            Drag::HSplit { grab } => {
+                let h = self.f.h;
+                let st = self.u.a;
+                let v = layout_a::art_from_drag(h, y - grab, &st);
+                if v != self.u.a.art_h {
+                    self.u.a.art_h = v;
+                    self.relayout(gfx);
+                    self.fx.art = true;
+                    self.dirty_side();
+                }
+                return;
+            }
+            Drag::Thumb { grab } => {
+                if let Some(thumb) = scroll_thumb(&self.m, &self.u, &self.f) {
+                    let sb = self.f.scrollbar;
+                    let travel = (sb.h - thumb.h).max(1) as f64;
+                    let top = (y - grab - sb.y) as f64;
+                    let frac = (top / travel).clamp(0.0, 1.0);
+                    let target = (frac * self.max_scroll() as f64).round() as i64;
+                    self.set_scroll(target);
+                }
+                return;
+            }
+            Drag::Track { .. } => return,
+            Drag::Seek => {
+                let frac = layout::slider_frac_at(self.f.toolbar.seek, x, s);
+                if self.u.seek_drag != Some(frac) {
+                    self.u.seek_drag = Some(frac);
+                    self.dirty(self.f.toolbar.seek);
+                }
+                return;
+            }
+            Drag::Volume => {
+                let frac = layout::slider_frac_at(self.f.toolbar.volume, x, s);
+                self.set_volume_frac(frac);
+                return;
+            }
+            Drag::Button(i) => {
+                let h = hit_test(&self.m, &self.u, &self.f, x, y);
+                self.set_hover(if h == Hit::Button(i) { h } else { Hit::None });
+                return;
+            }
+            Drag::Row { .. } | Drag::MenuPress => return,
+            Drag::None => {}
+        }
+        let h = hit_test(&self.m, &self.u, &self.f, x, y);
+        self.set_hover(h);
+    }
+
+    pub fn mouse_leave(&mut self) {
+        if self.drag == Drag::None && self.menu.is_none() {
+            self.set_hover(Hit::None);
+        }
+        self.hide_tooltip();
+        self.fx.timers.push((TIMER_TOOLTIP, None));
+    }
+
+    pub fn mouse_down(
+        &mut self,
+        gfx: &Gfx,
+        button: MouseButton,
+        x: i32,
+        y: i32,
+        mods: Mods,
+        double: bool,
+    ) {
+        self.mouse = (x, y);
+        self.u.prepare(&self.m);
+        self.hide_tooltip();
+        self.fx.timers.push((TIMER_TOOLTIP, None));
+        if self.menu.is_some() {
+            self.menu_mouse_down(gfx, x, y);
+            return;
+        }
+        self.exit_menu_keyboard();
+        self.clear_keyboard_focus();
+        let h = hit_test(&self.m, &self.u, &self.f, x, y);
+        match button {
+            MouseButton::Left => self.left_down(gfx, h, x, y, mods, double),
+            MouseButton::Right => self.right_down(h),
+            MouseButton::Middle => {}
+        }
+    }
+
+    fn pane_for(h: Hit) -> Option<Pane> {
+        match h {
+            Hit::Row(_)
+            | Hit::GroupHeader(_)
+            | Hit::ListEmpty
+            | Hit::HeaderCell(_)
+            | Hit::HeaderDivider(_)
+            | Hit::ScrollThumb
+            | Hit::ScrollTrack
+            | Hit::Tab(_)
+            | Hit::TabStrip => Some(Pane::List),
+            Hit::Art | Hit::Props => Some(Pane::Side),
+            Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty | Hit::Search => Some(Pane::Tree),
+            _ => None,
+        }
+    }
+
+    fn left_down(&mut self, gfx: &Gfx, h: Hit, x: i32, y: i32, mods: Mods, double: bool) {
+        if let Some(p) = Self::pane_for(h) {
+            self.set_pane(p);
+        }
+        let s = self.u.scale;
+        match h {
+            Hit::MenuBar(i) => {
+                self.open_menubar(gfx, i, false);
+                self.drag = Drag::MenuPress;
+            }
+            Hit::Button(i) => {
+                if button_enabled(&self.m).get(i).copied().unwrap_or(false) {
+                    self.u.pressed = Hit::Button(i);
+                    self.u.hover = Hit::Button(i);
+                    self.drag = Drag::Button(i);
+                    self.fx.capture = Some(true);
+                    self.dirty_hit(h);
+                }
+            }
+            Hit::Combo => {
+                self.open_combo(gfx, false);
+                self.drag = Drag::MenuPress;
+            }
+            Hit::Seek => {
+                if self.seek_enabled() {
+                    let frac = layout::slider_frac_at(self.f.toolbar.seek, x, s);
+                    self.u.seek_drag = Some(frac);
+                    self.drag = Drag::Seek;
+                    self.fx.capture = Some(true);
+                    self.dirty(self.f.toolbar.seek);
+                }
+            }
+            Hit::Volume => {
+                self.drag = Drag::Volume;
+                self.u.volume_drag = true;
+                self.fx.capture = Some(true);
+                let frac = layout::slider_frac_at(self.f.toolbar.volume, x, s);
+                self.set_volume_frac(frac);
+                self.dirty(self.f.toolbar.volume);
+                self.show_tooltip(Hit::Volume);
+            }
+            Hit::VSplit => {
+                if let Some(a) = &self.f.a {
+                    self.drag = Drag::VSplit {
+                        grab: x - a.vsplit.x,
+                    };
+                    self.fx.capture = Some(true);
+                    self.fx.cursor = Some(CursorKind::SizeWE);
+                }
+            }
+            Hit::HSplit => {
+                if let Some(a) = &self.f.a {
+                    self.drag = Drag::HSplit {
+                        grab: y - a.hsplit.y,
+                    };
+                    self.fx.capture = Some(true);
+                    self.fx.cursor = Some(CursorKind::SizeNS);
+                }
+            }
+            Hit::ScrollThumb => {
+                if let Some(t) = scroll_thumb(&self.m, &self.u, &self.f) {
+                    self.drag = Drag::Thumb { grab: y - t.y };
+                    self.u.scroll_drag = true;
+                    self.fx.capture = Some(true);
+                    self.dirty(self.f.scrollbar);
+                }
+            }
+            Hit::ScrollTrack => {
+                if let Some(t) = scroll_thumb(&self.m, &self.u, &self.f) {
+                    let dir = if y < t.y { -1 } else { 1 };
+                    self.page(dir);
+                    self.drag = Drag::Track { dir };
+                    self.fx.capture = Some(true);
+                    self.fx.timers.push((TIMER_REPEAT, Some(REPEAT_FIRST_MS)));
+                }
+            }
+            Hit::Tab(i) => {
+                if i != self.m.active {
+                    self.set_active_tab(gfx, i);
+                }
+            }
+            Hit::TabStrip => {
+                if double {
+                    self.exec(gfx, Cmd::NewPlaylist);
+                }
+            }
+            Hit::Row(i) => self.row_down(gfx, i, mods, double),
+            Hit::GroupHeader(g) => self.group_down(g, mods),
+            Hit::ListEmpty if !mods.ctrl => {
+                if let Some(p) = self.m.active_playlist_mut() {
+                    p.clear_selection();
+                }
+                self.selection_changed();
+            }
+            _ => {}
+        }
+    }
+
+    fn row_down(&mut self, gfx: &Gfx, i: usize, mods: Mods, double: bool) {
+        if double && !mods.any() {
+            self.play_row(gfx, i);
+            return;
+        }
+        let Some(p) = self.m.active_playlist_mut() else {
+            return;
+        };
+        let mut deferred = false;
+        if mods.ctrl && !mods.shift {
+            p.ctrl_click(i);
+        } else if mods.shift {
+            p.shift_click(i, mods.ctrl);
+        } else if p.is_selected(i) {
+            // Keep the selection until release (it may become a drag).
+            p.focus = Some(i);
+            p.anchor = Some(i);
+            deferred = true;
+        } else {
+            p.click(i);
+        }
+        self.drag = Drag::Row { index: i, deferred };
+        self.fx.capture = Some(true);
+        self.selection_changed();
+    }
+
+    fn group_down(&mut self, g: usize, mods: Mods) {
+        let Some(span) = self
+            .u
+            .lists
+            .get(self.m.active)
+            .and_then(|c| c.groups.spans.get(g))
+            .copied()
+        else {
+            return;
+        };
+        let Some(p) = self.m.active_playlist_mut() else {
+            return;
+        };
+        if span.len == 0 {
+            return;
+        }
+        let first = span.first as usize;
+        let last = first + span.len as usize - 1;
+        if !mods.ctrl {
+            p.clear_selection();
+        }
+        p.select_range(first, last, true);
+        p.focus = Some(first);
+        p.anchor = Some(first);
+        self.selection_changed();
+    }
+
+    fn right_down(&mut self, h: Hit) {
+        if let Some(p) = Self::pane_for(h) {
+            self.set_pane(p);
+        }
+        match h {
+            Hit::Row(i) => {
+                if let Some(p) = self.m.active_playlist_mut() {
+                    if p.is_selected(i) {
+                        p.focus = Some(i);
+                    } else {
+                        p.click(i);
+                    }
+                }
+                self.selection_changed();
+            }
+            Hit::ListEmpty => {
+                if let Some(p) = self.m.active_playlist_mut() {
+                    p.clear_selection();
+                }
+                self.selection_changed();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn mouse_up(&mut self, gfx: &Gfx, button: MouseButton, x: i32, y: i32, _mods: Mods) {
+        self.mouse = (x, y);
+        self.u.prepare(&self.m);
+        if self.menu.is_some() {
+            self.menu_mouse_up(gfx, x, y);
+            return;
+        }
+        match button {
+            MouseButton::Left => self.left_up(gfx, x, y),
+            MouseButton::Right => {
+                if self.drag == Drag::None {
+                    let h = hit_test(&self.m, &self.u, &self.f, x, y);
+                    self.context_menu(gfx, h, x, y, false);
+                }
+            }
+            MouseButton::Middle => {}
+        }
+    }
+
+    fn left_up(&mut self, gfx: &Gfx, x: i32, y: i32) {
+        let h = hit_test(&self.m, &self.u, &self.f, x, y);
+        let drag = std::mem::replace(&mut self.drag, Drag::None);
+        match drag {
+            Drag::None => return,
+            Drag::Button(i) => {
+                self.u.pressed = Hit::None;
+                self.dirty_hit(Hit::Button(i));
+                if h == Hit::Button(i) && button_enabled(&self.m).get(i).copied().unwrap_or(false) {
+                    if let Some(&cmd) = BUTTON_CMDS.get(i) {
+                        self.exec(gfx, cmd);
+                    }
+                }
+            }
+            Drag::Seek => {
+                if let Some(frac) = self.u.seek_drag.take() {
+                    if playback::seek_frac(&mut self.m, frac) {
+                        self.dirty_status();
+                    }
+                }
+                self.dirty(self.f.toolbar.seek);
+            }
+            Drag::Volume => {
+                self.u.volume_drag = false;
+                self.dirty(self.f.toolbar.volume);
+                self.hide_tooltip();
+            }
+            Drag::Thumb { .. } => {
+                self.u.scroll_drag = false;
+                self.dirty(self.f.scrollbar);
+            }
+            Drag::Track { .. } => {
+                self.fx.timers.push((TIMER_REPEAT, None));
+            }
+            Drag::Row { index, deferred } => {
+                if deferred && h == Hit::Row(index) {
+                    if let Some(p) = self.m.active_playlist_mut() {
+                        p.click(index);
+                    }
+                    self.selection_changed();
+                }
+            }
+            Drag::VSplit { .. } | Drag::HSplit { .. } | Drag::MenuPress => {}
+        }
+        self.fx.capture = Some(false);
+        self.u.hover = Hit::None;
+        self.set_hover(h);
+        self.fx.cursor = Some(Self::cursor_for(h));
+    }
+
+    pub fn wheel(&mut self, _gfx: &Gfx, delta: i32, x: i32, y: i32, _mods: Mods) {
+        if self.menu.is_some() {
+            return;
+        }
+        self.u.prepare(&self.m);
+        self.hide_tooltip();
+        let h = hit_test(&self.m, &self.u, &self.f, x, y);
+        match h {
+            Hit::Row(_)
+            | Hit::GroupHeader(_)
+            | Hit::ListEmpty
+            | Hit::ScrollThumb
+            | Hit::ScrollTrack
+            | Hit::HeaderCell(_)
+            | Hit::HeaderDivider(_) => {
+                if self.wheel_lines == u32::MAX {
+                    self.page(if delta > 0 { -1 } else { 1 });
+                } else {
+                    let row = self
+                        .u
+                        .lists
+                        .get(self.m.active)
+                        .map(|c| c.groups.row_h as i32)
+                        .unwrap_or(19);
+                    let total = self.wheel_rest + delta * self.wheel_lines as i32 * row;
+                    let step = total / 120;
+                    self.wheel_rest = total % 120;
+                    self.scroll_by(-(step as i64));
+                }
+            }
+            Hit::Props => {
+                let max = self.props_max_scroll();
+                let row = px(props::ROW_H, self.u.scale);
+                let lines = if self.wheel_lines == u32::MAX {
+                    3
+                } else {
+                    self.wheel_lines as i32
+                };
+                let v = (self.u.props_scroll - delta * lines * row / 120).clamp(0, max);
+                if v != self.u.props_scroll {
+                    self.u.props_scroll = v;
+                    self.dirty_side();
+                }
+            }
+            _ => {}
+        }
+        // Rows moved under the cursor.
+        let h = hit_test(&self.m, &self.u, &self.f, x, y);
+        self.set_hover(h);
+    }
+
+    fn props_max_scroll(&self) -> i32 {
+        let Some(a) = &self.f.a else {
+            return 0;
+        };
+        let s = self.u.scale;
+        let n = self
+            .m
+            .active_playlist()
+            .map(|p| {
+                let tracks: Vec<&crate::library::track::TrackInfo> = p
+                    .selected()
+                    .into_iter()
+                    .filter_map(|i| p.items.get(i))
+                    .filter_map(|id| self.m.track(*id).map(|t| t.as_ref()))
+                    .collect();
+                props::rows(&tracks).len()
+            })
+            .unwrap_or(0) as i32;
+        let view = a.props.h - 2 - px(props::HEADER_H, s);
+        (n * px(props::ROW_H, s) - view).max(0)
+    }
+
+    pub fn timer(&mut self, gfx: &Gfx, id: usize) {
+        match id {
+            TIMER_MENU => {
+                self.fx.timers.push((TIMER_MENU, None));
+                let s = self.u.scale;
+                let measure = |t: &str, wt: u16| gfx.measure(t, font(s, wt));
+                if let Some(om) = self.menu.as_mut() {
+                    let out = om.stack.commit(&measure);
+                    self.menu_outcome(gfx, out, false);
+                }
+            }
+            TIMER_TOOLTIP => {
+                self.fx.timers.push((TIMER_TOOLTIP, None));
+                if self.menu.is_none() && self.drag == Drag::None {
+                    let h = self.u.hover;
+                    self.show_tooltip(h);
+                }
+            }
+            TIMER_REPEAT => {
+                if let Drag::Track { dir } = self.drag {
+                    if let Some(t) = scroll_thumb(&self.m, &self.u, &self.f) {
+                        let y = self.mouse.1;
+                        if (dir < 0 && y < t.y) || (dir > 0 && y >= t.bottom()) {
+                            self.page(dir);
+                        }
+                    }
+                    self.fx.timers.push((TIMER_REPEAT, Some(REPEAT_NEXT_MS)));
+                } else {
+                    self.fx.timers.push((TIMER_REPEAT, None));
+                }
+            }
+            TIMER_MESSAGE => {
+                let now = (self.clock)();
+                if matches!(&self.u.message, Some((_, until)) if *until <= now) {
+                    self.u.message = None;
+                    self.dirty_status();
+                    self.fx.timers.push((TIMER_MESSAGE, None));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Shows a transient status bar message (5 s).
+    pub fn message(&mut self, text: impl Into<String>) {
+        let until = (self.clock)() + MESSAGE_MS;
+        self.u.message = Some((text.into(), until));
+        self.dirty_status();
+        self.fx
+            .timers
+            .push((TIMER_MESSAGE, Some(MESSAGE_MS as u32)));
+    }
+
+    pub fn focus_changed(&mut self, focused: bool) {
+        if self.u.window_focused == focused {
+            return;
+        }
+        self.u.window_focused = focused;
+        self.dirty(self.f.rows);
+        self.dirty_toolbar();
+        if !focused {
+            self.close_menu();
+            self.exit_menu_keyboard();
+            self.alt_pending = false;
+            self.cancel_drag();
+        }
+    }
+
+    pub fn capture_lost(&mut self) {
+        if self.menu.is_some() {
+            self.close_menu();
+        }
+        self.cancel_drag();
+    }
+
+    fn cancel_drag(&mut self) {
+        match std::mem::replace(&mut self.drag, Drag::None) {
+            Drag::None => {}
+            Drag::Button(i) => {
+                self.u.pressed = Hit::None;
+                self.dirty_hit(Hit::Button(i));
+            }
+            Drag::Seek => {
+                self.u.seek_drag = None;
+                self.dirty(self.f.toolbar.seek);
+            }
+            Drag::Volume => {
+                self.u.volume_drag = false;
+                self.dirty(self.f.toolbar.volume);
+                self.hide_tooltip();
+            }
+            Drag::Thumb { .. } => {
+                self.u.scroll_drag = false;
+                self.dirty(self.f.scrollbar);
+            }
+            Drag::Track { .. } => self.fx.timers.push((TIMER_REPEAT, None)),
+            _ => {}
+        }
+    }
+
+    // ----- menus --------------------------------------------------------------
+
+    fn menu_env(&self) -> MenuEnv<'_> {
+        MenuEnv {
+            m: &self.m,
+            u: &self.u,
+            keys: &self.keys,
+            always_on_top: self.env.always_on_top,
+            exclusive: self.env.exclusive,
+            devices: &self.env.devices,
+            device: self.env.device,
+            can_undo: self.env.can_undo,
+            can_redo: self.env.can_redo,
+            lyrics_visible: self.env.lyrics_visible,
+        }
+    }
+
+    fn open_menu(
+        &mut self,
+        gfx: &Gfx,
+        source: MenuSource,
+        menu: Menu,
+        anchor: Anchor,
+        keyboard: bool,
+    ) {
+        self.close_menu();
+        let s = self.u.scale;
+        let measure = |t: &str, wt: u16| gfx.measure(t, font(s, wt));
+        let mut st = Stack::open(menu, anchor, self.bounds(), s, &measure);
+        if keyboard {
+            st = st.with_keyboard();
+        }
+        match source {
+            MenuSource::MenuBar(i) => {
+                self.u.menu_open = Some(i);
+                self.u.menu_kbd = None;
+                self.u.mnemonics = keyboard;
+                self.dirty_menubar();
+            }
+            MenuSource::Combo => {
+                self.u.combo_open = true;
+                self.dirty(self.f.toolbar.combo);
+            }
+            _ => {}
+        }
+        self.hide_tooltip();
+        self.menu = Some(OpenMenu { source, stack: st });
+        self.fx.menus = true;
+        self.fx.capture = Some(true);
+    }
+
+    pub fn open_menubar(&mut self, gfx: &Gfx, i: usize, keyboard: bool) {
+        let Some(anchor) = self.f.menu_items.get(i).copied() else {
+            return;
+        };
+        let menu = menus::menubar(i, &self.menu_env());
+        self.open_menu(
+            gfx,
+            MenuSource::MenuBar(i),
+            menu,
+            Anchor::Below(anchor),
+            keyboard,
+        );
+    }
+
+    pub fn open_combo(&mut self, gfx: &Gfx, keyboard: bool) {
+        let anchor = self.f.toolbar.combo;
+        let menu = menus::order_menu(self.m.order, &self.menu_env());
+        self.open_menu(
+            gfx,
+            MenuSource::Combo,
+            menu,
+            Anchor::Below(anchor),
+            keyboard,
+        );
+    }
+
+    /// Opens the context menu of the element under (x, y).
+    pub fn context_menu(&mut self, gfx: &Gfx, h: Hit, x: i32, y: i32, keyboard: bool) {
+        let (source, menu) = match h {
+            Hit::Row(_) | Hit::GroupHeader(_) | Hit::ListEmpty => {
+                (MenuSource::Row, menus::row_context(&self.menu_env()))
+            }
+            Hit::Tab(i) => {
+                self.context_tab = Some(i);
+                (
+                    MenuSource::Tab(Some(i)),
+                    menus::tab_context(&self.menu_env(), true),
+                )
+            }
+            Hit::TabStrip => {
+                self.context_tab = None;
+                (
+                    MenuSource::Tab(None),
+                    menus::tab_context(&self.menu_env(), false),
+                )
+            }
+            Hit::HeaderCell(_) | Hit::HeaderDivider(_) => {
+                let visible: Vec<listview::Col> =
+                    listview::columns_a().iter().map(|c| c.col).collect();
+                (MenuSource::Header, menus::header_context(&visible))
+            }
+            Hit::Art => {
+                let sel = self
+                    .m
+                    .active_playlist()
+                    .is_some_and(|p| p.selected_count() > 0);
+                (
+                    MenuSource::Art,
+                    menus::art_context(self.u.art.is_some(), sel),
+                )
+            }
+            _ => return,
+        };
+        self.open_menu(gfx, source, menu, Anchor::At(x, y), keyboard);
+    }
+
+    /// `Shift+F10` / Apps key: the context menu of the focused row.
+    fn keyboard_context_menu(&mut self, gfx: &Gfx) {
+        if self.u.pane != Pane::List {
+            return;
+        }
+        let focus = self.m.active_playlist().and_then(|p| p.focus);
+        let (x, y) = match focus.and_then(|i| self.row_rect(i)) {
+            Some(r) => (r.x + px(40, self.u.scale), r.bottom()),
+            None => (self.f.rows.x + px(40, self.u.scale), self.f.rows.y),
+        };
+        let h = match focus {
+            Some(i) => Hit::Row(i),
+            None => Hit::ListEmpty,
+        };
+        self.context_menu(gfx, h, x, y, true);
+    }
+
+    pub fn close_menu(&mut self) {
+        let Some(om) = self.menu.take() else {
+            return;
+        };
+        match om.source {
+            MenuSource::MenuBar(_) => {
+                self.u.menu_open = None;
+                self.dirty_menubar();
+            }
+            MenuSource::Combo => {
+                self.u.combo_open = false;
+                self.dirty(self.f.toolbar.combo);
+            }
+            _ => {}
+        }
+        if self.u.menu_kbd.is_none() && self.u.mnemonics {
+            self.u.mnemonics = false;
+            self.dirty_menubar();
+        }
+        if self.drag == Drag::MenuPress {
+            self.drag = Drag::None;
+        }
+        self.fx.menus = true;
+        self.fx.capture = Some(false);
+        self.fx.timers.push((TIMER_MENU, None));
+    }
+
+    fn enter_menu_keyboard(&mut self, i: usize) {
+        self.u.menu_kbd = Some(i);
+        self.u.mnemonics = true;
+        self.dirty_menubar();
+    }
+
+    fn exit_menu_keyboard(&mut self) {
+        if self.u.menu_kbd.is_some() || self.u.mnemonics {
+            self.u.menu_kbd = None;
+            self.u.mnemonics = false;
+            self.dirty_menubar();
+        }
+    }
+
+    fn menu_outcome(&mut self, gfx: &Gfx, out: Outcome, from_esc: bool) {
+        let Some(source) = self.menu.as_ref().map(|om| om.source) else {
+            return;
+        };
+        let keyboard = self.menu.as_ref().is_some_and(|om| om.stack.keyboard);
+        match out {
+            Outcome::None => {}
+            Outcome::Redraw => self.fx.menus = true,
+            Outcome::Delay => {
+                self.fx.menus = true;
+                self.fx.timers.push((TIMER_MENU, Some(self.menu_delay_ms)));
+            }
+            Outcome::Invoke(cmd) => {
+                self.close_menu();
+                self.exit_menu_keyboard();
+                self.exec_from(gfx, source, cmd);
+            }
+            Outcome::Close => {
+                self.close_menu();
+                match source {
+                    MenuSource::MenuBar(i) if from_esc => self.enter_menu_keyboard(i),
+                    _ => self.exit_menu_keyboard(),
+                }
+            }
+            Outcome::Prev | Outcome::Next => {
+                if let MenuSource::MenuBar(i) = source {
+                    let n = menubar::MENUS.len();
+                    let j = if out == Outcome::Prev {
+                        (i + n - 1) % n
+                    } else {
+                        (i + 1) % n
+                    };
+                    self.open_menubar(gfx, j, keyboard);
+                    self.u.mnemonics = true;
+                }
+            }
+        }
+    }
+
+    fn menu_mouse_move(&mut self, gfx: &Gfx, x: i32, y: i32) {
+        let Some(om) = self.menu.as_mut() else {
+            return;
+        };
+        let inside = om.stack.contains(x, y);
+        let source = om.source;
+        let out = om.stack.mouse_move(x, y);
+        if !inside {
+            // Tracking across the menu bar switches menus.
+            if let MenuSource::MenuBar(i) = source {
+                if let Hit::MenuBar(j) = hit_test(&self.m, &self.u, &self.f, x, y) {
+                    if j != i {
+                        let keep_press = self.drag == Drag::MenuPress;
+                        self.open_menubar(gfx, j, false);
+                        if keep_press {
+                            self.drag = Drag::MenuPress;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        self.menu_outcome(gfx, out, false);
+    }
+
+    fn menu_mouse_down(&mut self, gfx: &Gfx, x: i32, y: i32) {
+        let s = self.u.scale;
+        let measure = |t: &str, wt: u16| gfx.measure(t, font(s, wt));
+        let Some(om) = self.menu.as_mut() else {
+            return;
+        };
+        if om.stack.contains(x, y) {
+            let out = om.stack.mouse_down(x, y, &measure);
+            self.menu_outcome(gfx, out, false);
+            return;
+        }
+        let source = om.source;
+        let h = hit_test(&self.m, &self.u, &self.f, x, y);
+        match (source, h) {
+            (MenuSource::MenuBar(i), Hit::MenuBar(j)) if i != j => {
+                self.open_menubar(gfx, j, false);
+                self.drag = Drag::MenuPress;
+            }
+            _ => {
+                // Clicking outside closes the menu; the click is consumed.
+                self.close_menu();
+                self.exit_menu_keyboard();
+            }
+        }
+    }
+
+    fn menu_mouse_up(&mut self, gfx: &Gfx, x: i32, y: i32) {
+        let Some(om) = self.menu.as_mut() else {
+            return;
+        };
+        if om.stack.contains(x, y) {
+            let out = om.stack.mouse_up(x, y);
+            self.menu_outcome(gfx, out, false);
+        }
+        if self.drag == Drag::MenuPress {
+            self.drag = Drag::None;
+        }
+    }
+
+    // ----- keyboard -------------------------------------------------------------
+
+    pub fn key_down(&mut self, gfx: &Gfx, vk: u32, mods: Mods, repeat: bool) {
+        self.u.prepare(&self.m);
+        self.hide_tooltip();
+        if vk == VK_MENU {
+            if !repeat {
+                if self.menu.is_some() {
+                    // Alt closes an open menu and leaves menu mode.
+                    self.close_menu();
+                    self.exit_menu_keyboard();
+                    self.alt_pending = false;
+                } else {
+                    self.alt_pending = true;
+                    if !self.u.mnemonics {
+                        self.u.mnemonics = true;
+                        self.dirty_menubar();
+                    }
+                }
+            }
+            return;
+        }
+        if vk == VK_SHIFT || vk == VK_CONTROL {
+            return;
+        }
+        self.alt_pending = false;
+        if self.menu.is_some() {
+            self.menu_key(gfx, vk, mods);
+            return;
+        }
+        if let Some(i) = self.u.menu_kbd {
+            self.menubar_key(gfx, i, vk);
+            return;
+        }
+        if vk == VK_F10 && !mods.any() {
+            self.enter_menu_keyboard(0);
+            return;
+        }
+        if (vk == VK_F10 && mods.shift && !mods.ctrl && !mods.alt) || vk == VK_APPS {
+            self.keyboard_context_menu(gfx);
+            return;
+        }
+        if let Some(b) = self.u.focused_button {
+            if self.button_key(gfx, b, vk, mods) {
+                return;
+            }
+        }
+        if self.u.combo_focused && self.combo_key(gfx, vk, mods) {
+            return;
+        }
+        if vk == VK_TAB && !mods.ctrl && !mods.alt {
+            self.cycle_focus(mods.shift);
+            return;
+        }
+        if vk == VK_ESCAPE {
+            self.clear_keyboard_focus();
+            return;
+        }
+        if vk == VK_SPACE && !mods.any() && self.find_active() {
+            // The character handler appends the space to the search.
+            return;
+        }
+        if self.u.pane == Pane::List
+            && self.u.focused_button.is_none()
+            && !self.u.combo_focused
+            && self.list_key(vk, mods)
+        {
+            return;
+        }
+        let chord = Chord {
+            vk: vk as u16,
+            ctrl: mods.ctrl,
+            shift: mods.shift,
+            alt: mods.alt,
+        };
+        if let Some(cmd) = self.keys.lookup(chord) {
+            self.exec(gfx, cmd);
+        }
+    }
+
+    pub fn key_up(&mut self, gfx: &Gfx, vk: u32) {
+        let _ = gfx;
+        if vk != VK_MENU {
+            return;
+        }
+        if self.alt_pending {
+            self.alt_pending = false;
+            if self.u.menu_kbd.is_some() {
+                self.exit_menu_keyboard();
+            } else {
+                self.enter_menu_keyboard(0);
+            }
+        } else if self.u.menu_kbd.is_none() && self.menu.is_none() && self.u.mnemonics {
+            self.u.mnemonics = false;
+            self.dirty_menubar();
+        }
+    }
+
+    fn menu_key(&mut self, gfx: &Gfx, vk: u32, mods: Mods) {
+        if vk == VK_F10 && !mods.any() {
+            self.close_menu();
+            self.exit_menu_keyboard();
+            return;
+        }
+        // Letters with Alt held arrive as WM_SYSCHAR (see `sys_char`).
+        let s = self.u.scale;
+        let measure = |t: &str, wt: u16| gfx.measure(t, font(s, wt));
+        let Some(om) = self.menu.as_mut() else {
+            return;
+        };
+        let out = om.stack.key(vk, &measure);
+        self.menu_outcome(gfx, out, vk == VK_ESCAPE);
+    }
+
+    fn menubar_key(&mut self, gfx: &Gfx, i: usize, vk: u32) {
+        let n = menubar::MENUS.len();
+        match vk {
+            VK_LEFT => {
+                self.u.menu_kbd = Some((i + n - 1) % n);
+                self.dirty_menubar();
+            }
+            VK_RIGHT => {
+                self.u.menu_kbd = Some((i + 1) % n);
+                self.dirty_menubar();
+            }
+            VK_RETURN | VK_DOWN | VK_UP | VK_SPACE => {
+                self.open_menubar(gfx, i, true);
+            }
+            VK_ESCAPE | VK_F10 => self.exit_menu_keyboard(),
+            _ => {}
+        }
+    }
+
+    /// Characters (WM_CHAR): menu mnemonics and type-to-find.
+    pub fn char(&mut self, gfx: &Gfx, c: char) {
+        if self.menu.is_some() {
+            self.menu_char(gfx, c);
+            return;
+        }
+        if self.u.menu_kbd.is_some() {
+            if let Some(i) = menubar_mnemonic(c) {
+                self.open_menubar(gfx, i, true);
+            }
+            return;
+        }
+        if (c as u32) < 0x20 || c == '\u{7F}' {
+            return;
+        }
+        if self.u.pane == Pane::List && self.u.focused_button.is_none() && !self.u.combo_focused {
+            self.type_to_find(c);
+        }
+    }
+
+    /// Alt + character (WM_SYSCHAR): opens the menu with that mnemonic.
+    pub fn sys_char(&mut self, gfx: &Gfx, c: char) {
+        self.alt_pending = false;
+        if self.menu.is_some() {
+            self.menu_char(gfx, c);
+            return;
+        }
+        if let Some(i) = menubar_mnemonic(c) {
+            self.open_menubar(gfx, i, true);
+        }
+    }
+
+    fn menu_char(&mut self, gfx: &Gfx, c: char) {
+        let s = self.u.scale;
+        let measure = |t: &str, wt: u16| gfx.measure(t, font(s, wt));
+        let Some(om) = self.menu.as_mut() else {
+            return;
+        };
+        let out = om.stack.char(c, &measure);
+        self.menu_outcome(gfx, out, false);
+    }
+
+    fn button_key(&mut self, gfx: &Gfx, b: usize, vk: u32, mods: Mods) -> bool {
+        if mods.ctrl || mods.alt {
+            return false;
+        }
+        match vk {
+            VK_SPACE | VK_RETURN => {
+                if button_enabled(&self.m).get(b).copied().unwrap_or(false) {
+                    if let Some(&cmd) = BUTTON_CMDS.get(b) {
+                        self.exec(gfx, cmd);
+                    }
+                }
+                true
+            }
+            VK_LEFT | VK_RIGHT => {
+                let dir = if vk == VK_LEFT { -1 } else { 1 };
+                if let Some(n) = self.next_enabled_button(b as i32, dir) {
+                    self.u.focused_button = Some(n);
+                    self.dirty_toolbar();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn next_enabled_button(&self, from: i32, dir: i32) -> Option<usize> {
+        let en = button_enabled(&self.m);
+        let mut i = from + dir;
+        while (0..6).contains(&i) {
+            if en.get(i as usize).copied().unwrap_or(false) {
+                return Some(i as usize);
+            }
+            i += dir;
+        }
+        None
+    }
+
+    fn combo_key(&mut self, gfx: &Gfx, vk: u32, mods: Mods) -> bool {
+        use super::model::Order;
+        if (vk == VK_DOWN && mods.alt) || vk == VK_F4 || (vk == VK_SPACE && !mods.any()) {
+            self.open_combo(gfx, true);
+            return true;
+        }
+        if mods.any() {
+            return false;
+        }
+        let idx = Order::ALL
+            .iter()
+            .position(|o| *o == self.m.order)
+            .unwrap_or(0);
+        let next = match vk {
+            VK_UP | VK_LEFT => idx.checked_sub(1),
+            VK_DOWN | VK_RIGHT => (idx + 1 < Order::ALL.len()).then_some(idx + 1),
+            VK_HOME => Some(0),
+            VK_END => Some(Order::ALL.len() - 1),
+            _ => return false,
+        };
+        if let Some(o) = next.and_then(|i| Order::ALL.get(i)) {
+            self.exec(gfx, Cmd::SetOrder(*o));
+        }
+        true
+    }
+
+    /// Tab order: list → enabled toolbar buttons → order combo → list.
+    fn cycle_focus(&mut self, back: bool) {
+        let en = button_enabled(&self.m);
+        let buttons: Vec<usize> = (0..6)
+            .filter(|&i| en.get(i).copied().unwrap_or(false))
+            .collect();
+        // Stops: None = list, Some(i) = button i, Some(6) = combo.
+        let mut stops: Vec<Option<usize>> = vec![None];
+        stops.extend(buttons.into_iter().map(Some));
+        stops.push(Some(6));
+        let cur = if self.u.combo_focused {
+            Some(6)
+        } else {
+            self.u.focused_button
+        };
+        let pos = stops.iter().position(|s| *s == cur).unwrap_or(0);
+        let n = stops.len();
+        let next = if back {
+            (pos + n - 1) % n
+        } else {
+            (pos + 1) % n
+        };
+        let target = stops.get(next).copied().flatten();
+        self.u.focused_button = target.filter(|&i| i < 6);
+        self.u.combo_focused = target == Some(6);
+        if target.is_none() {
+            self.set_pane(Pane::List);
+        }
+        self.dirty_toolbar();
+        self.dirty(self.f.rows);
+    }
+
+    /// Up/Down/PgUp/PgDn/Home/End (+Shift extends, +Ctrl moves only the focus),
+    /// Ctrl+Space toggles the focused row.
+    fn list_key(&mut self, vk: u32, mods: Mods) -> bool {
+        if mods.alt {
+            return false;
+        }
+        let Some(p) = self.m.active_playlist() else {
+            return false;
+        };
+        let n = p.len();
+        if vk == VK_SPACE && mods.ctrl {
+            if let Some(f) = p.focus {
+                if let Some(p) = self.m.active_playlist_mut() {
+                    p.ctrl_click(f);
+                }
+                self.selection_changed();
+            }
+            return true;
+        }
+        let nav = matches!(vk, VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END);
+        if !nav {
+            return false;
+        }
+        // Ctrl+Up/Down are the volume shortcuts (§6.1).
+        if mods.ctrl && matches!(vk, VK_UP | VK_DOWN) {
+            return false;
+        }
+        if n == 0 {
+            return true;
+        }
+        let focus = p.focus.unwrap_or(0).min(n - 1);
+        let target = match vk {
+            VK_UP => {
+                if p.focus.is_none() {
+                    0
+                } else {
+                    focus.saturating_sub(1)
+                }
+            }
+            VK_DOWN => {
+                if p.focus.is_none() {
+                    0
+                } else {
+                    (focus + 1).min(n - 1)
+                }
+            }
+            VK_HOME => 0,
+            VK_END => n - 1,
+            VK_PRIOR => self.page_target(focus, -1),
+            _ => self.page_target(focus, 1),
+        };
+        let Some(p) = self.m.active_playlist_mut() else {
+            return true;
+        };
+        if mods.shift {
+            let anchor = p.anchor.unwrap_or(focus);
+            if !mods.ctrl {
+                p.clear_selection();
+            }
+            p.select_range(anchor, target, true);
+            p.anchor = Some(anchor);
+            p.focus = Some(target);
+        } else if mods.ctrl {
+            p.focus = Some(target);
+        } else {
+            p.click(target);
+        }
+        self.ensure_visible(target);
+        self.selection_changed();
+        true
+    }
+
+    /// Row one page above/below `focus` (pixel based, groups included).
+    fn page_target(&self, focus: usize, dir: i32) -> usize {
+        let Some(cache) = self.u.lists.get(self.m.active) else {
+            return focus;
+        };
+        let g = &cache.groups;
+        let n = g.total_items as usize;
+        if n == 0 {
+            return 0;
+        }
+        let Some(y) = g.item_y(focus) else {
+            return focus;
+        };
+        let step = (self.f.rows.h as i64 - g.row_h as i64).max(g.row_h as i64);
+        let ty = y as i64 + dir as i64 * step;
+        if ty <= 0 {
+            return 0;
+        }
+        if ty as u64 >= g.total_height() {
+            return n - 1;
+        }
+        match g.at(ty as u64) {
+            Some(RowAt::Item(i)) => i,
+            Some(RowAt::Header(k)) => g.spans.get(k).map(|s| s.first as usize).unwrap_or(focus),
+            None => focus,
+        }
+    }
+
+    fn find_active(&self) -> bool {
+        !self.find.is_empty() && (self.clock)().saturating_sub(self.find_at) <= FIND_TIMEOUT_MS
+    }
+
+    /// Type-to-find (§15): prefix match on the sorted column (else Title).
+    fn type_to_find(&mut self, c: char) {
+        let now = (self.clock)();
+        if now.saturating_sub(self.find_at) > FIND_TIMEOUT_MS {
+            self.find.clear();
+        }
+        if c == ' ' && self.find.is_empty() {
+            return;
+        }
+        self.find.push(c);
+        self.find_at = now;
+        let Some(p) = self.m.active_playlist() else {
+            return;
+        };
+        let n = p.len();
+        if n == 0 {
+            return;
+        }
+        let key = p
+            .sort
+            .as_ref()
+            .map(|(k, _)| k.clone())
+            .unwrap_or_else(|| "title".to_string());
+        let needle = crate::util::text::fold(&self.find);
+        let start = p.focus.unwrap_or(0);
+        // A new search starts after the focused row; a longer one may stay on it.
+        let first = if self.find.chars().count() == 1 {
+            start + 1
+        } else {
+            start
+        };
+        let mut found = None;
+        for k in 0..n {
+            let i = (first + k) % n;
+            let Some(t) = p.items.get(i).and_then(|id| self.m.track(*id)) else {
+                continue;
+            };
+            let text = if key == "title" {
+                t.display_title()
+            } else {
+                t.field(&key).unwrap_or_default()
+            };
+            if crate::util::text::fold(&text).starts_with(&needle) {
+                found = Some(i);
+                break;
+            }
+        }
+        if let Some(i) = found {
+            if let Some(p) = self.m.active_playlist_mut() {
+                p.click(i);
+            }
+            self.ensure_visible(i);
+            self.selection_changed();
+        }
+    }
+
+    // ----- commands ---------------------------------------------------------------
+
+    fn set_active_tab(&mut self, gfx: &Gfx, i: usize) {
+        if i >= self.m.playlists.len() || i == self.m.active {
+            return;
+        }
+        self.m.active = i;
+        self.u.props_scroll = 0;
+        self.relayout(gfx);
+        self.fx.art = true;
+        self.redraw_all();
+    }
+
+    fn play_row(&mut self, gfx: &Gfx, i: usize) {
+        let pl = self.m.active;
+        if playback::play_item(&mut self.m, pl, i) {
+            self.after_playback(gfx);
+        }
+    }
+
+    fn after_playback(&mut self, gfx: &Gfx) {
+        self.fx.title = true;
+        self.fx.art = true;
+        // Cursor follows playback: keep the new row visible.
+        if self.m.cursor_follows_playback {
+            if let Some((Some(pl), Some(i))) = self.m.now.as_ref().map(|n| (n.playlist, n.item)) {
+                if pl == self.m.active {
+                    self.ensure_visible(i);
+                }
+            }
+        }
+        self.relayout(gfx);
+        self.redraw_all();
+    }
+
+    fn exec_from(&mut self, gfx: &Gfx, source: MenuSource, cmd: Cmd) {
+        if let MenuSource::Tab(t) = source {
+            self.context_tab = t;
+        }
+        self.exec(gfx, cmd);
+        self.context_tab = None;
+    }
+
+    /// Executes a command; platform commands are passed to the window layer.
+    pub fn exec(&mut self, gfx: &Gfx, cmd: Cmd) {
+        match cmd {
+            Cmd::Play => {
+                if playback::play(&mut self.m) {
+                    self.after_playback(gfx);
+                }
+            }
+            Cmd::Pause => {
+                if playback::pause(&mut self.m) {
+                    self.after_playback(gfx);
+                }
+            }
+            Cmd::PlayPause => {
+                if playback::play_pause(&mut self.m) {
+                    self.after_playback(gfx);
+                }
+            }
+            Cmd::Stop => {
+                if playback::stop(&mut self.m) {
+                    self.after_playback(gfx);
+                }
+            }
+            Cmd::Next => {
+                if playback::next(&mut self.m, &mut self.rng) {
+                    self.after_playback(gfx);
+                }
+            }
+            Cmd::Previous => {
+                if playback::previous(&mut self.m, &mut self.rng) {
+                    self.after_playback(gfx);
+                }
+            }
+            Cmd::Random => {
+                if playback::random(&mut self.m, &mut self.rng) {
+                    self.after_playback(gfx);
+                }
+            }
+            Cmd::PlayFocused => {
+                let focus = self
+                    .m
+                    .active_playlist()
+                    .and_then(|p| p.focus.or_else(|| p.first_selected()));
+                if let Some(i) = focus {
+                    self.play_row(gfx, i);
+                }
+            }
+            Cmd::SeekBack | Cmd::SeekForward => {
+                let d = if cmd == Cmd::SeekBack { -5000 } else { 5000 };
+                if playback::seek_by(&mut self.m, d) {
+                    self.dirty(self.f.toolbar.seek);
+                    self.dirty_status();
+                }
+            }
+            Cmd::VolumeUp | Cmd::VolumeDown => {
+                let d = if cmd == Cmd::VolumeUp { 1.0 } else { -1.0 };
+                if playback::volume_step(&mut self.m, d) {
+                    self.dirty(self.f.toolbar.volume);
+                }
+            }
+            Cmd::SetOrder(o) => {
+                self.m.order = o;
+                self.dirty(self.f.toolbar.combo);
+            }
+            Cmd::StopAfterCurrent => self.m.stop_after_current = !self.m.stop_after_current,
+            Cmd::CursorFollowsPlayback => {
+                self.m.cursor_follows_playback = !self.m.cursor_follows_playback
+            }
+            Cmd::Speed(p) => {
+                self.m.speed = p as f32 / 100.0;
+                self.dirty_status();
+                self.fx.platform.push(cmd);
+            }
+            Cmd::SelectAll | Cmd::InvertSelection => {
+                if let Some(p) = self.m.active_playlist_mut() {
+                    if cmd == Cmd::SelectAll {
+                        p.select_all();
+                    } else {
+                        p.invert_selection();
+                    }
+                }
+                self.selection_changed();
+            }
+            Cmd::AddToQueue => {
+                let pl = self.m.active;
+                let sel = self
+                    .m
+                    .active_playlist()
+                    .map(|p| p.selected())
+                    .unwrap_or_default();
+                for i in sel {
+                    if self.m.queue_position(pl, i).is_none() {
+                        self.m.queue.push((pl, i));
+                    }
+                }
+                self.dirty(self.f.rows);
+            }
+            Cmd::ThemeSystem | Cmd::ThemeLight | Cmd::ThemeDark => {
+                let mode = match cmd {
+                    Cmd::ThemeLight => ThemeMode::Light,
+                    Cmd::ThemeDark => ThemeMode::Dark,
+                    _ => ThemeMode::System,
+                };
+                self.u.set_theme(mode);
+                self.redraw_all();
+                self.fx.art = true;
+                self.fx.platform.push(cmd);
+            }
+            Cmd::StatusBar => {
+                self.u.status_visible = !self.u.status_visible;
+                self.u.a.status_visible = self.u.status_visible;
+                self.relayout(gfx);
+                self.fx.art = true;
+                self.redraw_all();
+            }
+            Cmd::AlwaysOnTop => {
+                self.env.always_on_top = !self.env.always_on_top;
+                self.fx.platform.push(cmd);
+            }
+            Cmd::NextTab | Cmd::PrevTab => {
+                let n = self.m.playlists.len();
+                if n > 1 {
+                    let a = self.m.active;
+                    let i = if cmd == Cmd::NextTab {
+                        (a + 1) % n
+                    } else {
+                        (a + n - 1) % n
+                    };
+                    self.set_active_tab(gfx, i);
+                }
+            }
+            Cmd::NewPlaylist => {
+                let name = unique_name(&self.m, "New Playlist");
+                self.m
+                    .playlists
+                    .push(crate::playlist::model::Playlist::new(&name));
+                let i = self.m.playlists.len() - 1;
+                self.u.prepare(&self.m);
+                self.set_active_tab(gfx, i);
+                self.fx.platform.push(cmd);
+            }
+            _ => self.fx.platform.push(cmd),
+        }
+    }
+
+    /// The playlist a tab command applies to (right-clicked tab, else active).
+    pub fn command_tab(&self) -> usize {
+        self.context_tab.unwrap_or(self.m.active)
+    }
+}
+
+/// Menu bar item whose mnemonic is `c`.
+pub fn menubar_mnemonic(c: char) -> Option<usize> {
+    let c = c.to_lowercase().next()?;
+    menubar::MENUS.iter().position(|(label, mn)| {
+        label
+            .chars()
+            .nth(*mn as usize)
+            .and_then(|m| m.to_lowercase().next())
+            == Some(c)
+    })
+}
+
+/// "New Playlist", "New Playlist (2)", …
+fn unique_name(m: &Model, base: &str) -> String {
+    let taken = |n: &str| m.playlists.iter().any(|p| p.name == n);
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..)
+        .map(|k| format!("{base} ({k})"))
+        .find(|n| !taken(n))
+        .unwrap_or_else(|| base.to_string())
+}
+
+/// Draws the open menus of a controller into a canvas (snapshot mode: the
+/// menus live in client coordinates).
+pub fn paint_menus(c: &crate::sys::d2d::Canvas, ctl: &Controller) {
+    let Some(om) = &ctl.menu else {
+        return;
+    };
+    let cx = crate::ui::draw::Ctx::new(c, &ctl.u.t, ctl.u.scale);
+    for l in &om.stack.levels {
+        menu::draw(
+            &cx,
+            &l.menu,
+            &l.layout,
+            l.hot,
+            om.stack.keyboard || ctl.u.mnemonics,
+        );
+    }
+}

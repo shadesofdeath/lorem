@@ -1,9 +1,13 @@
 //! Application entry point and top-level state.
 
 pub mod args;
+pub mod commands;
+pub mod controller;
 pub mod fixture;
 pub mod gui;
+pub mod menus;
 pub mod model;
+pub mod playback;
 
 use crate::config::Paths;
 use crate::util::log::{self, Level};

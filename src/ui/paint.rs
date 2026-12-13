@@ -13,10 +13,7 @@ use crate::sys::d2d::{Canvas, PixelImage};
 
 /// Volume slider position for a dB value (dB curve: 40·log10(pos), floor −60 dB).
 pub fn volume_frac(db: f32) -> f32 {
-    if !db.is_finite() || db <= -60.0 {
-        return 0.0;
-    }
-    10f32.powf(db.min(0.0) / 40.0).clamp(0.0, 1.0)
+    crate::audio::dsp::gain::db_to_slider(db)
 }
 
 /// Enabled state of the six transport buttons (§6.3).
@@ -47,7 +44,9 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
     let menu_state = |i: usize| {
         if u.menu_open == Some(i) {
             menubar::ItemState::Open
-        } else if u.hover == Hit::MenuBar(i) && u.menu_open.is_none() {
+        } else if u.menu_open.is_none()
+            && (u.menu_kbd == Some(i) || (u.menu_kbd.is_none() && u.hover == Hit::MenuBar(i)))
+        {
             menubar::ItemState::Hover
         } else {
             menubar::ItemState::Normal
@@ -101,10 +100,11 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
     let order_label = m.order.label();
     let tv = ToolbarView {
         buttons,
-        focused_button: u.focused_button,
+        focused_button: u.focused_button.filter(|_| u.window_focused),
         combo_text: order_label,
         combo_hover: u.hover == Hit::Combo,
         combo_open: u.combo_open,
+        combo_focus: u.combo_focused && u.window_focused,
         seek_frac,
         seek: thumb(Hit::Seek, u.seek_drag.is_some(), seek_enabled),
         volume_frac: volume_frac(m.volume_db),

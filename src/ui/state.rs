@@ -74,9 +74,13 @@ pub struct UiState {
     pub pressed: Hit,
     /// Open top-level menu (menu bar index).
     pub menu_open: Option<usize>,
-    /// Menu bar in keyboard mode (Alt / F10): mnemonics underlined.
+    /// Mnemonic underlines visible (Alt held, keyboard menu mode).
     pub mnemonics: bool,
+    /// Menu bar item highlighted in keyboard mode (Alt / F10) while no menu is open.
+    pub menu_kbd: Option<usize>,
     pub combo_open: bool,
+    /// Order combo has keyboard focus.
+    pub combo_focused: bool,
     /// Toolbar button with keyboard focus.
     pub focused_button: Option<usize>,
     pub seek_drag: Option<f32>,
@@ -113,7 +117,9 @@ impl UiState {
             pressed: Hit::None,
             menu_open: None,
             mnemonics: false,
+            menu_kbd: None,
             combo_open: false,
+            combo_focused: false,
             focused_button: None,
             seek_drag: None,
             volume_drag: false,

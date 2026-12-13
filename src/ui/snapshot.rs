@@ -6,9 +6,11 @@ use super::hittest::hit_test;
 use super::paint::paint_main;
 use super::state::UiState;
 use super::theme::{SystemTheme, ThemeMode};
-use crate::app::args::SnapshotOpts;
+use crate::app::args::{MenuSpec, SnapshotOpts};
+use crate::app::controller::{paint_menus, Controller, TIMER_MENU};
 use crate::app::model::{Model, PlayStatus};
 use crate::sys::d2d::{Gfx, PixelImage};
+use crate::sys::window::{Mods, MouseButton};
 
 /// Builds the model + UI state described by the options (shared with tests).
 pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
@@ -94,8 +96,80 @@ pub fn art_image(gfx: &Gfx, m: &Model, f: &Frame) -> Option<PixelImage> {
     super::art::render_cover(gfx, &spec, size, t.art_key ^ ((size as u64) << 48))
 }
 
+/// Renders with an open menu (`--menu`): the state goes through the same
+/// [`Controller`] code the window uses; `--hover` then moves inside the menus.
+fn render_with_menu(
+    gfx: &Gfx,
+    o: &SnapshotOpts,
+    spec: &MenuSpec,
+    m: Model,
+    u: UiState,
+) -> crate::sys::SysResult<crate::sys::d2d::BitmapTarget> {
+    let (w, h) = o.size;
+    let mut ctl = Controller::new(m, u);
+    ctl.layout(gfx, w, h);
+    ctl.take_effects();
+    match spec {
+        MenuSpec::MenuBar(name) => {
+            let i = super::widgets::menubar::MENUS
+                .iter()
+                .position(|(l, _)| l.eq_ignore_ascii_case(name.trim()))
+                .or_else(|| name.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            ctl.open_menubar(gfx, i, o.alt);
+        }
+        MenuSpec::Combo(_) => ctl.open_combo(gfx, o.alt),
+        MenuSpec::Context(x, y) => {
+            ctl.mouse_down(gfx, MouseButton::Right, *x, *y, Mods::NONE, false);
+            ctl.mouse_up(gfx, MouseButton::Right, *x, *y, Mods::NONE);
+        }
+    }
+    if let Some((x, y)) = o.hover {
+        ctl.mouse_move(gfx, x, y, Mods::NONE);
+        // Snapshots do not wait for the submenu delay.
+        if ctl
+            .menu
+            .as_ref()
+            .is_some_and(|om| om.stack.pending.is_some())
+        {
+            ctl.timer(gfx, TIMER_MENU);
+        }
+    }
+    render_controller(gfx, &mut ctl)
+}
+
+/// A controller in the state the options describe (for scripted snapshots).
+pub fn controller(gfx: &Gfx, o: &SnapshotOpts) -> Controller {
+    let (m, u) = build_state(gfx, o);
+    let (w, h) = o.size;
+    let mut ctl = Controller::new(m, u);
+    ctl.layout(gfx, w, h);
+    ctl.take_effects();
+    ctl
+}
+
+/// Paints a controller's window (and open menus) into a bitmap.
+pub fn render_controller(
+    gfx: &Gfx,
+    ctl: &mut Controller,
+) -> crate::sys::SysResult<crate::sys::d2d::BitmapTarget> {
+    let _ = ctl.take_effects();
+    ctl.u.prepare(&ctl.m);
+    ctl.u.art = art_image(gfx, &ctl.m, &ctl.f);
+    let (w, h) = (ctl.f.w, ctl.f.h);
+    let target = gfx.bitmap_target(w.max(1) as u32, h.max(1) as u32)?;
+    target.draw(gfx, |c| {
+        paint_main(c, &ctl.m, &ctl.u, &ctl.f);
+        paint_menus(c, ctl);
+    })?;
+    Ok(target)
+}
+
 pub fn render(gfx: &Gfx, o: &SnapshotOpts) -> crate::sys::SysResult<crate::sys::d2d::BitmapTarget> {
     let (m, mut u) = build_state(gfx, o);
+    if let Some(spec) = &o.menu {
+        return render_with_menu(gfx, o, spec, m, u);
+    }
     let (w, h) = o.size;
     let f = compute_frame(gfx, &m, &u, w, h);
     if let Some((x, y)) = o.hover {
@@ -247,10 +321,87 @@ pub const MATRIX: &[(&str, &str)] = &[
     ),
     // Keyboard mode of the menu bar.
     ("a-light-mnemonics", "--layout a --theme light --alt"),
+    // Phase 3: open menus (§20.4 "sağ tık menüsü açık, menü çubuğu File açık,
+    // order combo açık").
+    (
+        "a-light-menu-file",
+        "--layout a --theme light --menu menubar:File",
+    ),
+    (
+        "a-dark-menu-file",
+        "--layout a --theme dark --menu menubar:File",
+    ),
+    (
+        "a-light-menu-file-hover",
+        "--layout a --theme light --menu menubar:File --hover 60,56",
+    ),
+    (
+        "a-dark-menu-file-hover",
+        "--layout a --theme dark --menu menubar:File --hover 60,56",
+    ),
+    (
+        "a-light-menu-order",
+        "--layout a --theme light --menu menubar:Playback --hover 160,173",
+    ),
+    (
+        "a-dark-menu-order",
+        "--layout a --theme dark --menu menubar:Playback --hover 160,173",
+    ),
+    (
+        "a-light-menu-edit-kbd",
+        "--layout a --theme light --menu menubar:Edit --alt",
+    ),
+    (
+        "a-dark-menu-view-kbd",
+        "--layout a --theme dark --menu menubar:View --alt",
+    ),
+    (
+        "a-light-context",
+        "--layout a --theme light --menu context@700,224",
+    ),
+    (
+        "a-dark-context",
+        "--layout a --theme dark --menu context@700,224",
+    ),
+    (
+        "a-light-context-rating",
+        "--layout a --theme light --menu context@700,224 --hover 760,355",
+    ),
+    (
+        "a-dark-context-rating",
+        "--layout a --theme dark --menu context@700,224 --hover 760,355",
+    ),
+    (
+        "a-light-context-tab",
+        "--layout a --theme light --menu context@365,67",
+    ),
+    (
+        "a-light-context-header",
+        "--layout a --theme light --menu context@500,88",
+    ),
+    (
+        "a-light-context-art",
+        "--layout a --theme light --menu context@120,150",
+    ),
+    (
+        "a-light-combo",
+        "--layout a --theme light --menu combo:order",
+    ),
+    ("a-dark-combo", "--layout a --theme dark --menu combo:order"),
+    (
+        "a-light-combo-hover",
+        "--layout a --theme light --menu combo:order --hover 230,81",
+    ),
+    (
+        "a-light-menu-800x469",
+        "--layout a --theme light --size 800x469 --menu context@700,400",
+    ),
 ];
 
 /// Snapshots kept as golden images in `tests/golden/` (§20.3).
 pub const GOLDEN: &[&str] = &[
+    "a-light-menu-file",
+    "a-dark-context",
     "a-light-playing",
     "a-light-paused",
     "a-dark-playing",

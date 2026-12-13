@@ -291,7 +291,10 @@ impl Gfx {
                     width: w.max(1) as u32,
                     height: h.max(1) as u32,
                 },
-                presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
+                // Contents are retained so a WM_PAINT can redraw only its update rect.
+                presentOptions: D2D1_PRESENT_OPTIONS(
+                    D2D1_PRESENT_OPTIONS_IMMEDIATELY.0 | D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS.0,
+                ),
             };
             let rt = self.d2d.CreateHwndRenderTarget(&props, &hprops)?;
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);

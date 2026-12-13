@@ -23,7 +23,7 @@ members = [".", "xtask"]
 [dependencies]
 symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "aac", "isomp4", "alac", "vorbis", "ogg", "wav", "aiff", "pcm", "adpcm"] }
 lofty = "0.21"
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled", "functions"] }
 rubato = "0.15"
 ebur128 = "0.1"
 serde = { version = "1", features = ["derive"] }
