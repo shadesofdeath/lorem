@@ -17,6 +17,11 @@
 //!    (software) Direct2D bitmap, layouts A and B, over a 1,000- and a TRACKS-track
 //!    playlist; layout B also draws the TRACKS-track library tree.
 //!
+//! 5. Column sorts: every sort field of the query language (and `random`) over the
+//!    whole library and a word search, ids only (`Db::search_ids`, what a sorted
+//!    autoplaylist or Library search column costs beyond the rows themselves) and full
+//!    rows (`Db::search`); the median of `--runs` runs each.
+//!
 //! Each step also reports allocation calls and heap bytes: this binary installs the
 //! counting allocator of `lorem::sys::alloc`. Times are only meaningful in release:
 //! `cargo run --release -p xtask -- bench-library 150000`.
@@ -26,6 +31,9 @@
 //!   synthetic root is then not a library folder, so the application's start-up scan
 //!   leaves the rows alone (their files do not exist).
 //! * `--folder DIR` also registers DIR as a library folder (T3: scanned at start-up).
+//! * `--sort-only` times only the column sorts (step 5); with `--db FILE` naming an
+//!   existing database it opens (and migrates) that one instead of writing a new one.
+//! * `--runs N` repeats each column sort N times (default 3) and reports the median.
 
 use lorem::app::args::SnapshotOpts;
 use lorem::app::model::PlayStatus;
@@ -590,6 +598,26 @@ fn measure<T>(f: impl FnOnce() -> T) -> (T, Measured) {
     (value, m)
 }
 
+/// `f` measured `runs` times (at least once): its last value, the run with the median
+/// time and the fastest and slowest times in ms.
+fn measure_median<T>(
+    runs: usize,
+    mut f: impl FnMut() -> Result<T, String>,
+) -> Result<(T, Measured, f64, f64), String> {
+    let mut all = Vec::with_capacity(runs.max(1));
+    let mut last = None;
+    for _ in 0..runs.max(1) {
+        let (value, m) = measure(&mut f);
+        last = Some(value?);
+        all.push(m);
+    }
+    all.sort_by(|a, b| a.ms.total_cmp(&b.ms));
+    let (lo, hi) = (all[0].ms, all[all.len() - 1].ms);
+    let median = all.swap_remove(all.len() / 2);
+    let value = last.ok_or("no run")?;
+    Ok((value, median, lo, hi))
+}
+
 struct Table {
     rows: Vec<[String; 6]>,
 }
@@ -671,6 +699,8 @@ struct Options {
     db: Option<PathBuf>,
     bench: bool,
     folders: Vec<PathBuf>,
+    sort_only: bool,
+    runs: usize,
 }
 
 fn parse(rest: &[String]) -> Result<Options, String> {
@@ -679,6 +709,8 @@ fn parse(rest: &[String]) -> Result<Options, String> {
         db: None,
         bench: true,
         folders: Vec::new(),
+        sort_only: false,
+        runs: 3,
     };
     let mut it = rest.iter();
     while let Some(a) = it.next() {
@@ -688,6 +720,14 @@ fn parse(rest: &[String]) -> Result<Options, String> {
             "--folder" => o
                 .folders
                 .push(PathBuf::from(it.next().ok_or("--folder needs a folder")?)),
+            "--sort-only" => o.sort_only = true,
+            "--runs" => {
+                o.runs = it
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .filter(|&n| n > 0)
+                    .ok_or("--runs needs a positive number")?;
+            }
             n if n.parse::<usize>().is_ok() => o.tracks = n.parse().unwrap_or(150_000),
             other => return Err(format!("unknown argument {other}")),
         }
@@ -905,24 +945,44 @@ fn bench_search(db: &Db, table: &mut Table) -> Result<(), String> {
             &m2,
         );
     }
-    // Sorted ids alone: an autoplaylist with a sort field (sorted outside SQL since
-    // Faz 17; 50 ms at 150,000 tracks is not reached, see `Db::search_ids`).
-    for (q, order) in [
-        ("", ("title", false)),
-        ("", ("rating", true)),
-        ("a", ("artist", false)),
-    ] {
-        let (ids, m) = measure(|| -> Result<usize, String> {
-            let compiled = query::compile(q, NOW).map_err(|e| e.to_string())?;
-            Ok(db.search_ids(&compiled, Some(order))?.len())
-        });
+    Ok(())
+}
+
+/// Step 5: every sort field (and `random`) over the whole library ("") and a word
+/// search ("a"), ids only, then the whole library as full rows; the median of `runs`.
+fn bench_sorts(db: &Db, runs: usize, table: &mut Table) -> Result<(), String> {
+    let fields = || query::FIELD_NAMES.into_iter().chain(["random"]);
+    let mut cases: Vec<(&str, &str, bool, bool)> = Vec::new();
+    for (q, directions) in [("", &[false, true][..]), ("a", &[false][..])] {
+        for field in fields() {
+            for &descending in directions {
+                cases.push((q, field, descending, false));
+            }
+        }
+    }
+    // Full rows: what an autoplaylist reads; first unsorted, for the difference.
+    cases.push(("", "", false, true));
+    for field in fields() {
+        cases.push(("", field, false, true));
+    }
+    for (q, field, descending, rows) in cases {
+        let compiled = query::compile(q, NOW).map_err(|e| e.to_string())?;
+        let order = (!field.is_empty()).then_some((field, descending));
+        let (n, m, lo, hi) = measure_median(runs, || {
+            if rows {
+                Ok(db.search(&compiled, order)?.len())
+            } else {
+                Ok(db.search_ids(&compiled, order)?.len())
+            }
+        })?;
+        let by = match order {
+            Some((f, d)) => format!(" by {f} {}", if d { "desc" } else { "asc" }),
+            None => String::new(),
+        };
+        let what = if rows { "rows" } else { "ids" };
         table.add(
-            &format!(
-                "search ids {q:?} by {} {}",
-                order.0,
-                if order.1 { "desc" } else { "asc" }
-            ),
-            format!("{} ids", ids?),
+            &format!("sort {what} {q:?}{by}"),
+            format!("{n} {what}, {lo:.1}–{hi:.1}"),
             &m,
         );
     }
@@ -1081,10 +1141,18 @@ pub fn run(_root: &Path, rest: &[String]) -> Result<(), String> {
         Some(p) => p.clone(),
         None => temp.join("library.db"),
     };
+    let mut table = Table::new();
+    if o.sort_only && path.exists() {
+        let (db, m) = measure(|| Db::open(&path));
+        let db = db?;
+        table.add("open (and migrate) database", "", &m);
+        bench_sorts(&db, o.runs, &mut table)?;
+        table.print_markdown();
+        return Ok(());
+    }
     if path.exists() {
         return Err(format!("{} exists already", path.display()));
     }
-    let mut table = Table::new();
     let (tracks, m) = measure(|| generate(o.tracks));
     table.add(
         "generate synthetic tracks (memory)",
@@ -1101,11 +1169,17 @@ pub fn run(_root: &Path, rest: &[String]) -> Result<(), String> {
         let (db, m) = measure(|| Db::open(&path));
         let db = db?;
         table.add("open database", "", &m);
+        if o.sort_only {
+            bench_sorts(&db, o.runs, &mut table)?;
+            table.print_markdown();
+            return Ok(());
+        }
         let (counts, m) = measure(|| db.counts());
         let (t, a) = counts?;
         table.add("counts (tracks, albums)", format!("{t} / {a}"), &m);
         let tree = bench_tree(&db, &mut table)?;
         bench_search(&db, &mut table)?;
+        bench_sorts(&db, o.runs, &mut table)?;
         // Playlists in library order (album groups), as the tree / a search sends them.
         let compiled = query::compile("", NOW).map_err(|e| e.to_string())?;
         let ordered: Vec<TrackInfo> = db
@@ -1158,6 +1232,12 @@ mod tests {
         let o = parse(&["2000".into(), "--no-bench".into()]).expect("parse");
         assert_eq!(o.tracks, 2000);
         assert!(!o.bench);
+        assert!(!o.sort_only);
+        assert_eq!(o.runs, 3);
+        let o = parse(&["--sort-only".into(), "--runs".into(), "5".into()]).expect("parse");
+        assert!(o.sort_only);
+        assert_eq!(o.runs, 5);
+        assert!(parse(&["--runs".into(), "0".into()]).is_err());
         assert!(parse(&["--what".into()]).is_err());
         assert!(parse(&["0".into()]).is_err());
     }

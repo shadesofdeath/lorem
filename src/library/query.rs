@@ -270,16 +270,44 @@ pub fn order_by(field: &str, descending: bool) -> Option<String> {
     Some(format!("{key} {dir}, {TIE_BREAK}"))
 }
 
-/// The column expression [`order_by`] sorts `field` by and whether it is compared
-/// folded (text fields: [`fold`] of the value, NULL first) rather than as stored;
-/// `None` for `random` and unknown fields. Lets the database sort large results
-/// outside SQL with the same order (see `Db::search_ids`).
-pub fn sort_column(field: &str) -> Option<(&'static str, bool)> {
-    if normalize_name(field) == "random" {
+/// What [`order_by`] sorts a field by, for sorting outside SQL (see
+/// [`sort_column`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SortColumn {
+    /// The column expression over the aliases `t` and `s`.
+    pub expr: &'static str,
+    /// Whether values compare folded (text fields: [`fold`] of the value as text,
+    /// NULL first) rather than as stored.
+    pub folded: bool,
+    /// Whether the value is the [`file_name`] of `expr` (the `filename` field, whose
+    /// `ORDER BY` uses `lfilename(t.path)`): taken outside SQL, it costs no function
+    /// call and no string per row.
+    pub file_name: bool,
+}
+
+/// The column [`order_by`] sorts `field` by; `None` for `random` and unknown fields.
+/// Lets the database sort large results outside SQL with the same order (see
+/// `Db::search_ids`).
+pub fn sort_column(field: &str) -> Option<SortColumn> {
+    if sort_is_random(field) {
         return None;
     }
     let f = Field::lookup(field)?;
-    Some((f.sql(), f.kind() == Kind::Text))
+    let file_name = f == Field::FileName;
+    Some(SortColumn {
+        expr: if file_name {
+            Field::Path.sql()
+        } else {
+            f.sql()
+        },
+        folded: f.kind() == Kind::Text,
+        file_name,
+    })
+}
+
+/// Whether `field` is `random` (any order; [`order_by`] gives `RANDOM()`).
+pub fn sort_is_random(field: &str) -> bool {
+    normalize_name(field) == "random"
 }
 
 /// Whether [`order_by`] for `field` references the stats table `s`.
@@ -298,28 +326,7 @@ pub fn fold(s: &str) -> String {
         return s.to_ascii_lowercase();
     }
     let mut out = String::with_capacity(s.len());
-    let mut after_i = false;
-    for c in s.chars() {
-        if c.is_ascii() {
-            // Runs once per row inside SQL: keep the common case cheap.
-            let lower = c.to_ascii_lowercase();
-            out.push(lower);
-            after_i = lower == 'i';
-            continue;
-        }
-        match c {
-            'İ' | 'ı' => {
-                out.push('i');
-                after_i = true;
-                continue;
-            }
-            '\u{307}' if after_i => continue,
-            'ς' => out.push('σ'),
-            'ß' | 'ẞ' => out.push_str("ss"),
-            _ => out.extend(c.to_lowercase()),
-        }
-        after_i = false;
-    }
+    fold_chars(s, |c| out.push(c));
     out
 }
 
@@ -329,7 +336,38 @@ pub fn fold_into(s: &str, out: &mut Vec<u8>) {
     if s.is_ascii() {
         out.extend(s.bytes().map(|b| b.to_ascii_lowercase()));
     } else {
-        out.extend_from_slice(fold(s).as_bytes());
+        fold_chars(s, |c| {
+            out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        });
+    }
+}
+
+/// The characters of [`fold`]`(s)`, one by one.
+fn fold_chars(s: &str, mut emit: impl FnMut(char)) {
+    let mut after_i = false;
+    for c in s.chars() {
+        if c.is_ascii() {
+            // Runs once per row inside SQL: keep the common case cheap.
+            let lower = c.to_ascii_lowercase();
+            emit(lower);
+            after_i = lower == 'i';
+            continue;
+        }
+        match c {
+            'İ' | 'ı' => {
+                emit('i');
+                after_i = true;
+                continue;
+            }
+            '\u{307}' if after_i => continue,
+            'ς' => emit('σ'),
+            'ß' | 'ẞ' => {
+                emit('s');
+                emit('s');
+            }
+            _ => c.to_lowercase().for_each(&mut emit),
+        }
+        after_i = false;
     }
 }
 
@@ -2088,12 +2126,17 @@ mod tests {
     #[test]
     fn fold_fast_paths_match_the_reference() {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut buf = b"kept".to_vec();
         for _ in 0..20_000 {
             let s: String = (0..rng.below(12)).map(|_| random_char(&mut rng)).collect();
             let folded = fold(&s);
             assert_eq!(folded, reference_fold(&s), "{s:?}");
             assert_eq!(fold(&folded), folded, "{s:?}");
+            buf.truncate(4);
+            fold_into(&s, &mut buf);
+            assert_eq!(&buf[4..], folded.as_bytes(), "{s:?}");
         }
+        assert_eq!(&buf[..4], b"kept");
     }
 
     #[test]
@@ -3326,6 +3369,36 @@ mod tests {
         assert!(!sort_uses_stats("year"));
         assert!(!sort_uses_stats("random"));
         assert!(!sort_uses_stats("bogus"));
+        // Outside SQL: the same expressions, the file name taken from the path.
+        for name in FIELD_NAMES {
+            let col = sort_column(name).unwrap_or_else(|| panic!("{name}"));
+            let expr = if col.file_name {
+                format!("lfilename({})", col.expr)
+            } else {
+                col.expr.to_owned()
+            };
+            let key = if col.folded {
+                format!("lfold({expr})")
+            } else {
+                expr
+            };
+            assert!(
+                order_by(name, false).is_some_and(|e| e.starts_with(&format!("{key} ASC, "))),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            sort_column("filename"),
+            Some(SortColumn {
+                expr: "t.path",
+                folded: true,
+                file_name: true
+            })
+        );
+        assert!(sort_column("year").is_some_and(|c| !c.folded && !c.file_name));
+        assert_eq!(sort_column("random"), None);
+        assert_eq!(sort_column("bogus"), None);
+        assert!(sort_is_random("Random") && !sort_is_random("rating"));
     }
 
     #[test]

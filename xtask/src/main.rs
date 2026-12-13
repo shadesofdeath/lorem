@@ -32,7 +32,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "usage: cargo xtask <command> [args]\n\
-                 \x20 bench-library [TRACKS] [--db FILE] [--folder DIR]... [--no-bench]\n\
+                 \x20 bench-library [TRACKS] [--db FILE] [--folder DIR]... [--no-bench] [--sort-only] [--runs N]\n\
                  \x20 gen-fixtures [--many N | --flac-album] [--out DIR]\n\
                  \x20 icon\n\
                  \x20 package [--arch x64,x86,arm64] [--skip-build] [--no-setup] [--out DIR]\n\

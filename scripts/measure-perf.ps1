@@ -79,7 +79,7 @@ function Measure-Startup([string]$RenderMode) {
             New-Item -ItemType Directory -Force $dir | Out-Null
             $null = & xcopy.exe /J /Q /Y $Exe "$dir\" 2>&1
             if ($LASTEXITCODE -ne 0) { throw "xcopy /J failed ($LASTEXITCODE)" }
-            try { $cold += Measure-Start (Join-Path $dir "lorem.exe") $h $renderArg }
+            try { $cold += Measure-Start (Join-Path $dir (Split-Path -Leaf $Exe)) $h $renderArg }
             finally { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dir }
         }
         foreach ($k in @(@("warm", $warm, 150), @("cold", $cold, 400))) {

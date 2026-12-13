@@ -21,8 +21,11 @@
   T3    T2 plus a registered library folder of 5,000 real files (`gen-fixtures
         --many 5000`) that the start-up scan reads: the peak (sampled every 100 ms
         until 5 s after the scan's log line) must stay <= 80 MB and 30 s after the
-        scan the private working set must be back at the T2 level: the T2 row of the
-        same run (+5 %) when T2 was measured too, else the T2 budget (45 MB)
+        scan the private working set must be back at the T2 level of the scanned
+        library (155,000 tracks): Lorem is then closed and started again on the same
+        home (the scan finds nothing new) and its level after the usual wait is the
+        "T3 restart" row; "T3 +30 s" is "NOT BACK" unless some sample after the scan
+        line fell to that level +5 % within the 30 s, "OVER" above the T2 budget
   Heap  T0 with the debug build: the counting allocator's line in the log 10 s after
         start-up (README: the application's own heap <= 3 MB)
 
@@ -206,17 +209,34 @@ function Measure-T3([string]$RenderMode) {
         }
         if (-not $scanAt) { throw "no 'library scan:' line in $log" }
         $peak = ($trace | Where-Object { $_.T -le $scanAt + 5 } | Measure-Object -Property Ws -Maximum).Maximum
-        # "Back to T2": this run's T2 (+5 %) when it was measured, else the T2 budget.
-        $t2 = $Results | Where-Object { $_.Scenario -eq "T2" -and $_.Render -eq $RenderMode } | Select-Object -First 1
-        $level = if ($t2) { [double]$t2."WS private MB" * 1.05 } else { [double]$Budget.T2 }
-        $levelText = if ($t2) { "T2 of this run +5 % ({0:N1} MB)" -f $level } else { "the T2 budget" }
-        $back = $trace | Where-Object { $_.T -gt $scanAt -and $_.Ws -le $level * 1MB } | Select-Object -First 1
         $mem = Measure-LoremMemory $p -Samples $Samples
         if ($Breakdown) { Write-Host ([LoremMeasure]::PrivateBreakdown($p.Id, 8)) }
         $peakPrivate = [LoremMeasure]::PeakPrivateBytes($p.Id)
         $scanMs = if ($scanLine -match "in (\d+) ms") { $Matches[1] } else { "?" }
-        $backText = if ($back) { "{0:N1} s" -f ($back.T - $scanAt) } else { "not within 30 s" }
         $peakMb = ConvertTo-MB $peak
+        # "Back to T2": the T2 level of the scanned library, measured like T2 on a new start
+        # of the same home (the 5,000 files are known, the scan finds nothing new).
+        Stop-Lorem $p
+        $skip = @(Get-Content -LiteralPath $log -Encoding UTF8 -ErrorAction SilentlyContinue).Count
+        $p = Start-Lorem -Exe $Exe -LoremHome $s.Home -AppArgs $s.Args
+        [void](Wait-LoremWindow $p)
+        $rescan = $null
+        $sw2 = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $rescan -and $sw2.Elapsed.TotalSeconds -lt 60) {
+            $rescan = Get-Content -LiteralPath $log -Encoding UTF8 -ErrorAction SilentlyContinue |
+                Select-Object -Skip $skip | Where-Object { $_ -match "library scan: \d+ new" } |
+                Select-Object -First 1
+            if (-not $rescan) { Start-Sleep -Milliseconds 100 }
+        }
+        if (-not $rescan) { throw "no 'library scan:' line after the restart in $log" }
+        Start-Sleep -Seconds ([math]::Max(0, $WaitSeconds - [int]$sw2.Elapsed.TotalSeconds))
+        $restart = Measure-LoremMemory $p -Samples $Samples
+        $restartMb = ConvertTo-MB $restart.WsPrivate
+        $level = $restartMb * 1.05
+        $back = $trace | Where-Object { $_.T -gt $scanAt -and $_.Ws -le $level * 1MB } | Select-Object -First 1
+        $backText = if ($back) { "{0:N1} s" -f ($back.T - $scanAt) } else { "not within 30 s" }
+        $t2 = $Results | Where-Object { $_.Scenario -eq "T2" -and $_.Render -eq $RenderMode } | Select-Object -First 1
+        $t2Text = if ($t2) { "; T2 of this run {0:N1} MB" -f [double]$t2."WS private MB" } else { "" }
         $Results.Add([pscustomobject]@{
             Scenario        = "T3 peak"
             Render          = $RenderMode
@@ -237,10 +257,21 @@ function Measure-T3([string]$RenderMode) {
             "Private MB"    = ConvertTo-MB $mem.PrivateBytes
             "WS total MB"   = ConvertTo-MB $mem.WorkingSet
             "Budget MB"     = $Budget.T2
-            Result          = if ($after -le $Budget.T2) { "ok" } else { "OVER" }
-            Note            = "back to $levelText after $backText"
+            Result          = if ($after -gt $Budget.T2) { "OVER" } elseif (-not $back) { "NOT BACK" } else { "ok" }
+            Note            = ("back to the T3 restart level +5 % ({0:N1} MB) after $backText$t2Text" -f $level)
         })
-        $Results | Select-Object -Last 2 | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+        $Results.Add([pscustomobject]@{
+            Scenario        = "T3 restart"
+            Render          = $RenderMode
+            "WS private MB" = $restartMb
+            "API check MB"  = ConvertTo-MB $restart.WsPrivateApi
+            "Private MB"    = ConvertTo-MB $restart.PrivateBytes
+            "WS total MB"   = ConvertTo-MB $restart.WorkingSet
+            "Budget MB"     = $Budget.T2
+            Result          = if ($restartMb -le $Budget.T2) { "ok" } else { "OVER" }
+            Note            = "the scanned library (150,000 + 5,000 tracks) started again: its T2 level"
+        })
+        $Results | Select-Object -Last 3 | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
     }
     finally {
         Stop-Lorem $p

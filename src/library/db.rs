@@ -33,7 +33,10 @@ use rusqlite::{
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::path::Path;
+use std::hash::BuildHasherDefault;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod scrobble_queue;
@@ -220,6 +223,12 @@ pub(crate) struct RowState {
 pub struct Db {
     conn: Connection,
     fts: bool,
+    /// The file (`None` in memory), for [`Db::side`].
+    path: Option<PathBuf>,
+    /// A second, read-only connection to the same file, opened by the first sorted
+    /// [`Db::search_ids`] of everything or plain words: it reads the sort values
+    /// while this connection walks the library order (see [`Db::sorted_walk_ids`]).
+    side: Mutex<Option<Connection>>,
 }
 
 impl Db {
@@ -230,15 +239,15 @@ impl Db {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("cannot create library folder: {e}"))?;
         }
-        Db::init(Connection::open(path).db()?)
+        Db::init(Connection::open(path).db()?, Some(path.to_path_buf()))
     }
 
     /// A private in-memory database (tests, tools).
     pub fn open_in_memory() -> Result<Db, String> {
-        Db::init(Connection::open_in_memory().db()?)
+        Db::init(Connection::open_in_memory().db()?, None)
     }
 
-    fn init(mut conn: Connection) -> Result<Db, String> {
+    fn init(mut conn: Connection, path: Option<PathBuf>) -> Result<Db, String> {
         conn.busy_timeout(BUSY_TIMEOUT).db()?;
         register_functions(&conn).db()?;
         enable_wal(&conn).db()?;
@@ -251,7 +260,12 @@ impl Db {
         let fts5 = fts5_compiled(&conn);
         migrate(&mut conn, fts5)?;
         let fts = fts5 && table_exists(&conn, "tracks_fts").db()?;
-        Ok(Db { conn, fts })
+        Ok(Db {
+            conn,
+            fts,
+            path,
+            side: Mutex::new(None),
+        })
     }
 
     /// Whether word search (FTS5) works. Without it README §10.1 asks for an indexed
@@ -475,18 +489,22 @@ impl Db {
     /// library order (album artist, album, disc, track, path).
     ///
     /// A sort field is applied outside SQL: SQLite returns the matches in library
-    /// order with the field's value, and a stable sort by that value (folded for
-    /// text) leaves equal values in library order, exactly as `ORDER BY value,
-    /// library order` would; without folding every value through `lfold()` and
-    /// SQLite's sorter. 150,000 tracks by title: ~100 ms (~160 ms in SQL), ~30 of
-    /// them reading the rows and the rest folding and sorting the titles; by rating
-    /// ~80 ms, nearly all of it the join with the statistics. 50 ms would take a
-    /// stored sort key (an index per field).
+    /// order with the field's value, and sorting by that value (folded for text) with
+    /// equal values in library order gives exactly `ORDER BY value, library order`,
+    /// without folding every value through `lfold()` and SQLite's sorter. Everything
+    /// and plain words read the values apart from the library order (see
+    /// [`Db::sorted_walk_ids`]): 150,000 tracks by a field in 26–47 ms, by path ~54
+    /// (reading each row's value in library order: 60–100 ms; in SQL ~160 ms).
     pub fn search_ids(
         &self,
         q: &Compiled,
         order: Option<(&str, bool)>,
     ) -> Result<Vec<i64>, String> {
+        if let Some((field, descending)) = order {
+            if let Some(ids) = self.sorted_walk_ids(q, field, descending)? {
+                return Ok(ids);
+            }
+        }
         self.collect_rows("t.id", q, order, |r| r.get(0))
     }
 
@@ -542,20 +560,93 @@ impl Db {
         let mut rows = stmt
             .query(params_from_iter(q.params.iter().map(sql_value)))
             .db()?;
-        let mut items = Vec::new();
-        let Some((folded, descending)) = key else {
-            while let Some(r) = rows.next().db()? {
-                items.push(read(r).db()?);
+        let (col, descending) = match key {
+            Some(Outside::Column(col, descending)) => (col, descending),
+            outside => {
+                let mut items = Vec::new();
+                while let Some(r) = rows.next().db()? {
+                    items.push(read(r).db()?);
+                }
+                if matches!(outside, Some(Outside::Shuffle)) {
+                    shuffle(&mut items);
+                }
+                return Ok(items);
             }
-            return Ok(items);
         };
-        let mut keys = SortKeys::default();
+        let (mut items, mut keys) = (Vec::new(), SortKeys::default());
         while let Some(r) = rows.next().db()? {
-            keys.push(r.get_ref(key_col).db()?, folded);
+            keys.push(r.get_ref(key_col).db()?, col);
             items.push(read(r).db()?);
         }
         permute(&mut items, keys.order(descending));
         Ok(items)
+    }
+
+    /// [`Db::search_ids`] for everything or plain words sorted by `field` (`None`
+    /// for other queries, `random` and unknown fields). The ids come from the walk of
+    /// `tracks_library` in library order, as unsorted; the values of every track from
+    /// a second statement ([`SortValues`]), merged by id: reading a column of each
+    /// row in library order cost more than all the rest (150,000 rows: ~35 ms of page
+    /// reads through the 2 MB cache, where one pass over the whole table takes ~20 ms
+    /// and over a covering index ~6 ms). The second statement runs on the side
+    /// connection while this one walks; or after the walk in the same transaction —
+    /// in memory, inside a transaction, or when another connection committed
+    /// meanwhile (`PRAGMA data_version` tells), since the two would not have seen the
+    /// same rows.
+    fn sorted_walk_ids(
+        &self,
+        q: &Compiled,
+        field: &str,
+        descending: bool,
+    ) -> Result<Option<Vec<i64>>, String> {
+        if q.where_sql != "1" && q.where_sql != WORDS_ONLY {
+            return Ok(None);
+        }
+        let Some(col) = query::sort_column(field) else {
+            return Ok(None);
+        };
+        let values = SortValues {
+            col,
+            stats: query::sort_uses_stats(field),
+        };
+        let walk = format!(
+            "SELECT t.id FROM tracks t INDEXED BY tracks_library \
+             WHERE t.in_library = 1 AND t.missing = 0 AND ({}) ORDER BY {LIBRARY_ORDER}",
+            q.where_sql
+        );
+        let read_ids = |conn: &Connection| -> rusqlite::Result<Vec<i64>> {
+            let mut stmt = conn.prepare_cached(&walk)?;
+            let rows = stmt.query_map(params_from_iter(q.params.iter().map(sql_value)), |r| {
+                r.get(0)
+            })?;
+            rows.collect()
+        };
+        // Inside a transaction this connection may see its own uncommitted rows,
+        // which the side connection does not (and `data_version` does not tell).
+        if let (Some(path), true) = (&self.path, self.conn.is_autocommit()) {
+            let before = data_version(&self.conn).db()?;
+            let side = &self.side;
+            let (ids, read) = std::thread::scope(|s| {
+                let reading = s.spawn(|| side_values(side, path, values));
+                (read_ids(&self.conn), reading.join().ok().flatten())
+            });
+            let ids = ids.db()?;
+            if let Some((value_ids, keys)) = read {
+                if data_version(&self.conn).db()? == before {
+                    if let Some(keys) = keys.by_rank(&ids, &value_ids) {
+                        return Ok(Some(in_order(&ids, &keys.order(descending))));
+                    }
+                }
+            }
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred).db()?;
+        let ids = read_ids(&tx).db()?;
+        let (value_ids, keys) = values.read(&tx).db()?;
+        tx.commit().db()?;
+        let keys = keys
+            .by_rank(&ids, &value_ids)
+            .ok_or("a library track has no sort value")?;
+        Ok(Some(in_order(&ids, &keys.order(descending))))
     }
 
     /// The tracks with these ids (statistics filled in, `id = 0`), in the order of
@@ -1546,10 +1637,18 @@ fn move_all(conn: &Connection, moves: &[(i64, String)]) -> rusqlite::Result<usiz
 /// The `where_sql` of a query of plain words ([`query::compile`]'s full-text match).
 const WORDS_ONLY: &str = "t.id IN (SELECT rowid FROM tracks_fts WHERE tracks_fts MATCH ?)";
 
-/// How a search's rows still have to be sorted: `Some((folded, descending))` when its
-/// statement returns them in library order with the sort field's value as an extra
-/// last column (see [`Db::search_ids`]); `None` when SQL sorts them (`random` too).
-type SortOutside = Option<(bool, bool)>;
+/// How a search's rows, which its statement returns in library order, still have to
+/// be ordered (see [`Db::search_ids`]).
+#[derive(Clone, Copy)]
+enum Outside {
+    /// By the sort column, an extra last column; descending if set.
+    Column(query::SortColumn, bool),
+    /// Shuffled (`random`): no sort by `RANDOM()` in SQL.
+    Shuffle,
+}
+
+/// `None`: the statement returns the rows in their final order.
+type SortOutside = Option<Outside>;
 
 /// The search statement selecting `columns`, and how its rows still have to be
 /// sorted. The planner cannot know how many rows a filter keeps, and guessing wrong
@@ -1568,17 +1667,17 @@ fn search_sql(
     let (columns, order, key) = match order {
         None => (columns.to_owned(), LIBRARY_ORDER.to_owned(), None),
         Some((field, descending)) => match query::sort_column(field) {
-            Some((expr, folded)) => (
-                format!("{columns}, {expr}"),
+            Some(col) => (
+                format!("{columns}, {}", col.expr),
                 LIBRARY_ORDER.to_owned(),
-                Some((folded, descending)),
+                Some(Outside::Column(col, descending)),
             ),
-            None => (
+            None if query::sort_is_random(field) => (
                 columns.to_owned(),
-                query::order_by(field, descending)
-                    .ok_or_else(|| format!("unknown sort field: {field}"))?,
-                None,
+                LIBRARY_ORDER.to_owned(),
+                Some(Outside::Shuffle),
             ),
+            None => return Err(format!("unknown sort field: {field}")),
         },
     };
     let walk = order == LIBRARY_ORDER && (q.where_sql == "1" || q.where_sql == WORDS_ONLY);
@@ -1611,6 +1710,18 @@ enum SortValue {
     Blob(u32, u32),
 }
 
+impl SortValue {
+    /// SQLite's type order: NULL, numbers, text, blobs.
+    fn class(self) -> usize {
+        match self {
+            SortValue::Null => 0,
+            SortValue::Int(_) | SortValue::Real(_) => 1,
+            SortValue::Text(..) => 2,
+            SortValue::Blob(..) => 3,
+        }
+    }
+}
+
 /// The sort values of a search's rows, their text in one string.
 #[derive(Default)]
 struct SortKeys {
@@ -1619,15 +1730,25 @@ struct SortKeys {
 }
 
 impl SortKeys {
-    /// Adds the next row's value; `folded` stores text values (and numbers, as
-    /// `lfold()` turns them into text) folded, as `lfold()` returns them.
-    fn push(&mut self, v: ValueRef<'_>, folded: bool) {
+    /// Adds the next row's value of `col`: folded columns store text values (and
+    /// numbers, as `lfold()` turns them into text) folded, as `lfold()` returns them,
+    /// file names as `lfold(lfilename())` does.
+    fn push(&mut self, v: ValueRef<'_>, col: query::SortColumn) {
         let value = match v {
             ValueRef::Null => SortValue::Null,
-            v if folded => {
+            v if col.folded => {
                 let start = self.bytes.len();
-                if let Some(text) = sql_text(v) {
-                    query::fold_into(&text, &mut self.bytes);
+                let v = match v {
+                    // Only the file name needs converting from UTF-8.
+                    ValueRef::Text(path) if col.file_name => ValueRef::Text(file_name_bytes(path)),
+                    v => v,
+                };
+                match v {
+                    // What `fold_into` makes of ASCII, without checking it twice.
+                    ValueRef::Text(b) if b.is_ascii() => {
+                        self.bytes.extend(b.iter().map(u8::to_ascii_lowercase));
+                    }
+                    v => self.push_folded(v, col),
                 }
                 SortValue::Text(start as u32, (self.bytes.len() - start) as u32)
             }
@@ -1647,73 +1768,357 @@ impl SortKeys {
         self.values.push(value);
     }
 
+    /// Appends the folded text of `v` (a number as its text; NULL appends nothing).
+    fn push_folded(&mut self, v: ValueRef<'_>, col: query::SortColumn) {
+        if let Some(text) = sql_text(v) {
+            let text = if col.file_name {
+                query::file_name(&text)
+            } else {
+                &text
+            };
+            query::fold_into(text, &mut self.bytes);
+        }
+    }
+
+    /// These values (read in another order, `scan_ids[i]` the row of value `i`) in
+    /// the order of `ids`; `None` when one of `ids` has no value.
+    fn by_rank(self, ids: &[i64], scan_ids: &[i64]) -> Option<SortKeys> {
+        let ranks = Ranks::new(ids);
+        let mut values: Vec<Option<SortValue>> = vec![None; ids.len()];
+        for (&id, &v) in scan_ids.iter().zip(&self.values) {
+            if let Some(slot) = ranks.get(id).and_then(|rank| values.get_mut(rank)) {
+                *slot = Some(v);
+            }
+        }
+        Some(SortKeys {
+            values: values.into_iter().collect::<Option<Vec<_>>>()?,
+            bytes: self.bytes,
+        })
+    }
+
+    /// Numbers as SQLite compares them (an integer against a real numerically).
     fn cmp(&self, a: SortValue, b: SortValue) -> Ordering {
         use SortValue::*;
-        let class = |v: SortValue| match v {
-            Null => 0,
-            Int(_) | Real(_) => 1,
-            Text(..) => 2,
-            Blob(..) => 3,
-        };
-        let bytes = |start: u32, len: u32| {
-            self.bytes
-                .get(start as usize..(start + len) as usize)
-                .unwrap_or_default()
-        };
         match (a, b) {
             (Int(x), Int(y)) => x.cmp(&y),
             (Int(x), Real(y)) => cmp_int_real(x, y),
             (Real(x), Int(y)) => cmp_int_real(y, x).reverse(),
             (Real(x), Real(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-            (Text(s, l), Text(t, m)) | (Blob(s, l), Blob(t, m)) => bytes(s, l).cmp(bytes(t, m)),
-            _ => class(a).cmp(&class(b)),
+            _ => a.class().cmp(&b.class()),
         }
     }
 
-    /// Row indices sorted by value, ties in the order the rows came (library order).
+    fn bytes_of(&self, v: SortValue) -> &[u8] {
+        match v {
+            SortValue::Text(start, len) | SortValue::Blob(start, len) => self
+                .bytes
+                .get(start as usize..start as usize + len as usize)
+                .unwrap_or_default(),
+            _ => &[],
+        }
+    }
+
+    /// Row indices sorted by value, ties in the order the rows came (library order),
+    /// descending too. Each type class is sorted on its own; integers and text sort
+    /// as integer keys that end in the row, so that most of the work is sorting
+    /// plain integers and every tie keeps the row order.
     fn order(&self, descending: bool) -> Vec<usize> {
-        // (type class, first 8 bytes of text, row): most comparisons end before the
-        // full value, which is compared only on equal prefixes.
-        let mut keyed: Vec<(u8, u64, u32)> = self
-            .values
+        let mut classes: [Vec<u32>; 4] = Default::default();
+        for (i, v) in self.values.iter().enumerate() {
+            classes[v.class()].push(i as u32);
+        }
+        let mut out = Vec::with_capacity(self.values.len());
+        for class in 0..4 {
+            let class = if descending { 3 - class } else { class };
+            let rows = &mut classes[class];
+            match class {
+                1 => self.sort_numbers(rows, descending),
+                2 | 3 => self.sort_bytes(rows, descending),
+                // NULLs are all equal.
+                _ => {}
+            }
+            out.extend(rows.iter().map(|&r| r as usize));
+        }
+        out
+    }
+
+    /// Sorts the rows of numbers: integers as (order-preserving key, row); with a real
+    /// among them, by comparison (rare: no column holds reals).
+    fn sort_numbers(&self, rows: &mut [u32], descending: bool) {
+        let keys: Option<Vec<u128>> = rows
             .iter()
-            .enumerate()
-            .map(|(i, &v)| {
-                let (class, prefix) = match v {
-                    SortValue::Null => (0, 0),
-                    SortValue::Int(_) | SortValue::Real(_) => (1, 0),
-                    SortValue::Text(start, len) => (2, self.prefix(start, len)),
-                    SortValue::Blob(start, len) => (3, self.prefix(start, len)),
-                };
-                (class, prefix, i as u32)
+            .map(|&r| match self.values[r as usize] {
+                SortValue::Int(x) => {
+                    let key = (x as u64) ^ (1 << 63);
+                    let key = if descending { !key } else { key };
+                    Some(u128::from(key) << 64 | u128::from(r))
+                }
+                _ => None,
             })
             .collect();
-        // `sort_by` is stable: equal values keep the library order, also descending.
-        keyed.sort_by(|a, b| {
-            let o =
-                a.0.cmp(&b.0)
-                    .then(a.1.cmp(&b.1))
-                    .then_with(|| self.cmp(self.values[a.2 as usize], self.values[b.2 as usize]));
-            if descending {
-                o.reverse()
-            } else {
-                o
+        match keys {
+            Some(mut keys) => {
+                keys.sort_unstable();
+                for (slot, key) in rows.iter_mut().zip(keys) {
+                    *slot = key as u32;
+                }
             }
-        });
-        keyed.into_iter().map(|k| k.2 as usize).collect()
+            None => rows.sort_unstable_by(|&a, &b| {
+                let o = self.cmp(self.values[a as usize], self.values[b as usize]);
+                let o = if descending { o.reverse() } else { o };
+                o.then(a.cmp(&b))
+            }),
+        }
     }
 
-    /// The first 8 bytes of a stored value, big-endian, zero-padded: ordered like the
-    /// bytes themselves wherever two prefixes differ.
-    fn prefix(&self, start: u32, len: u32) -> u64 {
-        let mut b = [0u8; 8];
-        let s = start as usize;
-        let n = (len as usize).min(8);
-        if let Some(src) = self.bytes.get(s..s + n) {
-            b[..n].copy_from_slice(src);
-        }
-        u64::from_be_bytes(b)
+    /// The bytes of row `r`'s value from `depth` on.
+    fn rest(&self, r: u32, depth: usize) -> &[u8] {
+        self.bytes_of(self.values[r as usize])
+            .get(depth..)
+            .unwrap_or_default()
     }
+
+    /// Sorts the rows of text (or blob) values by their bytes, 8 at a time: a run of
+    /// rows sorts by (next 8 bytes, how many bytes are left up to 9, row), and runs
+    /// that still agree with bytes left go on 8 bytes further. Bytes past the end
+    /// count as zero, the count of bytes left puts a value before its extensions.
+    /// Bytes every row of a run shares are skipped first (paths share long prefixes).
+    fn sort_bytes(&self, rows: &mut [u32], descending: bool) {
+        let mut keys: Vec<u128> = Vec::with_capacity(rows.len());
+        let mut work = vec![(0, rows.len(), 0)];
+        while let Some((start, end, depth)) = work.pop() {
+            let run = &mut rows[start..end];
+            let Some((&head, tail)) = run.split_first() else {
+                continue;
+            };
+            let first = self.rest(head, depth);
+            let mut shared = first.len();
+            for &r in tail {
+                shared = common_prefix(&first[..shared], self.rest(r, depth));
+                if shared == 0 {
+                    break;
+                }
+            }
+            let depth = depth + shared;
+            keys.clear();
+            keys.extend(run.iter().map(|&r| {
+                let rest = self.rest(r, depth);
+                let mut chunk = [0u8; 8];
+                let n = rest.len().min(8);
+                chunk[..n].copy_from_slice(&rest[..n]);
+                let (chunk, left) = (u64::from_be_bytes(chunk), rest.len().min(9) as u64);
+                let (chunk, left) = if descending {
+                    (!chunk, 9 - left)
+                } else {
+                    (chunk, left)
+                };
+                u128::from(chunk) << 64 | u128::from(left) << 32 | u128::from(r)
+            }));
+            keys.sort_unstable();
+            for (slot, key) in run.iter_mut().zip(&keys) {
+                *slot = *key as u32;
+            }
+            // Equal (chunk, left) with more than 8 bytes left: on to the next 8.
+            let more: u128 = if descending { 0 } else { 9 };
+            let mut i = 0;
+            while i < keys.len() {
+                let head = keys[i] >> 32;
+                let mut j = i + 1;
+                while j < keys.len() && keys[j] >> 32 == head {
+                    j += 1;
+                }
+                if j - i > 1 && (head & 0xFFFF_FFFF) == more {
+                    work.push((start + i, start + j, depth + 8));
+                }
+                i = j;
+            }
+        }
+    }
+}
+
+/// How many leading bytes `a` and `b` share.
+fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+    let n = a.len().min(b.len());
+    let (a, b) = (&a[..n], &b[..n]);
+    let mut i = 0;
+    while i + 8 <= n && a[i..i + 8] == b[i..i + 8] {
+        i += 8;
+    }
+    while i < n && a[i] == b[i] {
+        i += 1;
+    }
+    i
+}
+
+/// The part of a path's bytes after its last `\` or `/` (what [`query::file_name`]
+/// keeps; a separator is never part of a longer UTF-8 sequence).
+fn file_name_bytes(path: &[u8]) -> &[u8] {
+    match path.iter().rposition(|&b| b == b'\\' || b == b'/') {
+        Some(at) => &path[at + 1..],
+        None => path,
+    }
+}
+
+/// Hashes statistics keys (paths) 8 bytes per step, several times faster than the
+/// default hasher on 80-byte keys; the keys are the database's, not an attacker's.
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517C_C1B7_2722_0A95;
+        let mut h = self.0;
+        let mut words = bytes.chunks_exact(8);
+        for w in &mut words {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(w);
+            h = (h.rotate_left(5) ^ u64::from_le_bytes(b)).wrapping_mul(K);
+        }
+        for &b in words.remainder() {
+            h = (h.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+
+    fn finish(&self) -> u64 {
+        (self.0 ^ (self.0 >> 32)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    }
+}
+
+/// The places of ids in a list (each id once), for merging the rows of another
+/// statement: an array by id when the ids are dense enough (rowids usually are),
+/// else a map.
+enum Ranks {
+    Dense(Vec<u32>),
+    Sparse(HashMap<i64, u32>),
+}
+
+impl Ranks {
+    fn new(ids: &[i64]) -> Ranks {
+        let (min, max) = ids
+            .iter()
+            .fold((0, 0), |(lo, hi), &id| (id.min(lo), id.max(hi)));
+        if min >= 0 && max as u64 <= ids.len() as u64 * 4 + 4096 {
+            let mut at = vec![u32::MAX; max as usize + 1];
+            for (rank, &id) in ids.iter().enumerate() {
+                at[id as usize] = rank as u32;
+            }
+            Ranks::Dense(at)
+        } else {
+            Ranks::Sparse(
+                ids.iter()
+                    .enumerate()
+                    .map(|(rank, &id)| (id, rank as u32))
+                    .collect(),
+            )
+        }
+    }
+
+    fn get(&self, id: i64) -> Option<usize> {
+        let rank = match self {
+            Ranks::Dense(at) => *at.get(usize::try_from(id).ok()?)?,
+            Ranks::Sparse(map) => *map.get(&id)?,
+        };
+        (rank != u32::MAX).then_some(rank as usize)
+    }
+}
+
+/// `ids` in `order` (indices into `ids`).
+fn in_order(ids: &[i64], order: &[usize]) -> Vec<i64> {
+    order.iter().filter_map(|&i| ids.get(i).copied()).collect()
+}
+
+/// Reads the sort values of every track for [`Db::sorted_walk_ids`], in whatever
+/// order is cheapest, with their ids.
+#[derive(Clone, Copy)]
+struct SortValues {
+    col: query::SortColumn,
+    /// `col` is a statistics column (an expression over `s`).
+    stats: bool,
+}
+
+impl SortValues {
+    /// `SELECT id, value FROM tracks`: SQLite takes the smallest covering index
+    /// (album, track, genre, year, path) or one pass over the table. A statistics
+    /// value comes from the whole (small) `stats` table read into a map by key, the
+    /// key `path#subsong` from the path index, instead of a join lookup per track; a
+    /// track without statistics takes `col` over NULL statistics, as the join gives.
+    fn read(self, conn: &Connection) -> rusqlite::Result<(Vec<i64>, SortKeys)> {
+        let (col, expr) = (self.col, self.col.expr);
+        let (mut ids, mut keys) = (Vec::new(), SortKeys::default());
+        if !self.stats {
+            let mut stmt = conn.prepare_cached(&format!("SELECT t.id, {expr} FROM tracks t"))?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                ids.push(r.get(0)?);
+                keys.push(r.get_ref(1)?, col);
+            }
+            return Ok((ids, keys));
+        }
+        let none: Value = conn.query_row(
+            &format!(
+                "SELECT {expr} FROM (SELECT NULL AS key, NULL AS play_count, \
+                 NULL AS first_played, NULL AS last_played, NULL AS rating) s"
+            ),
+            [],
+            |r| r.get(0),
+        )?;
+        let mut stats: HashMap<Vec<u8>, Value, BuildHasherDefault<KeyHasher>> = HashMap::default();
+        {
+            let mut stmt = conn.prepare_cached(&format!("SELECT s.key, {expr} FROM stats s"))?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                // The join compares text keys only (NULL and blobs never match).
+                if let ValueRef::Text(key) = r.get_ref(0)? {
+                    stats.insert(key.to_vec(), r.get(1)?);
+                }
+            }
+        }
+        let mut stmt =
+            conn.prepare_cached("SELECT t.id, t.path || '#' || t.subsong FROM tracks t")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            ids.push(r.get(0)?);
+            let value = match r.get_ref(1)? {
+                ValueRef::Text(key) => stats.get(key).unwrap_or(&none),
+                _ => &none,
+            };
+            keys.push(ValueRef::from(value), col);
+        }
+        Ok((ids, keys))
+    }
+}
+
+/// [`SortValues::read`] on the side connection of the database at `path`, opened on
+/// first use; `None` when it cannot be opened or read (the caller reads on its own).
+fn side_values(
+    side: &Mutex<Option<Connection>>,
+    path: &Path,
+    values: SortValues,
+) -> Option<(Vec<i64>, SortKeys)> {
+    let mut side = side.lock().ok()?;
+    if side.is_none() {
+        *side = open_side(path).ok();
+    }
+    values.read(side.as_ref()?).ok()
+}
+
+/// The side connection: read-only, with the functions, and a small page cache since
+/// it only scans (each page is read once per scan).
+fn open_side(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    register_functions(&conn)?;
+    conn.execute_batch(
+        "PRAGMA query_only = 1; PRAGMA cache_size = -256; PRAGMA temp_store = FILE; \
+         PRAGMA mmap_size = 0;",
+    )?;
+    Ok(conn)
+}
+
+/// Changes on each commit of another connection (`PRAGMA data_version`).
+fn data_version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA data_version", [], |r| r.get(0))
 }
 
 /// Puts `items` in `order` (`order[k]`: the index of the item that goes to place `k`)
@@ -1735,6 +2140,28 @@ fn permute<T>(items: &mut [T], mut order: Vec<usize>) {
             k = from;
         }
         order[k] = DONE;
+    }
+}
+
+/// Shuffles `items` (Fisher–Yates; seeded by the clock and a call counter, so that
+/// two searches in the same instant differ), as `ORDER BY RANDOM()` would order them
+/// but without SQLite's sorter (150,000 rows: ~40 ms of it).
+fn shuffle<T>(items: &mut [T]) {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut state = nanos ^ CALLS.fetch_add(1, AtomicOrdering::Relaxed).rotate_right(17);
+    // SplitMix64.
+    let mut next = move || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    for i in (1..items.len()).rev() {
+        items.swap(i, (next() % (i as u64 + 1)) as usize);
     }
 }
 
@@ -2368,8 +2795,60 @@ mod tests {
     }
 
     #[test]
+    fn shuffling_keeps_every_item_and_varies() {
+        let items: Vec<u32> = (0..200).collect();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..5 {
+            let mut got = items.clone();
+            shuffle(&mut got);
+            seen.insert(got.clone());
+            got.sort_unstable();
+            assert_eq!(got, items);
+        }
+        assert!(seen.len() > 1, "consecutive shuffles differ");
+        let (mut none, mut one) = (Vec::<u8>::new(), vec![7]);
+        shuffle(&mut none);
+        shuffle(&mut one);
+        assert_eq!(one, [7]);
+    }
+
+    /// In memory the sort values of `search_ids` are read after the walk; in a file,
+    /// on the side connection while it runs.
+    #[test]
     fn sorting_outside_sql_matches_order_by() {
-        let mut db = mem();
+        check_sorting_outside_sql(mem());
+        let dir = temp_dir("sort");
+        let db = Db::open(&dir.join("library.db")).expect("open");
+        check_sorting_outside_sql(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The side connection reads each sort afresh: it sees what another connection
+    /// committed since the last one.
+    #[test]
+    fn sorted_ids_follow_other_connections() {
+        let dir = temp_dir("sort-side");
+        let mut a = Db::open(&dir.join("library.db")).expect("open a");
+        let mut b = Db::open(&dir.join("library.db")).expect("open b");
+        let q = compile("", NOW).expect("compile");
+        let sorted = |db: &Db, field: &str, descending: bool| -> Vec<i64> {
+            db.search_ids(&q, Some((field, descending)))
+                .expect("search")
+        };
+        let second = track(r"C:\M\b.flac", "B", "X", "Al", "Rock");
+        let b_id = insert(&mut a, std::slice::from_ref(&second))[0];
+        assert_eq!(sorted(&a, "title", false), [b_id]);
+        let a_id = insert(&mut b, &[track(r"C:\M\a.flac", "A", "X", "Al", "Rock")])[0];
+        assert_eq!(sorted(&a, "title", false), [a_id, b_id]);
+        assert_eq!(sorted(&a, "title", true), [b_id, a_id]);
+        b.set_rating(&second.key(), 5).expect("rate");
+        assert_eq!(sorted(&a, "rating", true), [b_id, a_id]);
+        assert!(a.side.lock().expect("side").is_some());
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn check_sorting_outside_sql(mut db: Db) {
         let mut seed = 0x2545_f491_4f6c_dd1d_u64;
         let mut next = move |n: usize| {
             seed ^= seed << 13;
@@ -2515,6 +2994,86 @@ mod tests {
         random.sort_unstable();
         assert_eq!(random, super::tests::ids(&db, ""));
         assert!(db.search_ids(&all, Some(("nonsense", false))).is_err());
+        let side = db.side.lock().expect("side").is_some();
+        assert_eq!(side, db.path.is_some(), "the side connection scanned");
+    }
+
+    #[test]
+    fn sort_keys_order_like_sqlite() {
+        let col = query::SortColumn {
+            expr: "",
+            folded: false,
+            file_name: false,
+        };
+        let mut keys = SortKeys::default();
+        let long = "x".repeat(40);
+        let values: Vec<Value> = vec![
+            Value::Text("ab".into()),
+            Value::Null,
+            Value::Integer(-3),
+            Value::Text("ab\0".into()),
+            Value::Real(2.5),
+            Value::Blob(vec![1]),
+            Value::Text(format!("{long}b")),
+            Value::Integer(2),
+            Value::Text("abcdefgh".into()),
+            Value::Text(format!("{long}a")),
+            Value::Integer(i64::MIN),
+            Value::Text("abcdefghi".into()),
+            Value::Null,
+            Value::Text("ab".into()),
+            Value::Integer(2),
+            Value::Text(long.clone()),
+            Value::Integer(i64::MAX),
+        ];
+        for v in &values {
+            keys.push(ValueRef::from(v), col);
+        }
+        // SQLite's ORDER BY of the same values, ties by row.
+        let conn = Connection::open_in_memory().expect("open");
+        conn.execute("CREATE TABLE v(row INTEGER, x)", [])
+            .expect("table");
+        for (row, v) in values.iter().enumerate() {
+            conn.execute("INSERT INTO v VALUES (?1, ?2)", params![row as i64, v])
+                .expect("insert");
+        }
+        for (descending, sql) in [
+            (false, "SELECT row FROM v ORDER BY x, row"),
+            (true, "SELECT row FROM v ORDER BY x DESC, row"),
+        ] {
+            let mut stmt = conn.prepare(sql).expect("prepare");
+            let expected: Vec<usize> = stmt
+                .query_map([], |r| r.get::<_, i64>(0))
+                .expect("query")
+                .map(|r| r.expect("row") as usize)
+                .collect();
+            assert_eq!(keys.order(descending), expected, "desc={descending}");
+        }
+        // Merging by id: every id needs a value.
+        let scanned = SortKeys {
+            values: vec![SortValue::Int(1), SortValue::Int(2), SortValue::Int(3)],
+            bytes: Vec::new(),
+        };
+        let merged = scanned.by_rank(&[30, 10], &[10, 20, 30]).expect("merged");
+        assert!(matches!(
+            merged.values[..],
+            [SortValue::Int(3), SortValue::Int(1)]
+        ));
+        let scanned = SortKeys {
+            values: vec![SortValue::Int(1)],
+            bytes: Vec::new(),
+        };
+        assert!(scanned.by_rank(&[5, 6], &[5]).is_none());
+        let sparse = Ranks::new(&[1 << 40, -2, 7]);
+        assert_eq!(
+            (sparse.get(-2), sparse.get(7), sparse.get(8)),
+            (Some(1), Some(2), None)
+        );
+        let dense = Ranks::new(&[3, 1]);
+        assert_eq!(
+            (dense.get(1), dense.get(2), dense.get(-1)),
+            (Some(1), None, None)
+        );
     }
 
     fn values(db: &Db, id: i64) -> Vec<(String, String)> {
@@ -3161,10 +3720,10 @@ mod tests {
         assert!(walks("gece ışık", None));
         assert!(walks("\"hey jude\" OR beatles", None));
         // Sorted searches walk the library order too and sort by the value outside
-        // SQL; only a random order is SQLite's.
+        // SQL; a random order is shuffled outside SQL.
         assert!(walks("", Some(("title", false))));
         assert!(walks("gece", Some(("artist", true))));
-        assert!(!walks("", Some(("random", false))));
+        assert!(walks("", Some(("random", false))));
         assert!(!walks("genre IS rock", None));
         assert!(!walks("year GREATER 2000", None));
         assert!(!walks("rating GREATER 3", None));
