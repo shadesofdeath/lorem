@@ -1025,3 +1025,17 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 46] Sorgu adları: `true peak`, `lra`, `album true peak`, `album lra` (diğer çok sözcüklü alanlar gibi boşluklu); ayrıştırıcıya üç sözcüklü alan adı bakışı eklendi; karşılaştırma gösterilen hassasiyette (ROUND 2 / 1).
 - [Faz 46] Properties: ReplayGain bölümüne dört satır yalnızca seçimde değer varsa — golden'lar (değersiz demo) değişmez; değerler alanların metniyle (`%true_peak%` …).
 - [Faz 46] Pencere boyutu: parça taraması 720×460, albüm taraması 880×460 (iki ek sütun), BPM/ton 640×440 olarak kaldı.
+- [Faz 48] Tık giderme gecikmesi: Run düzeyinde gizlenir (başta ve seek sonrasında 512 kare atlanır, sonda sıfırla boşaltılır, kesintisiz sınır `end_frames` ile hesaplanır) — zaman çizelgesi, konum ve kesintisiz geçişler bit bit aynı kalır.
+- [Faz 48] Çalarken açıp kapatmak: tüm zincir çapraz geçer (açılırken eski zincir gecikme kadar tek başına çalar, sonra 30 ms geçiş); zaman çizelgesi ±11,6 ms kayar, bu kabul edildi — gecikmeli bir efekt kendi kendine yumuşak giremez, kayma duyulmaz.
+- [Faz 48] Effect::ALL sırası: restorasyon efektleri başta (DeClick, DeHum, ...), DEFAULT_CHAIN değişmedi — eksik efekt "olağan yerine" yani zincirin başına döner; restorasyon kaynağa en yakın yerde çalışmalı.
+- [Faz 48] Eşik: global yerine yerel (alt blok medyanı) MAD ölçeği, −94 dBFS taban, dijital sessizlik hariç — yumuşak bitişler ve sessiz bölümlerde sahte tık bulunmaz.
+- [Faz 48] Onarım: LSAR, model tıkın çevresinden en fazla 3m+2 (en çok 128·ölçek) dereceyle yeniden kestirilir, m·bant² bütçesi 4e6; çözüm olmazsa kübik Hermite — uzun tıklarda kalite, CPU sınırı içinde.
+- [Faz 48] 2,5 ms'den uzun olaylar onarılmaz — müzik geçişleri ve vuruş başlangıçları tık sayılmasın.
+- [Faz 48] DeHum, PEQ bantlarıyla yapıldı (çentik + HP, crate içi en yüksek Q 100) — mevcut biquad'lar ve 10 ms yumuşak geçiş yeniden kullanılır, gecikme sıfır.
+- [Faz 48] Otomatik modda karar verilene kadar çentik konmaz (gümbürtü filtresi açıksa o çalışır); uğultu bulunmazsa dinlemeye devam eder; her yeni run yeniden dinler — sessiz kayıtta çentik konmaz, farklı kaynaklar farklı şebekede kaydedilmiş olabilir.
+- [Faz 48] Yeni menü öğesi yok: Plak restorasyonu penceresi yalnızca DSP Yöneticisi › Yapılandır… ile açılır — üst menülere öğe eklenmez; efektler zaten DSP Yöneticisi'nde.
+- [Faz 48] Tek pencere, iki bölüm: Yapılandır… klavye odağını seçilen efektin anahtarına koyar — iki efekt birlikte kullanılır, ayrı pencere gereksiz.
+- [Faz 48] Q kaydırıcısı logaritmik (5–100): elle yazılmış kesirli değer ilk hareketle ızgaraya oturur — 5–20 aralığı da ayarlanabilsin.
+- [Faz 48] Restorasyon penceresinde efekt açılınca efekt zincire de eklenir (diğer efekt pencereleriyle aynı) — "açtım ama çalışmıyor" durumu olmasın.
+- [Faz 48] DSP Yöneticisi 600×430'a büyüdü, 8 satır gösterir — altı efektin hepsi kaydırmadan görünsün; DSP Yöneticisi için golden yok.
+- [Faz 48] Bulunan şebeke frekansı süreç geneli bir atomik değişkende tutulur; pencere her uygulama olayında okur — çözme iş parçacığından arayüze kilitsiz ve ayırmasız iletim.
