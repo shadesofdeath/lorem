@@ -29,6 +29,11 @@ pub mod m {
     pub const GRIP: i32 = 12;
     pub const STATUS_MIN_GAP: i32 = 16;
     pub const SPLITTER: i32 = 4;
+    /// The playlist manager docked beside the playlist (Faz 40, layouts A and
+    /// B): its width, which gives way first when the window is narrow.
+    pub const DOCK_DEFAULT: i32 = 220;
+    pub const DOCK_MIN: i32 = 160;
+    pub const DOCK_MAX: i32 = 400;
     pub const TABS_H: i32 = 24;
     pub const HEADER_H: i32 = 20;
     pub const CELL_PAD: i32 = 6;

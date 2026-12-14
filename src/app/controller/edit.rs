@@ -13,7 +13,7 @@ use crate::playlist::undo::{Edit, History};
 use crate::ui::widgets::listview::{Col, ColumnSpec};
 
 /// Pixels (96 DPI) the mouse travels before a press becomes a drag.
-const DRAG_START: i32 = 4;
+pub(super) const DRAG_START: i32 = 4;
 /// Narrowest column (§15 "min 24").
 pub const MIN_COL_W: i32 = 24;
 
@@ -24,6 +24,11 @@ pub fn min_col_width(c: Col) -> i32 {
 }
 /// Auto-scroll interval while dragging rows past the list edge.
 const DRAG_SCROLL_MS: u32 = 50;
+
+/// Now in Unix seconds: a new playlist's creation time (Faz 40).
+pub(super) fn now_secs() -> u64 {
+    crate::sys::time::unix_now().max(0) as u64
+}
 
 /// Moves the element at `from` to `to` in a vector.
 fn move_elem<T>(v: &mut Vec<T>, from: usize, to: usize) {
@@ -237,6 +242,7 @@ impl Controller {
     pub fn new_playlist(&mut self, gfx: &Gfx, name: &str, ids: Vec<u32>) {
         let mut p = Playlist::with_items(&unique_name(&self.m, name), ids);
         p.file_id = self.new_playlist_id();
+        p.created = now_secs();
         p.dirty = true;
         self.m.playlists.push(p);
         let i = self.m.playlists.len() - 1;
@@ -429,6 +435,7 @@ impl Controller {
         if self.renaming == Some(i) {
             self.renaming = None;
             self.fx.inline_edit = Some(InlineEdit::Hide);
+            self.manager_end_rename();
         }
         let active = self.m.active;
         if let Some(id) = self.m.playlists.get(i).map(|p| p.file_id) {
@@ -472,6 +479,7 @@ impl Controller {
             k => k.clone(),
         };
         p.sort = src.sort.clone();
+        p.created = now_secs();
         p.dirty = true;
         let at = i + 1;
         self.m.playlists.insert(at, p);
@@ -525,6 +533,7 @@ impl Controller {
         };
         self.u.rename_rect = None;
         self.dirty(self.f.tab_strip);
+        self.manager_end_rename();
         self.fx.inline_edit = Some(InlineEdit::Hide);
         let Some(t) = text else {
             return;
@@ -814,7 +823,9 @@ impl Controller {
                     if (x - origin.0).abs() < t && (y - origin.1).abs() < t {
                         return;
                     }
-                    if !self.can_edit(self.m.active) {
+                    // A read-only playlist's rows can still go to another
+                    // playlist's row in the playlist manager (Faz 40).
+                    if !self.can_edit(self.m.active) && self.manager_drop_target(x, y).is_none() {
                         return;
                     }
                     self.drag = Drag::Row {
@@ -823,6 +834,13 @@ impl Controller {
                         origin,
                         moving: true,
                     };
+                }
+                let target = self.manager_drop_target(x, y);
+                self.set_manager_drop(target);
+                if target.is_some() || !self.can_edit(self.m.active) {
+                    self.set_insert_mark(None);
+                    self.fx.timers.push((TIMER_DRAG_SCROLL, None));
+                    return;
                 }
                 let gap = self.gap_at(y);
                 self.set_insert_mark(Some(gap));
@@ -945,6 +963,7 @@ impl Controller {
             Drag::Row { .. } => {
                 self.fx.timers.push((TIMER_DRAG_SCROLL, None));
                 self.set_insert_mark(None);
+                self.set_manager_drop(None);
             }
             Drag::Header { .. } => {
                 self.u.pressed = Hit::None;
@@ -1178,7 +1197,15 @@ impl Controller {
         match cmd {
             Cmd::RenamePlaylist => {
                 let i = self.command_tab();
-                self.begin_rename(i);
+                if self.context_tab.is_none()
+                    && self.u.pane == Pane::Manager
+                    && self.f.manager().is_some()
+                {
+                    // In the playlist manager: the box over its row (Faz 40).
+                    self.manager_begin_rename(i);
+                } else {
+                    self.begin_rename(i);
+                }
             }
             Cmd::ClosePlaylist => {
                 let i = self.command_tab();

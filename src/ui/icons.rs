@@ -524,6 +524,48 @@ const CHECKBOX_TICK_PATH: &[PathCmd] = &[
     Close,
 ];
 
+/// A playlist in the playlist manager (Faz 40): three 1.5 px lines, the last
+/// short, and a play triangle beside it.
+pub const PLAYLIST: &[Shape] = &[Shape::Path {
+    cmds: PLAYLIST_PATH,
+    stroke: 0.0,
+}];
+
+const PLAYLIST_PATH: &[PathCmd] = &[
+    Move(2.75, 3.0),
+    Line(13.25, 3.0),
+    Cubic(13.664, 3.0, 14.0, 3.336, 14.0, 3.75),
+    Cubic(14.0, 4.164, 13.664, 4.5, 13.25, 4.5),
+    Line(2.75, 4.5),
+    Cubic(2.336, 4.5, 2.0, 4.164, 2.0, 3.75),
+    Cubic(2.0, 3.336, 2.336, 3.0, 2.75, 3.0),
+    Close,
+    Move(2.75, 7.0),
+    Line(13.25, 7.0),
+    Cubic(13.664, 7.0, 14.0, 7.336, 14.0, 7.75),
+    Cubic(14.0, 8.164, 13.664, 8.5, 13.25, 8.5),
+    Line(2.75, 8.5),
+    Cubic(2.336, 8.5, 2.0, 8.164, 2.0, 7.75),
+    Cubic(2.0, 7.336, 2.336, 7.0, 2.75, 7.0),
+    Close,
+    Move(2.75, 11.0),
+    Line(6.75, 11.0),
+    Cubic(7.164, 11.0, 7.5, 11.336, 7.5, 11.75),
+    Cubic(7.5, 12.164, 7.164, 12.5, 6.75, 12.5),
+    Line(2.75, 12.5),
+    Cubic(2.336, 12.5, 2.0, 12.164, 2.0, 11.75),
+    Cubic(2.0, 11.336, 2.336, 11.0, 2.75, 11.0),
+    Close,
+    Move(10.06, 9.145),
+    Line(13.55, 11.155),
+    Cubic(14.01, 11.42, 14.01, 12.08, 13.55, 12.345),
+    Line(10.06, 14.355),
+    Cubic(9.6, 14.62, 9.0, 14.29, 9.0, 13.76),
+    Line(9.0, 9.74),
+    Cubic(9.0, 9.21, 9.6, 8.88, 10.06, 9.145),
+    Close,
+];
+
 /// Application logo: filled square (draw in the theme colour)…
 pub const LOGO_SQUARE: &[Shape] = &[Shape::Rect {
     x: 1.0,

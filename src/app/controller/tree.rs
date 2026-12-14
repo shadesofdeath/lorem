@@ -40,6 +40,9 @@ pub enum TreeAction {
     Command(u16),
     /// Quick tag preset N (Faz 45) for the node's tracks.
     QuickTag(u8),
+    /// Dropped onto the playlist manager's row of the playlist with this id
+    /// (Faz 40): added at its end.
+    AddTo(u32),
 }
 
 /// A node action waiting for the library's answer.
@@ -389,6 +392,7 @@ impl Controller {
             TreeAction::New => self.send_tracks_as(gfx, tracks, SendMode::New, &p.label),
             TreeAction::Command(i) => self.run_command_on(usize::from(i), &tracks),
             TreeAction::QuickTag(i) => self.quick_tag_on(usize::from(i), &tracks),
+            TreeAction::AddTo(id) => self.add_tracks_to(id, tracks),
             TreeAction::Selection | TreeAction::Play => {
                 self.library_selection(gfx, tracks);
                 if p.action == TreeAction::Play {

@@ -6,6 +6,7 @@ pub mod facets;
 pub mod linelist;
 pub mod listview;
 pub mod menubar;
+pub mod plman;
 pub mod props;
 pub mod statusbar;
 pub mod tabs;

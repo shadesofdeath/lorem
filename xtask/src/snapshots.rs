@@ -691,6 +691,163 @@ fn grid_turkish(c: &mut Controller, g: &Gfx) {
     c.take_effects();
 }
 
+/// The middle of playlist `pl`'s row in the playlist manager (Faz 40).
+fn plman_row(c: &Controller, pl: usize) -> Option<(i32, i32)> {
+    use lorem::ui::widgets::plman as pm;
+    let area = c.f.manager()?;
+    let r = pm::layout(area, c.u.plman.order.len(), c.u.scale);
+    let rr = r.row_rect(c.u.plman.row_of(pl)?, c.u.plman.scroll);
+    Some((rr.x + rr.w / 2, rr.y + rr.h / 2))
+}
+
+/// An autoplaylist "Jazz picks" (`genre IS jazz`, filled from the demo's
+/// jazz tracks) next to Default; then Late Night is clicked active, the mouse
+/// rests on Jazz's row.
+fn plman_rows(c: &mut Controller, g: &Gfx) {
+    c.create_autoplaylist(g, "Jazz picks", "genre IS jazz", "");
+    let auto = c.m.active;
+    let id = c.m.playlists[auto].file_id;
+    let jazz: Vec<lorem::library::track::TrackInfo> =
+        c.m.store
+            .iter()
+            .filter(|t| t.genre.eq_ignore_ascii_case("jazz"))
+            .map(|t| (**t).clone())
+            .collect();
+    c.set_auto_contents(id, jazz);
+    c.take_effects();
+    let late = c.m.playlists.iter().position(|p| p.name == "Late Night");
+    if let Some((x, y)) = late.and_then(|pl| plman_row(c, pl)) {
+        click(c, g, x, y, Mods::NONE);
+    }
+    let jazz = c.m.playlists.iter().position(|p| p.name == "Jazz");
+    if let Some((x, y)) = jazz.and_then(|pl| plman_row(c, pl)) {
+        c.mouse_move(g, x, y, Mods::NONE);
+    }
+    c.take_effects();
+}
+
+/// The custom layout with the playlist manager over the library, `left_w`
+/// wide.
+fn plman_panel_at(c: &mut Controller, g: &Gfx, left_w: i32) {
+    use lorem::ui::layout_c::{Density, Panel, Spec};
+    c.u.c.left_w = left_w;
+    c.apply_custom_layout(
+        g,
+        Spec {
+            left: [Some(Panel::PlaylistManager), Some(Panel::Library)],
+            right: [Some(Panel::Art), Some(Panel::Properties)],
+            density: Density::Detailed,
+        },
+    );
+    c.take_effects();
+    plman_rows(c, g);
+}
+
+fn plman_panel(c: &mut Controller, g: &Gfx) {
+    plman_panel_at(c, g, lorem::ui::layout_c::LEFT_DEFAULT);
+}
+
+/// The narrowest column (180 px).
+fn plman_panel_narrow(c: &mut Controller, g: &Gfx) {
+    plman_panel_at(c, g, lorem::ui::layout_c::COL_MIN);
+}
+
+/// View › Playlist manager (Ctrl+M) in layouts A and B: the docked pane.
+fn plman_dock(c: &mut Controller, g: &Gfx) {
+    c.exec(g, Cmd::PlaylistManager);
+    c.take_effects();
+    plman_rows(c, g);
+}
+
+/// The docked manager's menu with Sort by open.
+fn plman_menu(c: &mut Controller, g: &Gfx) {
+    plman_dock(c, g);
+    plman_open_menu(c, g);
+}
+
+/// The menu of Jazz's row with Sort by open.
+fn plman_open_menu(c: &mut Controller, g: &Gfx) {
+    let jazz = c.m.playlists.iter().position(|p| p.name == "Jazz");
+    let Some((x, y)) = jazz.and_then(|pl| plman_row(c, pl)) else {
+        return;
+    };
+    c.mouse_move(g, x, y, Mods::NONE);
+    right_click(c, g, x, y);
+    let item = c.menu.as_ref().and_then(|om| {
+        let level = om.stack.levels.first()?;
+        let k = level
+            .menu
+            .items
+            .iter()
+            .position(|i| matches!(i.action, lorem::ui::menu::Action::Submenu(_)))?;
+        level.layout.items.get(k).copied()
+    });
+    if let Some(r) = item {
+        c.mouse_move(g, r.x + r.w / 2, r.y + r.h / 2, Mods::NONE);
+        c.timer(g, lorem::app::controller::TIMER_MENU);
+    }
+    c.take_effects();
+}
+
+/// The custom layout's panel with its menu (Turkish base).
+fn plman_panel_menu(c: &mut Controller, g: &Gfx) {
+    plman_panel(c, g);
+    plman_open_menu(c, g);
+}
+
+/// F2 on the active row: the rename box over its name.
+fn plman_rename(c: &mut Controller, g: &Gfx) {
+    plman_dock(c, g);
+    c.exec(g, Cmd::RenamePlaylist);
+    c.mouse_move(g, 900, 600, Mods::NONE);
+    c.take_effects();
+}
+
+/// Three rows of Default dragged over Jazz's row: the drop target (the mouse
+/// still held).
+fn plman_drop(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::hit::Hit;
+    c.exec(g, Cmd::PlaylistManager);
+    c.take_effects();
+    let rows = c.f.rows;
+    let x = rows.x + rows.w / 2;
+    let find = |c: &Controller, i: usize| {
+        (rows.y..rows.bottom())
+            .find(|&y| lorem::ui::hittest::hit_test(&c.m, &c.u, &c.f, x, y) == Hit::Row(i))
+    };
+    let (Some(y0), Some(y2)) = (find(c, 0), find(c, 2)) else {
+        return;
+    };
+    click(c, g, x, y0 + 4, Mods::NONE);
+    click(c, g, x, y2 + 4, SHIFT);
+    let jazz = c.m.playlists.iter().position(|p| p.name == "Jazz");
+    let Some((tx, ty)) = jazz.and_then(|pl| plman_row(c, pl)) else {
+        return;
+    };
+    c.mouse_move(g, x, y0 + 4, Mods::NONE);
+    c.mouse_down(g, MouseButton::Left, x, y0 + 4, Mods::NONE, false);
+    c.mouse_move(g, x - 40, y0 + 20, Mods::NONE);
+    c.mouse_move(g, tx, ty, Mods::NONE);
+    c.take_effects();
+}
+
+/// The search box narrows the rows ("night").
+fn plman_search(c: &mut Controller, g: &Gfx) {
+    plman_dock(c, g);
+    c.manager_search_changed("night");
+    c.mouse_move(g, 900, 600, Mods::NONE);
+    c.take_effects();
+}
+
+/// The View menu with Playlist manager checked (Ctrl+M).
+fn plman_view_menu(c: &mut Controller, g: &Gfx) {
+    c.exec(g, Cmd::PlaylistManager);
+    c.take_effects();
+    let view = lorem::ui::widgets::menubar::index("View").unwrap_or(2);
+    c.open_menubar(g, view, false);
+    c.take_effects();
+}
+
 /// (file name, matrix entry it starts from, script).
 /// Faz 43: the playing demo track at `ms`.
 fn at_ms(c: &mut Controller, ms: u64) {
@@ -1084,6 +1241,63 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
         "a-light-script-grid-view-menu",
         "a-light-playing",
         grid_view_menu,
+    ),
+    // Faz 40: the playlist manager.
+    ("c-light-script-plman-panel", "c-light-playing", plman_panel),
+    ("c-dark-script-plman-panel", "c-dark-playing", plman_panel),
+    (
+        "c-light-script-plman-panel-180",
+        "c-light-playing",
+        plman_panel_narrow,
+    ),
+    ("c-light-script-plman-tr", "c-light-tr", plman_panel),
+    (
+        "c-light-script-plman-menu-tr",
+        "c-light-tr",
+        plman_panel_menu,
+    ),
+    (
+        "c-dark-script-plman-scale-1.5",
+        "c-dark-scale-1.5",
+        plman_panel,
+    ),
+    ("a-light-script-plman-dock", "a-light-playing", plman_dock),
+    ("a-dark-script-plman-dock", "a-dark-playing", plman_dock),
+    ("b-light-script-plman-dock", "b-light-playing", plman_dock),
+    ("b-dark-script-plman-dock", "b-dark-playing", plman_dock),
+    (
+        "a-light-script-plman-dock-150",
+        "a-light-playing-150",
+        plman_dock,
+    ),
+    (
+        "b-dark-script-plman-dock-150",
+        "b-dark-playing-150",
+        plman_dock,
+    ),
+    (
+        "a-dark-script-plman-dock-tr",
+        "a-dark-combo-order-tr",
+        plman_dock,
+    ),
+    ("b-light-script-plman-menu", "b-light-playing", plman_menu),
+    ("a-dark-script-plman-menu", "a-dark-playing", plman_menu),
+    (
+        "b-light-script-plman-rename",
+        "b-light-playing",
+        plman_rename,
+    ),
+    ("b-dark-script-plman-drop", "b-dark-playing", plman_drop),
+    ("a-light-script-plman-drop", "a-light-playing", plman_drop),
+    (
+        "b-light-script-plman-search",
+        "b-light-playing",
+        plman_search,
+    ),
+    (
+        "a-light-script-plman-view-menu",
+        "a-light-playing",
+        plman_view_menu,
     ),
 ];
 

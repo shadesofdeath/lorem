@@ -69,6 +69,13 @@ pub enum Action {
         query: String,
         sort: String,
     },
+    /// Edit query… (Faz 40): the autoplaylist with this id gets a new query
+    /// and sort.
+    EditAuto {
+        id: u32,
+        query: String,
+        sort: String,
+    },
     /// Customize Layout › OK: the custom layout with these panels (Faz 20).
     ApplyLayout(crate::ui::layout_c::Spec),
     /// Custom column window › OK: add (`id` `None`) or change a user-defined

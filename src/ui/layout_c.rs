@@ -43,10 +43,13 @@ pub enum Panel {
     Oscilloscope,
     /// Faz 35: the library's album covers in rows; opt-in, in no preset.
     AlbumGrid,
+    /// Faz 40: every playlist with its track count and length; opt-in, in no
+    /// preset.
+    PlaylistManager,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 10] = [
+    pub const ALL: [Panel; 11] = [
         Panel::Library,
         Panel::Art,
         Panel::Properties,
@@ -57,6 +60,7 @@ impl Panel {
         Panel::Spectrogram,
         Panel::Oscilloscope,
         Panel::AlbumGrid,
+        Panel::PlaylistManager,
     ];
 
     pub fn key(self) -> &'static str {
@@ -71,6 +75,7 @@ impl Panel {
             Panel::Spectrogram => "spectrogram",
             Panel::Oscilloscope => "oscilloscope",
             Panel::AlbumGrid => "album_grid",
+            Panel::PlaylistManager => "playlist_manager",
         }
     }
 
@@ -355,6 +360,9 @@ pub struct Rects {
     /// The album grid panel (Faz 35; its tiles are placed by
     /// `widgets::albumgrid::layout`).
     pub album_grid: Rect,
+    /// The playlist manager panel (Faz 40; its rows are placed by
+    /// `widgets::plman::layout`).
+    pub playlist_manager: Rect,
 }
 
 impl Rects {
@@ -371,6 +379,7 @@ impl Rects {
             Panel::Spectrogram => self.spectrogram,
             Panel::Oscilloscope => self.oscilloscope,
             Panel::AlbumGrid => self.album_grid,
+            Panel::PlaylistManager => self.playlist_manager,
         }
     }
 }
@@ -472,6 +481,7 @@ fn place_column(r: &mut Rects, col: Rect, panels: &[Panel], top_want: i32, s: f3
             Panel::Spectrogram => r.spectrogram = a,
             Panel::Oscilloscope => r.oscilloscope = a,
             Panel::AlbumGrid => r.album_grid = a,
+            Panel::PlaylistManager => r.playlist_manager = a,
         }
     }
     hsplit
@@ -854,6 +864,38 @@ mod tests {
     }
 
     #[test]
+    fn the_playlist_manager_takes_its_place_once() {
+        // Faz 40: over the art in the left column; in no preset.
+        let spec = Spec {
+            left: [Some(Panel::PlaylistManager), Some(Panel::Art)],
+            right: [None, None],
+            density: Density::Detailed,
+        };
+        let r = compute(1280, 769, &st(spec));
+        assert_eq!(r.playlist_manager, Rect::new(0, 50, 240, 300));
+        assert_eq!(r.panel(Panel::PlaylistManager), r.playlist_manager);
+        // At most once: a second place is dropped, and moving it swaps.
+        let twice = Spec {
+            right: [Some(Panel::PlaylistManager), None],
+            ..spec
+        }
+        .normalized();
+        assert_eq!(twice.slot_of(Panel::PlaylistManager), Some(Slot::LeftTop));
+        assert_eq!(twice.panel_at(Slot::RightTop), None);
+        let mut moved = spec;
+        moved.place(Panel::PlaylistManager, Some(Slot::LeftBottom));
+        assert_eq!(moved.panel_at(Slot::LeftTop), Some(Panel::Art));
+        assert_eq!(
+            moved.panel_at(Slot::LeftBottom),
+            Some(Panel::PlaylistManager)
+        );
+        for p in [Spec::default(), Spec::classic(), Spec::advanced()] {
+            assert!(!p.contains(Panel::PlaylistManager));
+            assert!(compute(1280, 769, &st(p)).playlist_manager.is_empty());
+        }
+    }
+
+    #[test]
     fn visualization_panels_fill_their_place() {
         let spec = Spec {
             left: [Some(Panel::Spectrum), Some(Panel::PeakMeter)],
@@ -914,6 +956,14 @@ mod tests {
         // Then the album grid (Faz 35).
         assert_eq!(Panel::ALL[9], Panel::AlbumGrid);
         assert_eq!(Panel::parse("Album_Grid"), Some(Panel::AlbumGrid));
+        // Then the playlist manager (Faz 40), the last one.
+        assert_eq!(Panel::ALL[10], Panel::PlaylistManager);
+        assert_eq!(Panel::ALL.last(), Some(&Panel::PlaylistManager));
+        assert_eq!(
+            Panel::parse(" Playlist_Manager "),
+            Some(Panel::PlaylistManager)
+        );
+        assert_eq!(Panel::PlaylistManager.key(), "playlist_manager");
         for d in Density::ALL {
             assert_eq!(Density::parse(d.key()), Some(d));
         }

@@ -1,6 +1,8 @@
 //! "New autoplaylist…" (§10.4): a query and a sort field. The query is checked
 //! as you type (errors in `text.secondary` under the box); OK creates the
-//! read-only playlist, named after the query with " (auto)".
+//! read-only playlist, named after the query with " (auto)". The playlist
+//! manager's "Edit query…" (Faz 40) opens it on an autoplaylist's query and
+//! sort; OK then changes that playlist (its name stays).
 
 use super::{style_edit, Action, Buttons, DialogWin, Env};
 use crate::app::library::parse_sort;
@@ -75,6 +77,17 @@ pub struct AutoplaylistDialog {
     query_r: Rect,
     sort_r: Rect,
     error_r: Rect,
+    /// Edit query…: the id of the autoplaylist being changed.
+    edit: Option<u32>,
+}
+
+/// The window title: new, or editing an autoplaylist.
+fn title(edit: Option<u32>) -> &'static str {
+    if edit.is_some() {
+        t!("dialog.autoplaylist.edit_title")
+    } else {
+        t!("dialog.autoplaylist.title")
+    }
 }
 
 /// Playlist name for a query: its text, shortened.
@@ -90,14 +103,29 @@ fn name_for(q: &str) -> String {
 
 impl AutoplaylistDialog {
     pub fn open(owner: WindowId, env: &Env) -> Option<AutoplaylistDialog> {
-        let d = DialogWin::create(
-            owner,
-            t!("dialog.autoplaylist.title"),
-            (480, 130),
-            (480, 130),
-            false,
-            env.t,
-        )?;
+        Self::open_with(owner, env, None, "", "")
+    }
+
+    /// Edit query… (Faz 40): the window on autoplaylist `id`'s `query` and
+    /// `sort`.
+    pub fn open_edit(
+        owner: WindowId,
+        env: &Env,
+        id: u32,
+        query: &str,
+        sort: &str,
+    ) -> Option<AutoplaylistDialog> {
+        Self::open_with(owner, env, Some(id), query, sort)
+    }
+
+    fn open_with(
+        owner: WindowId,
+        env: &Env,
+        edit: Option<u32>,
+        query: &str,
+        sort: &str,
+    ) -> Option<AutoplaylistDialog> {
+        let d = DialogWin::create(owner, title(edit), (480, 130), (480, 130), false, env.t)?;
         let mut dlg = AutoplaylistDialog {
             d,
             query: None,
@@ -109,6 +137,7 @@ impl AutoplaylistDialog {
             query_r: Rect::default(),
             sort_r: Rect::default(),
             error_r: Rect::default(),
+            edit,
         };
         dlg.layout(env);
         let s = dlg.d.scale;
@@ -122,8 +151,10 @@ impl AutoplaylistDialog {
                     e.set_limit(1024);
                     e.set_cue(cue);
                     if id == QUERY_ID {
+                        e.set_text(query);
                         dlg.query = Some(e);
                     } else {
+                        e.set_text(sort);
                         dlg.sort = Some(e);
                     }
                 }
@@ -166,7 +197,7 @@ impl AutoplaylistDialog {
     /// layout, since the label column and the buttons follow their texts. Also
     /// done by [`Self::retheme`].
     pub fn relabel(&mut self, env: &Env) {
-        self.d.win.set_title(t!("dialog.autoplaylist.title"));
+        self.d.win.set_title(title(self.edit));
         if let Some(e) = &self.query {
             e.set_cue(t!("dialog.autoplaylist.query_cue"));
         }
@@ -217,10 +248,17 @@ impl AutoplaylistDialog {
             return;
         }
         let (q, sort) = self.texts();
-        out.push(Action::CreateAuto {
-            name: name_for(&q),
-            query: q.trim().to_string(),
-            sort: sort.trim().to_string(),
+        out.push(match self.edit {
+            Some(id) => Action::EditAuto {
+                id,
+                query: q.trim().to_string(),
+                sort: sort.trim().to_string(),
+            },
+            None => Action::CreateAuto {
+                name: name_for(&q),
+                query: q.trim().to_string(),
+                sort: sort.trim().to_string(),
+            },
         });
         out.push(Action::Close);
     }

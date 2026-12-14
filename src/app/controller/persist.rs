@@ -133,6 +133,7 @@ impl Controller {
                     file_id: p.file_id,
                     kind: p.kind.clone(),
                     sort: p.sort.clone(),
+                    created: p.created,
                 });
                 if p.dirty || !persist.written.contains(&p.file_id) {
                     persist.written.insert(p.file_id);
@@ -203,6 +204,7 @@ impl Controller {
                     p.kind = meta.kind;
                     p.sort = meta.sort;
                     p.file_id = meta.file_id;
+                    p.created = meta.created;
                     playlists.push(p);
                 }
                 if playlists.is_empty() {
@@ -438,6 +440,7 @@ impl Controller {
         self.apply_filter_state(&st.filter_panel);
         self.apply_vis_state(&st.visualization);
         self.apply_grid_state(&st.album_grid, st.view.album_grid);
+        self.apply_manager_state(&st.playlist_manager, st.view.playlist_manager);
         self.converter = converter_from_state(&st.converter);
         self.organizer = organizer_from_state(&st.organizer);
         self.bulk_ops = crate::app::dialogs::bulk_tags::from_state(&st.bulk_tags);
@@ -525,6 +528,8 @@ impl Controller {
         st.visualization = self.vis_state_out();
         st.album_grid = self.grid_state_out();
         st.view.album_grid = self.u.grid.center;
+        st.playlist_manager = self.manager_state_out();
+        st.view.playlist_manager = self.u.plman.docked;
         st.converter = converter_to_state(&self.converter);
         st.organizer = organizer_to_state(&self.organizer);
         st.bulk_tags = crate::app::dialogs::bulk_tags::to_state(&self.bulk_ops);
