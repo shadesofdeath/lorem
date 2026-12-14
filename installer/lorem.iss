@@ -89,6 +89,12 @@ OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseFilename}
 LicenseFile=LICENSE
 SetupIconFile=res\lorem.ico
+; The Lorem logo in the wizard's header, one file per DPI step (100 % to 250 %).
+WizardSmallImageFile=res\setup\wizard-small-55.png,res\setup\wizard-small-64.png,res\setup\wizard-small-69.png,res\setup\wizard-small-83.png,res\setup\wizard-small-92.png,res\setup\wizard-small-110.png,res\setup\wizard-small-138.png
+#if VER >= EncodeVer(6, 6, 0)
+; Dynamic style in dark mode: the same logo with a light outline.
+WizardSmallImageFileDynamicDark=res\setup\wizard-small-dark-55.png,res\setup\wizard-small-dark-64.png,res\setup\wizard-small-dark-69.png,res\setup\wizard-small-dark-83.png,res\setup\wizard-small-dark-92.png,res\setup\wizard-small-dark-110.png,res\setup\wizard-small-dark-138.png
+#endif
 DefaultDirName={autopf}\{#AppName}
 DisableProgramGroupPage=yes
 ; Program Files by default; "/CURRENTUSER" on the command line installs for the current
@@ -118,12 +124,19 @@ ShowLanguageDialog=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 
+[Messages]
+; Turkish.isl: "icin" for "için", and the Ready page names "Sonraki" where the button
+; reads "Kur".
+turkish.SelectDirBrowseLabel=İlerlemek için Sonraki üzerine tıklayın. Farklı bir klasör seçmek için Göz at üzerine tıklayın.
+turkish.ReadyLabel2a=Kuruluma başlamak için Kur üzerine, ayarları gözden geçirip değiştirmek için Önceki üzerine tıklayın.
+turkish.ReadyLabel2b=Kuruluma başlamak için Kur üzerine tıklayın.
+
 [CustomMessages]
 english.FileTypesGroup=File types:
 english.FileTypesTask=Register audio &file types (Open with Lorem, Enqueue in Lorem)
 english.FileTypesStatus=Registering file types...
 turkish.FileTypesGroup=Dosya türleri:
-turkish.FileTypesTask=Ses &dosyası türlerini kaydet (Lorem ile aç, Enqueue in Lorem)
+turkish.FileTypesTask=Ses &dosyası türlerini kaydet (Lorem ile aç, Lorem'de sıraya ekle)
 turkish.FileTypesStatus=Dosya türleri kaydediliyor...
 
 [Tasks]

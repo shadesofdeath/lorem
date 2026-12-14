@@ -1055,3 +1055,6 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 38] Tercihler'de yeni "VST3" sayfası DSP altında girintili (Biçimlendirme gibi); denetimler anında etkili, OK/Uygula'yı beklemez — tarama ve kara liste uygulama durumudur.
 - [Faz 38] Yeniden etkinleştirme önce kara listeden çıkarır, sonra yeniden tarar — modül girdisi geri dönünce yeniden okunur.
 - [Faz 38] Sahte eklenti `#[doc(hidden)] pub` (`sys::vst3::mock`, `scan::MockLoader`) — tümleşik testler gerçek DLL yüklemeden host'u uçtan uca sınar; `Module::load` `cfg!(test)` altında hep hata döner.
+- [Cilalama] Kurulum logosu: uygulama simgesinin 256 px çerçevesinden yüksek kaliteli küçültmeyle 7 PNG (55–138 px, Inno'nun DPI adımları); koyu dinamik stilde koyu kare kaybolmasın diye yarı saydam açık kenar — ayrı tasarım dosyası gerekmez, simge değişirse aynı yolla yeniden üretilir.
+- [Cilalama] Turkish.isl'deki iki hata (SelectDirBrowseLabel "icin", ReadyLabel2a/2b "Sonraki") `lorem.iss` `[Messages]` bölümünde geçersiz kılınıyor — Inno Setup'ın kendi dosyasına dokunulmaz, güncellemede kaybolmaz.
+- [Cilalama] ASIO arabellek süresi Türkçede de "5.3 ms" (nokta) kalıyor — Faz 26 kararı: arayüz ondalık için hep nokta gösterir.

@@ -703,12 +703,16 @@ fn compute_layout(s: f32, w: &Widths) -> Layout {
     let ly = pad + title_h + px(2, s);
     let list_h = LIST_ROWS * px(ROW_H, s) + 2;
     l.active = Rect::new(pad, ly, active_w, list_h);
-    l.available = Rect::new(vx, ly, avail_w, list_h - bh - gap);
     for (k, b) in [UP, DOWN, REMOVE].into_iter().enumerate() {
         l.buttons[b] = Rect::new(col_x, ly + k as i32 * (bh + gap), col_w, bh);
     }
     l.buttons[CONFIGURE] = Rect::new(col_x, l.active.bottom() - bh, col_w, bh);
-    l.buttons[ADD] = Rect::new(vx, l.available.bottom() + gap, w.buttons[ADD], bh);
+    // Add lines up with Configure; the list above it holds whole rows (no row cut
+    // in half at its bottom).
+    l.buttons[ADD] = Rect::new(vx, l.buttons[CONFIGURE].y, w.buttons[ADD], bh);
+    let row = px(ROW_H, s).max(1);
+    let rows = ((l.buttons[ADD].y - gap - ly - 2) / row).max(1);
+    l.available = Rect::new(vx, ly, avail_w, rows * row + 2);
     l.note = Rect::new(pad, l.active.bottom() + px(6, s), inner, px(NOTE_H, s));
     // The convolver.
     l.conv_title = Rect::new(pad, l.note.bottom() + px(12, s), inner, title_h);

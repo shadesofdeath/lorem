@@ -736,7 +736,7 @@ pub fn output() -> Vec<Row> {
             |v, on| v.settings.output.exclusive = on,
         )
         .enabled_if(|v| !asio_chosen(v)),
-        // Faz 27: DSD files straight to the DAC (DoP needs exclusive mode).
+        // Faz 27: DSD files straight to the DAC (DoP needs exclusive mode or ASIO).
         Row::check(
             "prefs.output.dop",
             |v| v.settings.output.dsd_output == DsdMode::Dop,
