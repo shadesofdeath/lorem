@@ -669,3 +669,4 @@
 - Testler: dar listede her sütun kalıyor (520, 300, 700 px ve 1,5 ölçek); yönetici sayacının kısa biçimi; şarkı sözü arama düzeni ve piksel testi yeni boyutta.
 - Duman testi (x64 sürüm exe'si, sessiz, geçici `LOREM_HOME`): altı senaryoda çıkış 0, günlükte hata/uyarı yok, çalışma kümesi 7,4–11,8 MB.
 - Testler 2541/2541 + 18 yoksayılan; clippy ve rustfmt temiz; x64 sürüm derlemesi 16.614.400 bayt.
+- Yayın (kullanıcının onayıyla, 2026-12-15): sürüm 0.2.2 (Cargo.toml, Cargo.lock'ta yalnız lorem, uygulama bildirimi; sürüm notlarında "New in 0.2.2"); `cargo xtask package` ile 6 paket (x64 16.614.400, x86 14.941.696, ARM64 14.022.144 bayt exe; hepsi sürüm 0.2.2.0, statik CRT, Inno Setup 0 uyarı), `RELEASE_NOTES.md`, `SHA256SUMS.txt` (`sha256sum -c` tamam). Testler 2541/2541 + 18, clippy temiz; paketlenen exe ile duman testi temiz. `main` GitHub'a gönderildi, v0.2.2 yayınlandı (Latest); indirilen x64 zip'in özeti tuttu.
