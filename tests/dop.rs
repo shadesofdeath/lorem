@@ -9,7 +9,9 @@
 
 use lorem::audio::decoder::dsd::{write_dff_bits, write_dsf_bits, DffInfoText};
 use lorem::audio::dop::{self, DopPacker, DsdOutput, DsdPath, RawDsdReader, IDLE};
+use lorem::audio::dsp::chain::Effect;
 use lorem::audio::dsp::convert::SampleFormat::{self, I24In32, I24Packed, I32};
+use lorem::audio::dsp::convolver::{ConvolverSettings, ImpulseResponse};
 use lorem::audio::dsp::crossfeed::CrossfeedPreset;
 use lorem::audio::dsp::eq::BAND_COUNT;
 use lorem::audio::dsp::peq::{Band, BandKind, PeqSettings};
@@ -189,9 +191,11 @@ fn dop_reaches_the_device_bit_perfect_whatever_the_dsp() {
     let path = dsf(&dir, "a.dsf", DSD64, &data);
     let (kind, sink) = sim(vec![(176_400, I24In32), (88_200, I24In32)]);
     let mut e = engine(kind, DsdOutput::Dop);
-    // Volume, ReplayGain, both equalizers, crossfeed, speed and fades do not apply
-    // to DoP.
+    // Volume, ReplayGain, both equalizers, crossfeed, the convolver, the chain's
+    // order, speed and fades do not apply to DoP.
     e.set_volume_db(-12.0);
+    let ir =
+        ImpulseResponse::new(PathBuf::from("ir.wav"), 44_100, vec![vec![0.5, 0.25]]).expect("ir");
     e.set_dsp(Dsp {
         eq_enabled: true,
         eq_preamp_db: -3.0,
@@ -202,6 +206,17 @@ fn dop_reaches_the_device_bit_perfect_whatever_the_dsp() {
             bands: vec![Band::new(BandKind::LowShelf, 105.0, 6.0, 0.7)],
         },
         crossfeed: CrossfeedPreset::JanMeier.settings(),
+        convolver: ConvolverSettings {
+            enabled: true,
+            ir: Some(Arc::new(ir)),
+            ..ConvolverSettings::default()
+        },
+        chain: vec![
+            Effect::Convolver,
+            Effect::Crossfeed,
+            Effect::Equalizer,
+            Effect::ParametricEq,
+        ],
         speed: 1.5,
         fade_ms: 150,
     });

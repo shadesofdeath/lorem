@@ -18,6 +18,7 @@
 
 use super::{style_edit, Action, Buttons, DialogMenu, DialogWin, Env};
 use crate::app::commands::Cmd;
+use crate::audio::dsp::chain::Effect;
 use crate::audio::dsp::eq::{builtin_presets, Preset, BAND_COUNT, MAX_GAIN_DB};
 use crate::config::eq_presets::{self, MAX_NAME_CHARS};
 use crate::config::settings::DspSettings;
@@ -173,10 +174,12 @@ impl Default for EqState {
     }
 }
 
+/// Enabled shows whether the equalizer is heard: switched on and in the DSP
+/// chain (Faz 33).
 impl From<&DspSettings> for EqState {
     fn from(d: &DspSettings) -> EqState {
         EqState {
-            enabled: d.eq_enabled,
+            enabled: d.is_on(Effect::Equalizer),
             preamp_db: d.eq_preamp_db,
             bands_db: d.eq_bands_db,
             preset: d.eq_preset.clone(),

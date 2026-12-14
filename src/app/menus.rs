@@ -283,6 +283,7 @@ fn playback(e: &MenuEnv) -> Menu {
         e.item(tx("menu.playback.parametric_eq"), Cmd::ParametricEq),
         e.item(tx("menu.playback.crossfeed"), Cmd::Crossfeed)
             .checked(e.crossfeed),
+        e.item(tx("menu.playback.dsp_manager"), Cmd::DspManager),
         Item::sep(),
         Item::sub(tx("menu.playback.output_device"), Menu::new(dev_items)),
         e.item(tx("menu.playback.exclusive"), Cmd::Exclusive)

@@ -111,6 +111,11 @@ fn the_default_chain_is_sample_identical_to_the_fixed_order() {
     run_until(&mut e, |ev| matches!(ev, Event::Ended { token: 1 }));
     let out = taken(&sink);
     assert_eq!(out.len(), 48_000 * 3 * 2);
-    assert_eq!(fingerprint(&out), FIXED_CHAIN_FINGERPRINT, "{:#x}", fingerprint(&out));
+    assert_eq!(
+        fingerprint(&out),
+        FIXED_CHAIN_FINGERPRINT,
+        "{:#x}",
+        fingerprint(&out)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

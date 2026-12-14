@@ -4,8 +4,6 @@
 
 use super::{DialogResult, Gui, APP_DIALOG};
 use crate::app::config_watch::ConfigWatch;
-use crate::app::dialogs::equalizer::EqState;
-use crate::app::dialogs::peq::PeqState;
 use crate::app::dialogs::{PrefsCmd, PrefsValues};
 use crate::app::filetypes;
 use crate::app::radio::Done;
@@ -121,14 +119,8 @@ impl Gui {
                     self.ctl.message(t!("prefs.general.render_restart"));
                 }
                 Reapply::Dsp => self.push_dsp(),
-                Reapply::Equalizer => {
-                    if let Some(eq) = &mut self.equalizer {
-                        eq.set_state(EqState::from(&self.settings.dsp));
-                    }
-                    if let Some(w) = &mut self.peq_dlg {
-                        w.set_state(PeqState::from(&self.settings.dsp));
-                    }
-                }
+                // Also the DSP Manager (Faz 33).
+                Reapply::Equalizer => self.sync_dsp_windows(None),
                 Reapply::Output => {
                     self.sync_output_env();
                     self.ctl.set_dsd_output(self.settings.output.dsd_output);
