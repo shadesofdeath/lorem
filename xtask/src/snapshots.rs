@@ -205,6 +205,112 @@ fn custom_playlist_only(c: &mut Controller, g: &Gfx) {
     c.take_effects();
 }
 
+/// Faz 32b: the filter panel down the left, art over properties on the right.
+fn filter_layout(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::layout_c::{Density, Panel, Spec};
+    c.apply_custom_layout(
+        g,
+        Spec {
+            left: [Some(Panel::Filter), None],
+            right: [Some(Panel::Art), Some(Panel::Properties)],
+            density: Density::Detailed,
+        },
+    );
+    c.take_effects();
+}
+
+/// Centre of the row of filter list `list` that shows `label` (row 0: All).
+fn filter_row(c: &Controller, list: usize, label: &str) -> Option<(i32, i32)> {
+    use lorem::ui::widgets::facets;
+    let area = c.f.filter()?;
+    let rects = facets::layout(area, &c.u.filter, c.u.scale);
+    let r = rects.get(list)?;
+    let l = c.u.filter.lists.get(list)?;
+    let row = (0..l.rows()).find(|&i| l.label(i) == label)?;
+    let rh = lorem::geom::px(facets::ROW_H, c.u.scale);
+    let y = r.rows.y + row as i32 * rh + rh / 2 - l.scroll;
+    (y < r.rows.bottom()).then_some((r.rows.x + r.rows.w / 3, y))
+}
+
+fn filter_header(c: &Controller, list: usize) -> Option<(i32, i32)> {
+    use lorem::ui::widgets::facets;
+    let area = c.f.filter()?;
+    let r = *facets::layout(area, &c.u.filter, c.u.scale).get(list)?;
+    Some((r.header.x + r.header.w / 3, r.header.y + r.header.h / 2))
+}
+
+fn filter_click(c: &mut Controller, g: &Gfx, list: usize, label: &str, mods: Mods) {
+    if let Some((x, y)) = filter_row(c, list, label) {
+        click(c, g, x, y, mods);
+    }
+}
+
+/// Two genres and an album artist picked: "Library Selection" shows their
+/// tracks; the mouse rests on another album artist.
+fn filter_selected(c: &mut Controller, g: &Gfx) {
+    filter_layout(c, g);
+    filter_click(c, g, 0, "Jazz", Mods::NONE);
+    filter_click(c, g, 0, "Electronic", CTRL);
+    filter_click(c, g, 1, "Halvard Trio", Mods::NONE);
+    if let Some((x, y)) = filter_row(c, 1, "Ilse Corva") {
+        c.mouse_move(g, x, y, Mods::NONE);
+    }
+    c.take_effects();
+}
+
+/// The Turkish texts: a genre picked, the tracks without an album listed.
+fn filter_turkish(c: &mut Controller, g: &Gfx) {
+    filter_layout(c, g);
+    filter_click(c, g, 0, "Jazz", Mods::NONE);
+    c.take_effects();
+}
+
+/// A library without tracks.
+fn filter_empty(c: &mut Controller, g: &Gfx) {
+    c.m.store = lorem::library::store::TrackStore::new();
+    filter_layout(c, g);
+}
+
+/// The header menu of the album artist list (fields, Add / Remove list).
+fn filter_header_menu(c: &mut Controller, g: &Gfx) {
+    filter_layout(c, g);
+    filter_click(c, g, 0, "Dream Pop", Mods::NONE);
+    if let Some((x, y)) = filter_header(c, 1) {
+        right_click(c, g, x, y);
+        c.mouse_move(g, x + 60, y + 50, Mods::NONE);
+    }
+}
+
+/// The row menu (Play, Send / Add to the current playlist, Send to a new one).
+fn filter_row_menu(c: &mut Controller, g: &Gfx) {
+    filter_layout(c, g);
+    if let Some((x, y)) = filter_row(c, 0, "Post-Rock") {
+        right_click(c, g, x, y);
+    }
+}
+
+/// The panel at its smallest (96 px over the properties, 800×469): the focused
+/// list (the album artists, opened by a click on its header) stays open, the
+/// others fold to their header.
+fn filter_smallest(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::layout_c::{Density, Panel, Spec};
+    c.u.c.left_top_h = 1;
+    c.apply_custom_layout(
+        g,
+        Spec {
+            left: [Some(Panel::Filter), Some(Panel::Properties)],
+            right: [None, None],
+            density: Density::Detailed,
+        },
+    );
+    if let Some((x, y)) = filter_header(c, 1) {
+        click(c, g, x, y, Mods::NONE);
+    }
+    // Down: the first album artist, scrolled into view.
+    c.key_down(g, 0x28, Mods::NONE, false);
+    c.take_effects();
+}
+
 /// Faz 19: a user-defined column (year and disc, right-aligned) at the end.
 fn custom_column(c: &mut Controller, g: &Gfx) {
     c.save_custom_column(
@@ -405,6 +511,40 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
     ("a-dark-script-seek-drag", "a-dark-playing", seek_drag),
     ("a-light-script-volume-drag", "a-light-playing", volume_drag),
     ("a-dark-script-volume-drag", "a-dark-playing", volume_drag),
+    ("c-light-script-filter", "c-light-playing", filter_layout),
+    ("c-dark-script-filter", "c-dark-playing", filter_layout),
+    (
+        "c-light-script-filter-selected",
+        "c-light-playing",
+        filter_selected,
+    ),
+    (
+        "c-dark-script-filter-selected",
+        "c-dark-playing",
+        filter_selected,
+    ),
+    ("c-light-script-filter-tr", "c-light-tr", filter_turkish),
+    (
+        "c-dark-script-filter-scale-1.5",
+        "c-dark-scale-1.5",
+        filter_selected,
+    ),
+    ("c-light-script-filter-empty", "c-light-empty", filter_empty),
+    (
+        "c-light-script-filter-header-menu",
+        "c-light-playing",
+        filter_header_menu,
+    ),
+    (
+        "c-dark-script-filter-row-menu",
+        "c-dark-playing",
+        filter_row_menu,
+    ),
+    (
+        "c-light-script-filter-smallest",
+        "c-light-800x469",
+        filter_smallest,
+    ),
 ];
 
 pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
@@ -459,10 +599,21 @@ pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
             }
             let out = dir.join(format!("{name}.png"));
             let opts = matrix_opts(base, &out).ok_or_else(|| format!("{name}: no base {base}"))?;
+            // A `--lang tr` base: Turkish while the script runs and paints.
+            let tr = opts
+                .lang
+                .as_deref()
+                .is_some_and(|l| l.eq_ignore_ascii_case("tr"));
+            lorem::i18n::set_lang(if tr {
+                lorem::i18n::Lang::Tr
+            } else {
+                lorem::i18n::Lang::En
+            });
             let mut ctl = lorem::ui::snapshot::controller(&gfx, &opts);
             script(&mut ctl, &gfx);
-            let target = lorem::ui::snapshot::render_controller(&gfx, &mut ctl)
-                .map_err(|e| e.to_string())?;
+            let target = lorem::ui::snapshot::render_controller(&gfx, &mut ctl);
+            lorem::i18n::set_lang(lorem::i18n::Lang::En);
+            let target = target.map_err(|e| e.to_string())?;
             target.save_png(&gfx, &out).map_err(|e| e.to_string())?;
             n += 1;
         }

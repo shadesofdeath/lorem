@@ -187,6 +187,7 @@ library = "Library"
 art = "Album art"
 properties = "Properties"
 lyrics = "Lyrics"
+filter = "Filter"
 playlist = "Playlist"
 hidden = "Hidden"
 left_top = "Left top"
@@ -1751,3 +1752,29 @@ place_row = "Playlist rows"
 place_tree = "Library tree"
 place_playback = "Playback menu"
 file = "Settings file:"
+
+# Filter panel of the custom layout (Faz 32b): cascading value lists.
+[filter]
+all.one = "All ({n} value)"
+all.other = "All ({n} values)"
+selected.one = "{n} selected"
+selected.other = "{n} selected"
+add_list = "&Add list"
+remove_list = "&Remove list"
+empty = "The library is empty"
+
+[filter.field]
+genre = "Genre"
+album_artist = "Album artist"
+artist = "Artist"
+album = "Album"
+year = "Year"
+codec = "Codec"
+
+[filter.none]
+genre = "(no genre)"
+album_artist = "(no album artist)"
+artist = "(no artist)"
+album = "(no album)"
+year = "(no year)"
+codec = "(no codec)"

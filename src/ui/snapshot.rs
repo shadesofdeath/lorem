@@ -1089,6 +1089,15 @@ pub const MATRIX: &[(&str, &str)] = &[
         "--layout c --theme light --menu menubar:View --hover 150,34",
     ),
     ("c-light-800x469", "--layout c --theme light --size 800x469"),
+    // Faz 32b: bases of the filter panel scripts (Turkish; an empty playlist).
+    (
+        "c-light-tr",
+        "--layout c --theme light --state playing --lang tr",
+    ),
+    (
+        "c-light-empty",
+        "--layout c --theme light --state stopped --tab 3",
+    ),
     (
         "c-dark-scale-1.5",
         "--layout c --theme dark --state playing --scale 1.5 --size 1920x1154",

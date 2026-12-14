@@ -3,7 +3,7 @@
 use super::frame::{Frame, LibraryRects, LyricsRects};
 use super::hit::Hit;
 use super::state::UiState;
-use super::widgets::{listview, tree};
+use super::widgets::{facets, listview, tree};
 use crate::app::model::Model;
 use crate::geom::{px, Rect};
 use crate::playlist::groups::RowAt;
@@ -133,6 +133,9 @@ pub fn hit_test(m: &Model, u: &UiState, f: &Frame, x: i32, y: i32) -> Hit {
         if let Some(h) = lyrics_hit(u, &LyricsRects::of_c(c), x, y) {
             return h;
         }
+        if let Some(h) = filter_hit(u, c.filter, x, y) {
+            return h;
+        }
     }
     if f.tab_strip.contains(x, y) {
         // The active tab is drawn on top, so test it first.
@@ -213,6 +216,33 @@ fn library_hit(u: &UiState, l: &LibraryRects, x: i32, y: i32) -> Option<Hit> {
         });
     }
     l.area.contains(x, y).then_some(Hit::TreeEmpty)
+}
+
+/// A filter panel header, row, scrollbar part or the space below a list.
+fn filter_hit(u: &UiState, area: Rect, x: i32, y: i32) -> Option<Hit> {
+    if !area.contains(x, y) {
+        return None;
+    }
+    let s = u.scale;
+    let rects = facets::layout(area, &u.filter, s);
+    for (i, (r, list)) in rects.iter().zip(&u.filter.lists).enumerate() {
+        if r.header.contains(x, y) {
+            return Some(Hit::FilterHeader(i));
+        }
+        if r.scrollbar.contains(x, y) {
+            return Some(match facets::thumb(r, list, s) {
+                Some(t) if y >= t.y && y < t.bottom() => Hit::FilterThumb(i),
+                _ => Hit::FilterTrack(i),
+            });
+        }
+        if r.rows.contains(x, y) {
+            return Some(match facets::row_at(r, list, y, s) {
+                Some(row) => Hit::FilterRow(i, row),
+                None => Hit::FilterEmpty(i),
+            });
+        }
+    }
+    Some(Hit::FilterEmpty(u.filter.focus))
 }
 
 /// A lyrics line, or the lyrics panel.

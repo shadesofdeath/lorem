@@ -413,6 +413,7 @@ impl Controller {
             self.u.b.art_h = h.clamp(b::ART_MIN, b::ART_MAX);
         }
         self.apply_custom_layout_state(&st.custom_layout);
+        self.apply_filter_state(&st.filter_panel);
         self.converter = converter_from_state(&st.converter);
         self.organizer = organizer_from_state(&st.organizer);
         self.bulk_ops = crate::app::dialogs::bulk_tags::from_state(&st.bulk_tags);
@@ -496,6 +497,7 @@ impl Controller {
                 lyrics: Some(c.lyrics_visible),
             }
         };
+        st.filter_panel = self.filter_state();
         st.converter = converter_to_state(&self.converter);
         st.organizer = organizer_to_state(&self.organizer);
         st.bulk_tags = crate::app::dialogs::bulk_tags::to_state(&self.bulk_ops);

@@ -32,6 +32,7 @@ use crate::ui::widgets::{listview, menubar, props};
 mod artist_radio;
 mod chapters;
 mod edit;
+mod filter;
 mod library;
 mod lyrics;
 mod persist;
@@ -46,6 +47,7 @@ mod tree;
 pub use artist_radio::APP_ARTIST_RADIO;
 pub use chapters::APP_CHAPTERS;
 pub use edit::{min_col_width, MIN_COL_W};
+pub use filter::{FilterQuery, FILTER_FILL_MS, TIMER_FILTER};
 pub use library::{SendMode, SMART_PLAYLISTS};
 pub use lyrics::{LyricsJob, PREFETCH_MS, TIMER_LYRICS};
 pub use persist::{Persist, TIMER_AUTOSAVE, TIMER_STATE};
@@ -118,6 +120,10 @@ pub enum MenuSource {
     Search,
     /// The lyrics panel (layout B) or Lyrics window (layout A).
     Lyrics,
+    /// The filter panel's rows (Faz 32b).
+    Filter,
+    /// The header of filter list N: its field, Add / Remove list.
+    FilterHeader(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,6 +209,8 @@ pub struct Effects {
     pub tree_wanted: Option<crate::library::tree::View>,
     /// Tracks of a tree node to read from the library: (sequence, node).
     pub tree_tracks: Option<(u64, crate::library::tree::Pick)>,
+    /// The filter panel's lists (and tracks) to read from the library (Faz 32b).
+    pub filter_query: Option<FilterQuery>,
     /// Tag edits for the tag writer thread (§11).
     pub tag_writes: Vec<crate::app::tagger::Batch>,
     /// Fresh information of files whose tags were written (library records).
@@ -295,6 +303,11 @@ enum Drag {
     },
     /// Press that opened a menu (menu bar, combo): releasing on an item invokes it.
     MenuPress,
+    /// Scrollbar thumb of filter list `list` (Faz 32b).
+    FilterThumb {
+        list: usize,
+        grab: i32,
+    },
 }
 
 pub struct Controller {
@@ -358,6 +371,12 @@ pub struct Controller {
     tree_pending: Option<tree::TreePending>,
     /// The search box had the keyboard when its menu opened.
     search_menu_refocus: bool,
+    /// Filter panel requests made (the newest answer counts, Faz 32b).
+    filter_seq: u64,
+    /// Keys moved a filter selection: "Library Selection" fills when they rest.
+    filter_fill_due: bool,
+    /// The filter list whose header menu is being run.
+    filter_menu_list: Option<usize>,
     /// Tag writes waiting for their file to stop playing (§11).
     tag_deferred: crate::app::tagger::Batch,
     /// Lyrics lookups are wanted (the window has a lyrics thread).
@@ -420,6 +439,9 @@ impl Controller {
             tree_seq: 0,
             tree_pending: None,
             search_menu_refocus: false,
+            filter_seq: 0,
+            filter_fill_due: false,
+            filter_menu_list: None,
             tag_deferred: Vec::new(),
             lyrics_enabled: false,
             lyrics_prefetch_on: true,
@@ -452,6 +474,7 @@ impl Controller {
         if let Some(v) = self.lyrics_view() {
             self.u.lyrics.resized(v.h, s);
         }
+        self.filter_after_layout(gfx);
     }
 
     fn relayout(&mut self, gfx: &Gfx) {
@@ -526,6 +549,11 @@ impl Controller {
             Hit::Row(i) => self.row_rect(i),
             Hit::ScrollThumb | Hit::ScrollTrack => Some(self.f.scrollbar),
             Hit::Tree(_) | Hit::TreeArrow(_) => self.f.tree(),
+            Hit::FilterHeader(_)
+            | Hit::FilterRow(..)
+            | Hit::FilterEmpty(_)
+            | Hit::FilterThumb(_)
+            | Hit::FilterTrack(_) => self.f.filter(),
             Hit::UpdateNotice => self.f.status.as_ref().map(|s| s.notice),
             _ => None,
         }
@@ -760,6 +788,9 @@ impl Controller {
 
     fn set_pane(&mut self, p: Pane) {
         if self.u.pane != p {
+            if self.u.pane == Pane::Filter || p == Pane::Filter {
+                self.dirty_filter();
+            }
             self.u.pane = p;
             self.dirty(self.f.rows);
         }
@@ -883,6 +914,10 @@ impl Controller {
                 return;
             }
             Drag::Track { .. } => return,
+            Drag::FilterThumb { list, grab } => {
+                self.filter_thumb_move(list, grab, y);
+                return;
+            }
             Drag::Seek => {
                 let frac = layout::slider_frac_at(self.f.toolbar.seek, x, s);
                 if self.u.seek_drag != Some(frac) {
@@ -945,7 +980,7 @@ impl Controller {
         let h = hit_test(&self.m, &self.u, &self.f, x, y);
         match button {
             MouseButton::Left => self.left_down(gfx, h, x, y, mods, double),
-            MouseButton::Right => self.right_down(h),
+            MouseButton::Right => self.right_down(gfx, h),
             MouseButton::Middle => self.middle_down(gfx, h),
         }
     }
@@ -963,6 +998,11 @@ impl Controller {
             | Hit::TabStrip => Some(Pane::List),
             Hit::Art | Hit::Props | Hit::Lyrics | Hit::LyricsLine(_) => Some(Pane::Side),
             Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty | Hit::Search => Some(Pane::Tree),
+            Hit::FilterHeader(_)
+            | Hit::FilterRow(..)
+            | Hit::FilterEmpty(_)
+            | Hit::FilterThumb(_)
+            | Hit::FilterTrack(_) => Some(Pane::Filter),
             _ => None,
         }
     }
@@ -1060,6 +1100,11 @@ impl Controller {
             Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty | Hit::Search => {
                 self.tree_down(gfx, h, double);
             }
+            Hit::FilterHeader(_)
+            | Hit::FilterRow(..)
+            | Hit::FilterEmpty(_)
+            | Hit::FilterThumb(_)
+            | Hit::FilterTrack(_) => self.filter_down(gfx, h, y, mods, double),
             Hit::ScrollThumb => {
                 if let Some(t) = scroll_thumb(&self.m, &self.u, &self.f) {
                     self.drag = Drag::Thumb { grab: y - t.y };
@@ -1170,12 +1215,15 @@ impl Controller {
         self.selection_changed();
     }
 
-    fn right_down(&mut self, h: Hit) {
+    fn right_down(&mut self, gfx: &Gfx, h: Hit) {
         if let Some(p) = Self::pane_for(h) {
             self.set_pane(p);
         }
         match h {
             Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty => self.tree_right_down(h),
+            Hit::FilterHeader(_) | Hit::FilterRow(..) | Hit::FilterEmpty(_) => {
+                self.filter_right_down(gfx, h)
+            }
             Hit::Row(i) => {
                 if let Some(p) = self.m.active_playlist_mut() {
                     if p.is_selected(i) {
@@ -1250,6 +1298,7 @@ impl Controller {
             Drag::Track { .. } => {
                 self.fx.timers.push((TIMER_REPEAT, None));
             }
+            Drag::FilterThumb { .. } => self.filter_thumb_end(),
             Drag::Row { moving: true, .. }
             | Drag::ColumnResize { .. }
             | Drag::Header { .. }
@@ -1307,6 +1356,11 @@ impl Controller {
                 }
             }
             Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty => self.tree_wheel(delta),
+            Hit::FilterHeader(_)
+            | Hit::FilterRow(..)
+            | Hit::FilterEmpty(_)
+            | Hit::FilterThumb(_)
+            | Hit::FilterTrack(_) => self.filter_wheel(h, delta),
             Hit::Lyrics | Hit::LyricsLine(_) => self.lyrics_wheel(delta),
             Hit::Props => {
                 let max = self.props_max_scroll();
@@ -1376,6 +1430,7 @@ impl Controller {
             }
             TIMER_POSITION => self.tick_position(),
             TIMER_SLEEP => self.sleep_tick(gfx),
+            TIMER_FILTER => self.filter_timer(gfx),
             TIMER_LYRICS => self.lyrics_timer_fired(),
             TIMER_DRAG_SCROLL => self.drag_scroll_tick(gfx),
             TIMER_AUTOSAVE => {
@@ -1426,6 +1481,7 @@ impl Controller {
         self.u.window_focused = focused;
         self.dirty(self.f.rows);
         self.dirty_toolbar();
+        self.dirty_filter();
         if !focused {
             self.close_menu();
             self.exit_menu_keyboard();
@@ -1462,6 +1518,7 @@ impl Controller {
                 self.dirty(self.f.scrollbar);
             }
             Drag::Track { .. } => self.fx.timers.push((TIMER_REPEAT, None)),
+            Drag::FilterThumb { .. } => self.filter_thumb_end(),
             d @ (Drag::Row { .. } | Drag::Header { .. } | Drag::ColumnResize { .. }) => {
                 self.edit_drag_cancel(d)
             }
@@ -1601,6 +1658,14 @@ impl Controller {
                 self.search_context_menu(gfx, x, y, keyboard);
                 return;
             }
+            Hit::FilterHeader(_)
+            | Hit::FilterRow(..)
+            | Hit::FilterEmpty(_)
+            | Hit::FilterThumb(_)
+            | Hit::FilterTrack(_) => {
+                self.filter_context_menu(gfx, h, x, y, keyboard);
+                return;
+            }
             Hit::Art => {
                 let sel = self
                     .m
@@ -1623,6 +1688,10 @@ impl Controller {
     fn keyboard_context_menu(&mut self, gfx: &Gfx) {
         if self.u.pane == Pane::Tree && self.f.tree().is_some() {
             self.tree_keyboard_menu(gfx);
+            return;
+        }
+        if self.u.pane == Pane::Filter && self.f.filter().is_some() {
+            self.filter_keyboard_menu(gfx);
             return;
         }
         if self.u.pane != Pane::List {
@@ -1839,7 +1908,13 @@ impl Controller {
             return;
         }
         if vk == VK_TAB && !mods.ctrl && !mods.alt {
-            self.cycle_focus(mods.shift);
+            let in_filter = self.u.pane == Pane::Filter
+                && self.f.filter().is_some()
+                && self.u.focused_button.is_none()
+                && !self.u.combo_focused;
+            if !(in_filter && self.filter_tab(mods.shift)) {
+                self.cycle_focus(mods.shift);
+            }
             return;
         }
         if vk == VK_ESCAPE {
@@ -1862,6 +1937,14 @@ impl Controller {
             && self.u.focused_button.is_none()
             && !self.u.combo_focused
             && self.tree_key(gfx, vk, mods)
+        {
+            return;
+        }
+        if self.u.pane == Pane::Filter
+            && self.f.filter().is_some()
+            && self.u.focused_button.is_none()
+            && !self.u.combo_focused
+            && self.filter_key(gfx, vk, mods)
         {
             return;
         }
@@ -1945,8 +2028,13 @@ impl Controller {
         if (c as u32) < 0x20 || c == '\u{7F}' {
             return;
         }
-        if self.u.pane == Pane::List && self.u.focused_button.is_none() && !self.u.combo_focused {
+        if self.u.focused_button.is_some() || self.u.combo_focused {
+            return;
+        }
+        if self.u.pane == Pane::List {
             self.type_to_find(c);
+        } else if self.u.pane == Pane::Filter && self.f.filter().is_some() {
+            self.filter_find(gfx, c);
         }
     }
 
@@ -2040,6 +2128,7 @@ impl Controller {
         const COMBO: usize = 6;
         const SEARCH: usize = 7;
         const TREE: usize = 8;
+        const FILTER: usize = 9;
         let en = button_enabled(&self.m);
         let buttons: Vec<usize> = (0..6)
             .filter(|&i| en.get(i).copied().unwrap_or(false))
@@ -2053,12 +2142,18 @@ impl Controller {
         if b {
             stops.extend([Some(SEARCH), Some(TREE)]);
         }
+        let filter = self.f.filter().is_some();
+        if filter {
+            stops.push(Some(FILTER));
+        }
         let cur = if self.u.combo_focused {
             Some(COMBO)
         } else if self.u.focused_button.is_some() {
             self.u.focused_button
         } else if b && self.u.pane == Pane::Tree {
             Some(TREE)
+        } else if filter && self.u.pane == Pane::Filter {
+            Some(FILTER)
         } else {
             None
         };
@@ -2079,6 +2174,11 @@ impl Controller {
                 self.fx.search_focus = Some(true);
             }
             Some(TREE) => self.focus_tree(),
+            Some(FILTER) => {
+                // Into the panel at its first list, backwards at its last.
+                let last = self.u.filter.lists.len().saturating_sub(1);
+                self.focus_filter_list(if back { last } else { 0 });
+            }
             _ => {}
         }
         self.dirty_toolbar();
@@ -2311,6 +2411,9 @@ impl Controller {
     /// After a layout switch or a new custom layout: focus, caches, geometry.
     fn layout_changed(&mut self, gfx: &Gfx) {
         if !self.u.shows(Panel::Library) && self.u.pane == Pane::Tree {
+            self.u.pane = Pane::List;
+        }
+        if !self.u.shows(Panel::Filter) && self.u.pane == Pane::Filter {
             self.u.pane = Pane::List;
         }
         if self.u.search_focused {
@@ -2564,8 +2667,12 @@ impl Controller {
         if let MenuSource::Tab(t) = source {
             self.context_tab = t;
         }
+        if let MenuSource::FilterHeader(i) = source {
+            self.filter_menu_list = Some(i);
+        }
         self.exec(gfx, cmd);
         self.context_tab = None;
+        self.filter_menu_list = None;
     }
 
     /// Executes a command; platform commands are passed to the window layer.
@@ -2701,6 +2808,13 @@ impl Controller {
                     self.set_tree_view(*v);
                 }
             }
+            Cmd::FilterPlay => self.filter_action(gfx, TreeAction::Play),
+            Cmd::FilterSendCurrent => self.filter_action(gfx, TreeAction::Send),
+            Cmd::FilterAddCurrent => self.filter_action(gfx, TreeAction::Add),
+            Cmd::FilterSendNew => self.filter_action(gfx, TreeAction::New),
+            Cmd::FilterField(f) => self.filter_set_field(gfx, f),
+            Cmd::FilterAddList => self.filter_add_list(gfx),
+            Cmd::FilterRemoveList => self.filter_remove_list(gfx),
             Cmd::AlwaysOnTop => {
                 self.env.always_on_top = !self.env.always_on_top;
                 self.fx.platform.push(cmd);

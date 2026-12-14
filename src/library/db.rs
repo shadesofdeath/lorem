@@ -852,6 +852,45 @@ impl Db {
         Ok(tracks)
     }
 
+    /// The values the filter panel groups (Faz 32b) of every library track, in
+    /// library order: one walk of `tracks_library`, the order [`Pick::All`] gives.
+    pub fn facet_rows(
+        &self,
+        mut each: impl FnMut(i64, &super::facets::Source<'_>),
+    ) -> Result<(), String> {
+        let sql = format!(
+            "SELECT t.id, t.artist, t.album_artist, t.album, t.genre, t.year, t.codec \
+             FROM tracks t INDEXED BY tracks_library \
+             WHERE t.in_library = 1 AND t.missing = 0 ORDER BY {LIBRARY_ORDER}"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql).db()?;
+        let mut rows = stmt.query([]).db()?;
+        while let Some(r) = rows.next().db()? {
+            let id: i64 = r.get(0).db()?;
+            let text = |i: usize| -> Result<Cow<'_, str>, String> {
+                Ok(sql_text(r.get_ref(i).db()?).unwrap_or_default())
+            };
+            let (artist, album_artist, album, genre) = (text(1)?, text(2)?, text(3)?, text(4)?);
+            let codec = text(6)?;
+            let year = match r.get_ref(5).db()? {
+                ValueRef::Integer(n) => Some(n),
+                _ => None,
+            };
+            each(
+                id,
+                &super::facets::Source {
+                    artist: &artist,
+                    album_artist: &album_artist,
+                    album: &album,
+                    genre: &genre,
+                    year,
+                    codec: &codec,
+                },
+            );
+        }
+        Ok(())
+    }
+
     // -- Statistics ---------------------------------------------------------------
 
     /// Statistics of the given `path#subsong` keys; keys without any are absent.

@@ -8,6 +8,7 @@
 //! Results come back as [`LibEvent`]s; the UI is woken with `APP_LIBRARY`.
 
 use crate::library::db::{Db, Folder, Stats};
+use crate::library::facets::{self, FacetIndex};
 use crate::library::query;
 use crate::library::scan::{self, Progress, ScanResult};
 use crate::library::track::TrackInfo;
@@ -57,6 +58,13 @@ pub enum LibEvent {
     TreeTracks {
         seq: u64,
         tracks: Vec<TrackInfo>,
+    },
+    /// The filter panel's lists (Faz 32b), request number `seq`; `total`: the
+    /// library tracks.
+    Facets {
+        seq: u64,
+        lists: Vec<facets::ListResult>,
+        total: u32,
     },
     /// Ratings and play counts read from the tags of `keys` (Faz 24).
     TagStats {
@@ -257,6 +265,13 @@ enum ReadCmd {
         seq: u64,
         pick: crate::library::tree::Pick,
     },
+    /// The filter panel's lists ([`LibEvent::Facets`]) and, with `tracks`, the
+    /// tracks they let through as [`LibEvent::TreeTracks`] number `tracks`.
+    Facets {
+        seq: u64,
+        levels: Vec<facets::Level>,
+        tracks: Option<u64>,
+    },
     Quit,
 }
 
@@ -287,10 +302,16 @@ struct Out {
     tx: Sender<LibEvent>,
     poster: Option<Poster>,
     posted: Arc<AtomicBool>,
+    /// [`LibEvent::Changed`] events sent so far: the reader's filter panel index
+    /// is stale once this moved (Faz 32b).
+    changes: Arc<AtomicU64>,
 }
 
 impl Out {
     fn send(&self, e: LibEvent) {
+        if matches!(e, LibEvent::Changed) {
+            self.changes.fetch_add(1, Ordering::AcqRel);
+        }
         if self.tx.send(e).is_ok() && !self.posted.swap(true, Ordering::AcqRel) {
             if let Some(p) = &self.poster {
                 p.post(APP_LIBRARY, 0, 0);
@@ -325,6 +346,7 @@ impl Library {
             tx: etx,
             poster,
             posted: Arc::clone(&posted),
+            changes: Arc::new(AtomicU64::new(0)),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let stats_done = Arc::new(AtomicU64::new(0));
@@ -505,6 +527,16 @@ impl Library {
     /// Reads the tracks below a tree node ([`LibEvent::TreeTracks`]).
     pub fn tree_tracks(&self, seq: u64, pick: crate::library::tree::Pick) {
         let _ = self.read.send(ReadCmd::TreeTracks { seq, pick });
+    }
+
+    /// The filter panel's lists for `levels` ([`LibEvent::Facets`] number `seq`)
+    /// and, with `tracks`, the tracks they let through (Faz 32b).
+    pub fn facets(&self, seq: u64, levels: Vec<facets::Level>, tracks: Option<u64>) {
+        let _ = self.read.send(ReadCmd::Facets {
+            seq,
+            levels,
+            tracks,
+        });
     }
 
     pub fn autoplaylist(&self, playlist: u32, query: &str, sort: &str) {
@@ -1011,10 +1043,16 @@ fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out, stats_done: &AtomicU64) 
     // Statistics reads waiting for the writer (see `ReadCmd::Stats`); the other
     // reads go on meanwhile.
     let mut waiting: Vec<ReadCmd> = Vec::new();
-    let run = |cmd: ReadCmd, waiting: &mut Vec<ReadCmd>| match cmd {
+    let mut facet_cache = FacetCache::default();
+    let mut run = |cmd: ReadCmd, waiting: &mut Vec<ReadCmd>| match cmd {
         ReadCmd::Stats { after, .. } if after > stats_done.load(Ordering::Acquire) => {
             waiting.push(cmd)
         }
+        ReadCmd::Facets {
+            seq,
+            levels,
+            tracks,
+        } => read_facets(&db, &mut facet_cache, &out, seq, &levels, tracks),
         cmd => handle_read(&db, cmd, &out),
     };
     loop {
@@ -1046,6 +1084,45 @@ fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out, stats_done: &AtomicU64) 
                     break;
                 }
                 run(last, &mut waiting);
+            }
+            // Only the newest filter panel lists matter (keys moving, a scan's
+            // changes); the tracks an earlier request asked for still come, for
+            // the newest lists.
+            Some(ReadCmd::Facets {
+                mut seq,
+                mut levels,
+                mut tracks,
+            }) => {
+                let mut quit = false;
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        ReadCmd::Facets {
+                            seq: s,
+                            levels: l,
+                            tracks: t,
+                        } => {
+                            seq = s;
+                            levels = l;
+                            tracks = t.or(tracks);
+                        }
+                        ReadCmd::Quit => {
+                            quit = true;
+                            break;
+                        }
+                        other => run(other, &mut waiting),
+                    }
+                }
+                if quit {
+                    break;
+                }
+                run(
+                    ReadCmd::Facets {
+                        seq,
+                        levels,
+                        tracks,
+                    },
+                    &mut waiting,
+                );
             }
             Some(ReadCmd::Quit) => break,
             Some(cmd) => run(cmd, &mut waiting),
@@ -1103,9 +1180,89 @@ pub fn read_search(
     Ok(r)
 }
 
+/// The reader's filter panel index (Faz 32b): built on the first request, again
+/// when the library changed (the writer sent [`LibEvent::Changed`]) or a list
+/// shows a field it lacks. It holds values and track ids, never rows.
+#[derive(Default)]
+struct FacetCache {
+    /// [`Out::changes`] when `index` was read.
+    changes: u64,
+    index: Option<FacetIndex>,
+}
+
+impl FacetCache {
+    /// The index with every field of `fields`, read from `db` when stale.
+    fn index(
+        &mut self,
+        db: &Db,
+        changes: u64,
+        fields: &[facets::Field],
+    ) -> Result<&FacetIndex, String> {
+        let same = self.changes == changes;
+        if !same || !self.index.as_ref().is_some_and(|ix| ix.has(fields)) {
+            let mut want = fields.to_vec();
+            if let Some(ix) = self.index.as_ref().filter(|_| same) {
+                want.extend(ix.fields().into_iter().filter(|f| !fields.contains(f)));
+            }
+            let started = std::time::Instant::now();
+            let mut b = facets::Builder::new(&want);
+            db.facet_rows(|id, src| b.push(id, src))?;
+            let ix = b.finish();
+            crate::log_debug!(
+                "filter panel: {} tracks indexed in {} ms",
+                ix.len(),
+                started.elapsed().as_millis()
+            );
+            self.changes = changes;
+            self.index = Some(ix);
+        }
+        self.index.as_ref().ok_or_else(String::new)
+    }
+}
+
+/// [`ReadCmd::Facets`]: the lists, then (with `tracks`) the tracks they let
+/// through, in library order.
+fn read_facets(
+    db: &Db,
+    cache: &mut FacetCache,
+    out: &Out,
+    seq: u64,
+    levels: &[facets::Level],
+    tracks: Option<u64>,
+) {
+    let fields: Vec<facets::Field> = levels.iter().map(|l| l.field).collect();
+    let changes = out.changes.load(Ordering::Acquire);
+    let ix = match cache.index(db, changes, &fields) {
+        Ok(ix) => ix,
+        Err(e) => {
+            crate::log_error!("library filter panel: {e}");
+            return;
+        }
+    };
+    let cascade = ix.cascade(levels);
+    let total = ix.len() as u32;
+    let ids = tracks.map(|_| ix.ids(&cascade.result));
+    out.send(LibEvent::Facets {
+        seq,
+        lists: cascade.lists,
+        total,
+    });
+    if let (Some(seq), Some(ids)) = (tracks, ids) {
+        match db.tracks_by_ids(&ids) {
+            Ok(rows) => out.send(LibEvent::TreeTracks {
+                seq,
+                tracks: rows.into_iter().map(|(_, t)| t).collect(),
+            }),
+            Err(e) => crate::log_error!("library filter panel tracks: {e}"),
+        }
+    }
+}
+
 fn handle_read(db: &Db, cmd: ReadCmd, out: &Out) {
     match cmd {
         ReadCmd::Quit => {}
+        // Answered by the reader loop (it keeps the index).
+        ReadCmd::Facets { .. } => {}
         ReadCmd::Search {
             seq,
             query,
@@ -1254,6 +1411,168 @@ mod tests {
         (db, ids)
     }
 
+    /// Faz 32b: the reader's filter panel lists match the same lists made from
+    /// the library tracks themselves; the tracks come in library order; a
+    /// library change rebuilds the index and selections are kept by value.
+    #[test]
+    fn filter_panel_lists_follow_the_library() {
+        use crate::library::facets::{FacetIndex, Field, Level, Source};
+        let mut db = Db::open_in_memory().expect("open");
+        let genres = ["Rock; Jazz", "jazz", "", "Pop;Rock", "Folk", "rock"];
+        let tracks: Vec<TrackInfo> = (0..60)
+            .map(|i| TrackInfo {
+                path: format!("C:\\M\\{:02}\\{i:03}.flac", i / 6),
+                title: format!("Track {i}"),
+                artist: format!("Artist {}", i % 7),
+                album_artist: if i % 5 == 0 {
+                    String::new()
+                } else {
+                    format!("Band {}", i % 4)
+                },
+                album: if i % 11 == 0 {
+                    String::new()
+                } else {
+                    format!("Album {}", i / 6)
+                },
+                genre: genres[i % genres.len()].into(),
+                date: if i % 3 == 0 {
+                    String::new()
+                } else {
+                    format!("{}-01-02", 1990 + i % 9)
+                },
+                codec: if i % 2 == 0 { "FLAC" } else { "MP3" }.into(),
+                track_no: (i % 6) as u32 + 1,
+                ..TrackInfo::default()
+            })
+            .collect();
+        db.upsert_tracks(&tracks, true).expect("upsert");
+        let (tx, rx) = mpsc::channel();
+        let out = Out {
+            tx,
+            poster: None,
+            posted: Arc::new(AtomicBool::new(false)),
+            changes: Arc::new(AtomicU64::new(0)),
+        };
+        let mut cache = FacetCache::default();
+        let levels = |genre: &[&str], artist: &[&str]| -> Vec<Level> {
+            let keys = |k: &[&str]| k.iter().map(|s| s.to_string()).collect();
+            vec![
+                Level {
+                    field: Field::Genre,
+                    selected: keys(genre),
+                },
+                Level {
+                    field: Field::AlbumArtist,
+                    selected: keys(artist),
+                },
+                Level {
+                    field: Field::Year,
+                    selected: Vec::new(),
+                },
+                Level {
+                    field: Field::Codec,
+                    selected: Vec::new(),
+                },
+            ]
+        };
+        // The same index made from the library's own track records.
+        let expected = |db: &Db, levels: &[Level]| {
+            let all = db
+                .tracks_for(&crate::library::tree::Pick::All)
+                .expect("all");
+            let fields: Vec<Field> = levels.iter().map(|l| l.field).collect();
+            let ix = FacetIndex::build(all.iter().map(|(id, t)| (*id, Source::of(t))), &fields);
+            let c = ix.cascade(levels);
+            let ids = ix.ids(&c.result);
+            (c.lists, ids, ix.len() as u32)
+        };
+        let ask = |db: &Db, cache: &mut FacetCache, levels: &[Level], tracks: Option<u64>| {
+            read_facets(db, cache, &out, 3, levels, tracks);
+            rx.try_iter().collect::<Vec<LibEvent>>()
+        };
+        let l = levels(&["rock"], &["band 1"]);
+        let events = ask(&db, &mut cache, &l, Some(9));
+        let (want_lists, want_ids, want_total) = expected(&db, &l);
+        let mut got_tracks = Vec::new();
+        for e in events {
+            match e {
+                LibEvent::Facets { seq, lists, total } => {
+                    assert_eq!(seq, 3);
+                    assert_eq!(lists, want_lists);
+                    assert_eq!(total, want_total);
+                    assert_eq!(lists[0].selected, vec!["rock".to_string()]);
+                    assert!(lists[0].values.iter().any(|v| v.key.is_empty()));
+                }
+                LibEvent::TreeTracks { seq, tracks } => {
+                    assert_eq!(seq, 9);
+                    got_tracks = tracks;
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        // The genre list against a count over the library's records.
+        let all = db
+            .tracks_for(&crate::library::tree::Pick::All)
+            .expect("all");
+        for v in &want_lists[0].values {
+            let n = all
+                .iter()
+                .filter(|(_, t)| {
+                    let g = crate::library::db::split_values(&t.genre);
+                    if v.key.is_empty() {
+                        g.is_empty()
+                    } else {
+                        g.iter().any(|g| crate::library::query::fold(g) == v.key)
+                    }
+                })
+                .count();
+            assert_eq!(v.count as usize, n, "{}", v.label);
+        }
+        assert_eq!(want_lists[0].values.len(), 5, "rock, jazz, pop, folk, none");
+        let want_paths: Vec<String> = db
+            .tracks_by_ids(&want_ids)
+            .expect("rows")
+            .into_iter()
+            .map(|(_, t)| t.path)
+            .collect();
+        assert!(!want_paths.is_empty());
+        assert_eq!(
+            got_tracks
+                .iter()
+                .map(|t| t.path.clone())
+                .collect::<Vec<_>>(),
+            want_paths
+        );
+        // A library change: a new genre appears once the writer says so.
+        let mut extra = tracks[1].clone();
+        extra.path = "C:\\M\\new.flac".into();
+        extra.genre = "Ambient; rock".into();
+        extra.album_artist = "Band 1".into();
+        db.upsert_tracks(&[extra], true).expect("upsert");
+        let stale = ask(&db, &mut cache, &l, None);
+        assert!(matches!(&stale[..], [LibEvent::Facets { lists, .. }]
+            if !lists[0].values.iter().any(|v| v.key == "ambient")));
+        out.send(LibEvent::Changed);
+        let _ = rx.try_iter().count();
+        let fresh = ask(&db, &mut cache, &l, None);
+        let (want_lists, _, _) = expected(&db, &l);
+        match &fresh[..] {
+            [LibEvent::Facets { lists, total, .. }] => {
+                assert_eq!(lists, &want_lists);
+                assert_eq!(*total, 61);
+                assert!(lists[0].values.iter().any(|v| v.key == "ambient"));
+                assert_eq!(lists[1].selected, vec!["band 1".to_string()]);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // A list showing a new field: read again with it.
+        let mut l2 = l.clone();
+        l2[3].field = Field::Album;
+        let events = ask(&db, &mut cache, &l2, None);
+        let (want_lists, _, _) = expected(&db, &l2);
+        assert!(matches!(&events[..], [LibEvent::Facets { lists, .. }] if *lists == want_lists));
+    }
+
     #[test]
     fn large_searches_bring_every_id_and_header_but_the_first_rows() {
         let (db, _) = library(1300);
@@ -1301,6 +1620,7 @@ mod tests {
             tx,
             poster: None,
             posted: Arc::new(AtomicBool::new(false)),
+            changes: Arc::new(AtomicU64::new(0)),
         };
         let (reply, rows) = mpsc::channel();
         let wake = crate::sys::window::WindowId::NULL.poster();
@@ -1388,5 +1708,114 @@ mod tests {
         assert_eq!(newly_listed(&old, &new), [r"E:\Rips", r"e:\rips\"]);
         // Left out is not removed: nothing new to add.
         assert!(newly_listed(&new, &lib_settings(&[], true)).is_empty());
+    }
+
+    /// Filter panel timings on a large library (Faz 32b), measured on a copy of
+    /// a `cargo xtask bench-library 150000` database named by `LOREM_FACETS_DB`
+    /// (`cargo test --release --lib filter_panel_timings -- --ignored
+    /// --nocapture`). The index is read once per library change; each cascade
+    /// (every list's values and counts) must stay within 50 ms.
+    #[test]
+    #[ignore]
+    fn filter_panel_timings_on_a_large_library() {
+        use crate::library::facets::{Field, Level};
+        use std::time::Instant;
+        let Ok(path) = std::env::var("LOREM_FACETS_DB") else {
+            eprintln!("LOREM_FACETS_DB is not set: nothing measured");
+            return;
+        };
+        let db = Db::open(Path::new(&path)).expect("open");
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let mut cache = FacetCache::default();
+        let t = Instant::now();
+        let n = cache.index(&db, 0, &Field::DEFAULT).expect("index").len();
+        eprintln!(
+            "index of {n} tracks (genre, album artist, album): {:.1} ms",
+            ms(t)
+        );
+        let first = |ix: &FacetIndex, f: Field, skip: usize| -> String {
+            let v = ix.values(f);
+            v.get(skip.min(v.len().saturating_sub(1)))
+                .map(|v| v.key.clone())
+                .unwrap_or_default()
+        };
+        let ix = cache.index(&db, 0, &Field::DEFAULT).expect("index");
+        let level = |field: Field, selected: Vec<String>| Level { field, selected };
+        let genre = first(ix, Field::Genre, 0);
+        let genres: Vec<String> = (0..3).map(|i| first(ix, Field::Genre, i)).collect();
+        let steps: Vec<(&str, Vec<Level>)> = vec![
+            (
+                "nothing selected",
+                Field::DEFAULT
+                    .iter()
+                    .map(|f| level(*f, Vec::new()))
+                    .collect(),
+            ),
+            (
+                "one genre",
+                vec![
+                    level(Field::Genre, vec![genre.clone()]),
+                    level(Field::AlbumArtist, Vec::new()),
+                    level(Field::Album, Vec::new()),
+                ],
+            ),
+            (
+                "three genres",
+                vec![
+                    level(Field::Genre, genres.clone()),
+                    level(Field::AlbumArtist, Vec::new()),
+                    level(Field::Album, Vec::new()),
+                ],
+            ),
+        ];
+        let mut worst = 0.0_f64;
+        let mut picked = Vec::new();
+        for (name, levels) in &steps {
+            let t = Instant::now();
+            let c = ix.cascade(levels);
+            let took = ms(t);
+            worst = worst.max(took);
+            eprintln!(
+                "cascade, {name}: {took:.1} ms ({} tracks through, {} values in the last list)",
+                c.result.len(),
+                c.lists.last().map_or(0, |l| l.values.len())
+            );
+            picked = c.result;
+        }
+        // One genre and its first album artist, then that artist's first album.
+        let c = ix.cascade(&steps[1].1);
+        let artist = c.lists[1].values.first().map(|v| v.key.clone());
+        let mut levels = steps[1].1.clone();
+        levels[1].selected = artist.into_iter().collect();
+        let t = Instant::now();
+        let c = ix.cascade(&levels);
+        let took = ms(t);
+        worst = worst.max(took);
+        eprintln!(
+            "cascade, genre and album artist: {took:.1} ms ({} tracks)",
+            c.result.len()
+        );
+        let one_genre = ix.ids(&ix.cascade(&steps[1].1).result);
+        let t = Instant::now();
+        let rows = db.tracks_by_ids(&one_genre).expect("rows");
+        eprintln!("tracks of one genre ({}): {:.1} ms", rows.len(), ms(t));
+        let t = Instant::now();
+        let rows = db.tracks_by_ids(&ix.ids(&picked)).expect("rows");
+        eprintln!("tracks of three genres ({}): {:.1} ms", rows.len(), ms(t));
+        // A list changes its field: the index reads the new one too.
+        let t = Instant::now();
+        let fields = [Field::Genre, Field::Year, Field::Artist, Field::Codec];
+        cache.index(&db, 0, &fields).expect("index");
+        eprintln!("index with every field: {:.1} ms", ms(t));
+        let ix = cache.index(&db, 0, &fields).expect("index");
+        let levels: Vec<Level> = fields.iter().map(|f| level(*f, Vec::new())).collect();
+        let t = Instant::now();
+        ix.cascade(&levels);
+        let took = ms(t);
+        worst = worst.max(took);
+        eprintln!("cascade, four lists: {took:.1} ms");
+        if !cfg!(debug_assertions) {
+            assert!(worst <= 50.0, "slowest cascade {worst:.1} ms");
+        }
     }
 }

@@ -418,6 +418,14 @@ fn push_natural_key(folded: &str, out: &mut String) -> bool {
     true
 }
 
+/// The [`push_natural_key`] of `raw` folded as [`natural_cmp`] folds it: plain
+/// string order of these keys is the tree's order of the values (the filter panel
+/// sorts its lists with it, Faz 32b). `None` for a digit run too long for a key.
+pub(crate) fn natural_sort_key(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    push_natural_key(&crate::util::text::fold(raw), &mut out).then_some(out)
+}
+
 /// The sort keys of every entry's path in one text: per value whether it is empty
 /// and the [`push_natural_key`] of the value folded as [`natural_cmp`] folds it.
 /// Ordered like [`cmp_values`]: empty last, then natural order, then the raw text
