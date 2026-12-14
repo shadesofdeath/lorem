@@ -1039,3 +1039,19 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 48] Restorasyon penceresinde efekt açılınca efekt zincire de eklenir (diğer efekt pencereleriyle aynı) — "açtım ama çalışmıyor" durumu olmasın.
 - [Faz 48] DSP Yöneticisi 600×430'a büyüdü, 8 satır gösterir — altı efektin hepsi kaydırmadan görünsün; DSP Yöneticisi için golden yok.
 - [Faz 48] Bulunan şebeke frekansı süreç geneli bir atomik değişkende tutulur; pencere her uygulama olayında okur — çözme iş parçacığından arayüze kilitsiz ve ayırmasız iletim.
+- [Faz 38] İş parçacığı modeli: tüm eklenti çağrıları (yükleme, tarama, kurulum, durum, denetleyici, düzenleyici) tek bir `lorem-vst3` STA iş parçacığında, mesaj pompasıyla; kod çözme iş parçacığı yalnız setProcessing/process çağırır — gerçek eklentiler "UI iş parçacığı" bekler, UI iş parçacığı hiç kilitlenmez, ses yolu bekletilmez.
+- [Faz 38] Tembel yükleme: eklenti yalnız tarama, zincirdeki kullanım ya da Yapılandır… isteğiyle yüklenir; açılış önbellekten okur — açılışta çöken/yavaş eklenti uygulamayı etkilemez.
+- [Faz 38] Çökme işaretçisi: yüklemeden önce modül, örnek oluşturmadan ilk başarılı bloğa kadar sınıf işaretçisi; kalan işaretçi açılışta kara listeye — bu pencerede ilgisiz bir çökme masum eklentiyi engelleyebilir, Yeniden etkinleştir ile geri alınır.
+- [Faz 38] Hata ≠ çökme: setup/initialize/process hatası işaretçileri siler, eklentiyi oturum için "Başarısız" yapar, uygulama onu zincirden çıkarır ve iki dilde durum iletisi gösterir; ses kuru olarak sürer.
+- [Faz 38] Hata nedenleri teknik metin (ör. "setupProcessing: kInternalError"), çevrilmez — işletim sistemi hata metinleri gibi tanılama içindir; çevreleyen ileti yerelleştirilmiştir.
+- [Faz 38] Veri yolu: önce akışın düzeni, sonra stereo (mono akış stereo eklentiye iki yana, çıkış ortalaması; çok kanallıda ilk iki kanal); hiçbiri tutmazsa ya da eklenti yalnız 64 bit ise atlanır ve durum olarak kaydedilir — eklenti kapanana dek kalıcıdır.
+- [Faz 38] Gecikme raporlanır, dengelenmez — zincirdeki diğer aşamalar ve görselleştirme hizası değişmesin; DSP yöneticisi "dengelenmiyor" der.
+- [Faz 38] Geçişler: eklenti kendi 30 ms kuru/ıslak rampasıyla girer/çıkar; sıra değişiminde eski zincir kopyası eklentisiz çalışır (eklenti etkisinde 30 ms'lik kısa bir düşüş, tık yok); kurulum değişince (restartComponent) eski örnek sönümlenip yenisi alınır.
+- [Faz 38] Örnek havuzu: eklenti başına en çok 3 örnek, boştaki örnek yeni biçime yeniden hazırlanır, fazlası 30 s boşta kalınca kapanır; kapalı eklenti bırakılır (yalnız zincirde açık olanlar tutulur).
+- [Faz 38] İşleme ayırmasız ve kilitsiz: parametreler atomik tabloda (son değer kazanır), ParamChanges ve arabellekler setupProcessing/setActive'te hazırlanır; havuzdaki motorlar kutulu (`Vec<Box<Engine>>`, kiralama ayırma yapmasın diye clippy::vec_box izni).
+- [Faz 38] Durum kaydı: düzenlemeden 2 s sonra, düzenleyici/genel pencere kapanınca, eklenti bırakılınca ve çıkışta; bileşen + denetleyici durumu tek dosyada — sık disk yazımı olmaz, çökmede en çok 2 s'lik değişiklik kaybolur.
+- [Faz 38] Düzenleyici penceresi ana pencereye iş parçacıkları arası sahiplikle bağlı (giriş kuyrukları bağlanır) — görev çubuğunda ayrı düğme olmaz, ana pencereyle simge durumuna küçülür.
+- [Faz 38] Kapanış sırası: önce düzenleyiciler, sonra motor (örnekler geri döner), sonra host (durum kaydı, kapatma) — kiralanmış örnek kapatılmaz.
+- [Faz 38] Tercihler'de yeni "VST3" sayfası DSP altında girintili (Biçimlendirme gibi); denetimler anında etkili, OK/Uygula'yı beklemez — tarama ve kara liste uygulama durumudur.
+- [Faz 38] Yeniden etkinleştirme önce kara listeden çıkarır, sonra yeniden tarar — modül girdisi geri dönünce yeniden okunur.
+- [Faz 38] Sahte eklenti `#[doc(hidden)] pub` (`sys::vst3::mock`, `scan::MockLoader`) — tümleşik testler gerçek DLL yüklemeden host'u uçtan uca sınar; `Module::load` `cfg!(test)` altında hep hata döner.
