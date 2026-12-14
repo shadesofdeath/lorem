@@ -932,3 +932,27 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 33] IR yeniden örnekleme: filtrenin son örnekten sonraki kuyruğu sıfır doldurmayla tam alınır, −120 dB altı kırpılır — sonu enerjili IR'lerde seviye kayması önlenir (motor testi buldu).
 - [Faz 33] Zincir hazır ayarları: yalnızca sıra ve anahtarlar saklanır, efekt parametreleri saklanmaz — EQ ve PEQ'in kendi hazır ayarları zaten var.
 - [Faz 33] Bit-perfect: konvolüsyon "equalizer is on" sayılır, ama yalnızca IR okunduysa — okunamayan IR sesi değiştirmez.
+- [Faz 43] A-B tekrarı yeri: arayüz zamanlayıcısıyla seek değil, motorun çözme yolunda (B'de A'ya seek) — örnek doğruluğu, gapless ve tüm zincirle (CUE, ReplayGain, DSP, hız, resampler) uyum için.
+- [Faz 43] A-B geçişi: B'den sonraki ve A'dan sonraki ilk 10 ms yükseltilmiş kosinüsle karıştırılır (kısa döngüde (B−A)/4), tur tam B−A çerçeve — tıklamasız ve tur uzunluğunu bozmayan en basit yol.
+- [Faz 43] En kısa A-B döngüsü 100 ms; daha kısa B reddedilir (mesaj), A'dan önceki B noktaları yer değiştirir — anlamsız çok kısa döngüleri önlemek için.
+- [Faz 43] B dosya sonundan sonraysa (etiketteki süre uzun) döngü dosyanın bittiği yerde döner; çözücünün gerisinde kalan B (ayarlarken hep böyle) hemen A'ya atlatır — B'ye basınca kullanıcı döngüyü hemen duysun.
+- [Faz 43] A-B temizleme: parça değişince (aynı parçanın yeniden başlaması dahil, `Model::starts` ile), Durdur'da ve A..B dışına seek'te (B dahil) temizlenir; içine seek, duraklatma ve hız korur; tek başına A seek'lerde kalır — beklenen, en az sürprizli davranış.
+- [Faz 43] Set A döngü sürerken: B'den en az 100 ms önceyse döngünün başı taşınır, değilse B düşer ve yeni B beklenir — iki tuşla döngü ayarı kolay olsun.
+- [Faz 43] A-B kullanılamaz: durmuşken, yayın/süresiz parçalarda ve DoP'ta (DSD bitleri kesilip karıştırılamaz; gerekçe mesajla); DSD→PCM ve ASIO PCM'de çalışır; parça DoP olarak yeniden başlarsa döngü temizlenir.
+- [Faz 43] Yeni komutlara varsayılan kısayol verilmedi — çakışmasız ve klavye düzeninden bağımsız boş bir tuş yok; Klavye Kısayolları'ndan atanabilir.
+- [Faz 43] Durdurma kipleri menüsü: README §6'daki tek "Stop after current" öğesi "Stop after ▸" / "Otomatik durdur ▸" alt menüsüne alındı (README sapması); `playback.stop_after_current` kimliği aynı — dört kipi tek yerde toplamak için.
+- [Faz 43] Menü yerleri: "A-B loop ▸" Playback menüsünün sonunda (Seek ▸ altında); Giriş taraması Seek ▸ içinde ayraçtan sonra — Playback üst düzeyinde EN'de boş erişim tuşu kalmadı, konum işlemleriyle de ilgili.
+- [Faz 43] Parça/albüm/kuyruk kipleri tek seferlik, birbirini dışlar, oturumluk (kaydedilmez); "Stop after current"ı kalıcı yapma tercihi yalnız parça kipine uygulanır — README §8.1'deki "bir kez uygulanır" kuralıyla uyum.
+- [Faz 43] Albüm kipi mevcut `same_album` kuralını kullanır (albüm + albüm sanatçısı, küçük harf; etiketsiz albüm farklı sayılır, durur) — crossfade'in aynı albüm kuralıyla tutarlı.
+- [Faz 43] Kuyruk kipi: biten parça kuyruktan geldiyse ve kuyruk boşsa durur; kuyruk boşken ve çalan parça kuyruktan değilken menü öğesi devre dışı — bekleyecek bir şey yok.
+- [Faz 43] Hata olunca durdur kalıcı ayar (`playback.stop_on_error`): kullanıcının başlattığı parça açılamazsa durur (+ mesaj); sonraki parça açılamazsa çalan parça bitince durur; parça ortası çözme hataları parçayı eskisi gibi bitirir.
+- [Faz 43] Hata olunca durdur'un Tercihler satırı yok: satırla Çalma sayfası 640×480'e sığmıyordu (444 > 433 px); menüden ayarlanır, config'e kaydedilir.
+- [Faz 43] Durdurma kipleri durum çubuğunda değil menü işaretinde gösterilir; durum çubuğunda yalnız A-B (tam döngü) ve Giriş taraması — durum çubuğu kalabalıklaşmasın.
+- [Faz 43] Giriş taraması konuma dayalı: her saniyedeki konum zamanlayıcısında N s'ye ulaşınca parça sonu gibi ilerler (kuyruk, sıra, durdurma kipleri), Repeat track Default sayılır, atlama sayılır; açıkken N geçilmişse hemen ilerler — duraklatmaya dayanıklı, ayrı zamanlayıcı gerektirmez, testte konum enjekte edilebilir.
+- [Faz 43] Giriş taramasında başlangıç ofseti yok — gapless devam parçaları 0'dan başladığı için ucuz değil; N'den kısa parçalar gapless biçimde sonuna kadar çalar.
+- [Faz 43] Giriş taraması ve A-B birbirini dışlar (tarama açılınca döngü silinir, Set B taramayı kapatır); giriş taraması oturumluk.
+- [Faz 43] `playback.intro_scan_s` yalnız 5/10/15/30 sayılarını kabul eder (`vis_refresh_hz` gibi; geçersizse uyarı + 10) — Tercihler'deki seçeneklerle birebir.
+- [Faz 43] Ekranı açık tut: `SetThreadExecutionState` src/sys/power.rs'de kernel32'den elle bildirildi (Cargo.toml'da `Win32_System_Power` yok, Cargo değişikliği yasak); UI iş parçacığında, yalnız Playing'de; her pencere olayından sonra eşitlenir, değişince çağrılır; kapanışta/Drop'ta bırakılır; demo fikstürü ve testler sahte istek kullanır.
+- [Faz 43] Seekbar çizimi: slider'da A..B bandı iz ile dolgu arasında accent %40 hap, A/B 2 px accent işaretleri izin 3 px üstüne/altına taşar (başparmak altında çizilmez); dalga formunda çubukların arkasında accent %12 bant ve tam yükseklik işaretler — tema belirteçleriyle, döngü yokken çizim aynı (goldenlar değişmedi).
+- [Faz 43] Model'e tek alan (`extras: playmodes::Extras`) eklendi, mantık yeni `playmodes` modülünde saf fonksiyonlar — eşzamanlı birleştirmelerde çatışmayı azaltmak ve test edilebilirlik için.
+- [Faz 43] `Player::seek` artık `&mut Model` alır (döngü dışına seek döngüyü silsin) — kural her seek yolunda tek yerde uygulansın.
