@@ -218,6 +218,9 @@ pub enum PrefsCmd {
     OpenDataFolder,
     /// Advanced › Reset all settings (the application asks first).
     ResetAllSettings,
+    /// Display › Formatting › Reset: the format string back to its default
+    /// (done by the window itself, Faz 36).
+    ResetFormat(crate::ui::formats::FormatKind),
 }
 
 /// The Radio browser's left list (§14.2).

@@ -5,8 +5,9 @@
 //! ([`super::prefs_form`], rows in [`super::prefs_pages`]); Library manages the
 //! library folders; Integrations (§16, [`super::prefs_integrations`]),
 //! Keyboard Shortcuts (§17.2, [`super::prefs_shortcuts`]) and Plugins
-//! (Faz 30, [`super::prefs_plugins`]) are components of their own. Click a
-//! page or press Ctrl+Tab to switch.
+//! (Faz 30, [`super::prefs_plugins`]) are components of their own; Display
+//! has a page of its own for the format strings (Formatting, Faz 36), listed
+//! under it. Click a page or press Ctrl+Tab to switch.
 //!
 //! The window keeps a working copy of [`PrefsValues`] and the copy last saved
 //! or sent by the application ([`PrefsWindow::set_values`]); Apply is enabled
@@ -26,7 +27,7 @@ use super::prefs_integrations::{self as integ, IntegrationsPage, Item};
 use super::prefs_pages as pages;
 use super::prefs_plugins::{self as plugins_page, PluginItem, PluginsPage};
 use super::prefs_shortcuts::{KeyItem, ShortcutsPage};
-use super::{Action, Buttons, DialogMenu, DialogWin, Env, PrefsValues};
+use super::{Action, Buttons, DialogMenu, DialogWin, Env, PrefsCmd, PrefsValues};
 use crate::app::commands::{Chord, Cmd};
 use crate::geom::{px, Rect};
 use crate::i18n::{self, Lang};
@@ -36,6 +37,7 @@ use crate::sys::mmdevice::DeviceInfo;
 use crate::sys::window::{self, Event, Mods, MouseButton, WindowId};
 use crate::t;
 use crate::ui::draw::{font, Ctx, W_SEMIBOLD};
+use crate::ui::formats::{FormatKind, Sample, SampleKey};
 use crate::ui::menu::Outcome;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, CheckLook, BUTTON_H, CHECK_ROW};
@@ -64,9 +66,10 @@ const VK_RWIN: u32 = 0x5C;
 
 /// The pages in README order (§17.2), by their English names (the names
 /// `--dialog preferences:<page>` takes; shown translated, [`page_title`]).
-pub const PAGES: [&str; 13] = [
+pub const PAGES: [&str; 14] = [
     "General",
     "Display",
+    "Formatting",
     "Playback",
     "Output",
     "DSP",
@@ -80,9 +83,10 @@ pub const PAGES: [&str; 13] = [
     "Advanced",
 ];
 /// Locale keys of the page names, in the order of [`PAGES`].
-const PAGE_KEYS: [&str; 13] = [
+const PAGE_KEYS: [&str; 14] = [
     "prefs.page.general",
     "prefs.page.display",
+    "format_strings.page",
     "prefs.page.playback",
     "prefs.page.output",
     "prefs.page.dsp",
@@ -103,19 +107,33 @@ pub fn page_title(lang: Lang, page: usize) -> &'static str {
 
 pub const GENERAL: usize = 0;
 pub const DISPLAY: usize = 1;
-pub const PLAYBACK: usize = 2;
-pub const OUTPUT: usize = 3;
-pub const DSP: usize = 4;
-pub const LIBRARY: usize = 5;
-pub const LYRICS: usize = 6;
-pub const ALBUM_ART: usize = 7;
-pub const RADIO: usize = 8;
-pub const INTEGRATIONS: usize = 9;
+/// Display › Formatting (Faz 36): listed under Display, indented.
+pub const FORMATTING: usize = 2;
+pub const PLAYBACK: usize = 3;
+pub const OUTPUT: usize = 4;
+pub const DSP: usize = 5;
+pub const LIBRARY: usize = 6;
+pub const LYRICS: usize = 7;
+pub const ALBUM_ART: usize = 8;
+pub const RADIO: usize = 9;
+pub const INTEGRATIONS: usize = 10;
 /// A component of its own (`prefs_shortcuts`), plugged in like Integrations.
-pub const SHORTCUTS: usize = 10;
+pub const SHORTCUTS: usize = 11;
 /// What `[plugins]` holds (Faz 30, `prefs_plugins`): shown, not edited.
-pub const PLUGINS: usize = 11;
-pub const ADVANCED: usize = 12;
+pub const PLUGINS: usize = 12;
+pub const ADVANCED: usize = 13;
+
+/// Indent of a page listed under another one in the page list (96 DPI).
+pub const SUBPAGE_INDENT: i32 = 12;
+
+/// The page list indents page `page` by this much (96 DPI).
+fn page_indent(page: usize) -> i32 {
+    if page == FORMATTING {
+        SUBPAGE_INDENT
+    } else {
+        0
+    }
+}
 
 /// Bottom row: OK · Cancel · Apply (read at layout time, §18).
 fn bottom_labels() -> [&'static str; 3] {
@@ -137,6 +155,7 @@ fn form_rows(page: usize) -> Option<Vec<Row>> {
     Some(match page {
         GENERAL => pages::general(),
         DISPLAY => pages::display(),
+        FORMATTING => pages::formatting(),
         PLAYBACK => pages::playback(),
         OUTPUT => pages::output(),
         DSP => pages::dsp(),
@@ -212,6 +231,8 @@ pub struct PrefsWindow {
     info: AppInfo,
     /// An open combo list and the row of its combo.
     menu: Option<(DialogMenu, usize)>,
+    /// What `info.sample` was made from.
+    sample_key: SampleKey,
 }
 
 #[derive(Default)]
@@ -268,6 +289,7 @@ impl PrefsWindow {
             work,
             info: AppInfo::default(),
             menu: None,
+            sample_key: SampleKey::default(),
         };
         w.layout(env);
         w.update_enabled();
@@ -349,6 +371,34 @@ impl PrefsWindow {
         }
         self.update_enabled();
         self.d.win.invalidate();
+    }
+
+    /// Display › Formatting › Reset: the box shows the default pattern again
+    /// (kept with OK / Apply).
+    fn reset_format(&mut self, kind: FormatKind) {
+        kind.set(
+            &mut self.work.values.settings.display,
+            kind.default_pattern(),
+        );
+        if let Some(f) = self.form(FORMATTING) {
+            f.sync_edits(&self.work.values);
+        }
+        self.update_enabled();
+        self.d.win.invalidate();
+    }
+
+    /// Display › Formatting: the playing or selected track for the previews
+    /// (`Gui::apply`); cheap when `m` shows the same as before.
+    pub fn set_format_sample(&mut self, m: &crate::app::model::Model) {
+        let key = SampleKey::of(m);
+        if key == self.sample_key {
+            return;
+        }
+        self.sample_key = key;
+        self.info.sample = Sample::of(m);
+        if self.page == FORMATTING {
+            self.d.win.invalidate();
+        }
     }
 
     /// Output › Device: the active render endpoints.
@@ -700,6 +750,7 @@ impl PrefsWindow {
                 self.update_enabled();
                 self.d.win.invalidate();
             }
+            Effect::Command(PrefsCmd::ResetFormat(kind)) => self.reset_format(kind),
             Effect::Command(c) => {
                 out.push(Action::Prefs(c));
                 self.d.win.invalidate();
@@ -1406,7 +1457,8 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
         } else {
             t.text
         };
-        cx.text(name, r.inset(0, px(6, s), 0, px(6, s)), color);
+        let indent = px(6 + page_indent(i), s);
+        cx.text(name, r.inset(0, px(6, s), 0, indent), color);
     }
     let bf = match p.focus {
         Focus::Bottom(i) if p.cues => Some(i),
@@ -1576,7 +1628,10 @@ pub fn snapshot(
         plugins.set_path(crate::app::plugins::DEMO_CONFIG_PATH);
         plugins.layout(gfx, l.content, scale);
     }
-    let values = demo_values();
+    let mut values = demo_values();
+    if index == FORMATTING && variant.trim().eq_ignore_ascii_case("error") {
+        demo_format_errors(&mut values);
+    }
     let info = demo_info();
     let form = form_rows(index).map(|rows| {
         let mut f = FormPage::new(rows);
@@ -1628,6 +1683,17 @@ pub fn snapshot(
     Ok(target)
 }
 
+/// Snapshot `preferences:Formatting:error`: own patterns for the window
+/// title and the tray, a status bar pattern with an unknown filter and a mini
+/// player line with an unclosed `{if}` (their errors show under the boxes).
+fn demo_format_errors(v: &mut PrefsValues) {
+    let d = &mut v.settings.display;
+    d.window_title = "%title% \u{00B7} %playback_time% \u{2014} Lorem".into();
+    d.status_bar = "%codec% | {playback_time:shout}".into();
+    d.tray_tooltip = String::new();
+    d.mini_player_info = "{if album}%album%".into();
+}
+
 /// Snapshot values of the settings pages: the defaults, minimized to the
 /// tray, the first demo device and a global lyrics folder.
 fn demo_values() -> PrefsValues {
@@ -1666,6 +1732,7 @@ fn demo_info() -> AppInfo {
         ],
         bit_perfect: shared.bit_perfect_text(false),
         file_types: Some(false),
+        sample: Sample::default(),
     }
 }
 
@@ -1770,6 +1837,9 @@ mod tests {
     #[test]
     fn pages_are_found_by_name() {
         assert_eq!(page_index("General"), Some(GENERAL));
+        assert_eq!(page_index("formatting"), Some(FORMATTING));
+        assert_eq!(PAGES[FORMATTING], "Formatting");
+        assert_eq!(page_title(Lang::Tr, FORMATTING), "Bi\u{00E7}imlendirme");
         assert_eq!(page_index("dsp"), Some(DSP));
         assert_eq!(page_index("album-art"), Some(ALBUM_ART));
         assert_eq!(page_index("Album Art"), Some(ALBUM_ART));
@@ -1820,9 +1890,10 @@ mod tests {
             for s in [1.0f32, 1.25, 1.5, 2.0] {
                 let m = |t: &str, w: u16| gfx.measure(t, font(s, w)).ceil() as i32;
                 let size = (px(640, s), px(480, s));
-                // Page list rows as painted: inside the frame, 6 px each side.
-                let room = px(LIST_W, s) - 2 - 2 * px(6, s);
+                // Page list rows as painted: inside the frame, 6 px each side
+                // (and the indent of Formatting).
                 for i in 0..PAGES.len() {
+                    let room = px(LIST_W, s) - 2 - px(6, s) - px(6 + page_indent(i), s);
                     let name = page_title(lang, i);
                     assert!(m(name, W_REGULAR) <= room, "{lang:?} at {s}: {name}");
                 }

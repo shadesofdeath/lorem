@@ -14,7 +14,8 @@ searching = "Searching…"
 search = "Search"
 save = "Save"
 
-# Main window status bar and title (§6.3: the format itself is fixed).
+# Main window status bar and title (§6.3); the texts the default format
+# strings (Faz 36, [format_strings]) read: %paused%, %chapter%, %playlist_tracks%.
 [status]
 stopped = "Stopped."
 paused = "(paused)"
@@ -1014,6 +1015,32 @@ preset_year = "Year"
 preset_folder = "Folder"
 preset_none = "No grouping"
 preset_custom = "Custom"
+
+# Preferences › Formatting (Faz 36): the window title, status bar, tray
+# tooltip and mini player texts, in the pattern language of the custom
+# columns. The errors are shown under a box (the intro says that the default
+# is used then); `config_invalid` is the config.toml warning.
+[format_strings]
+page = "Formatting"
+title = "Window, status bar and tray texts"
+intro = "For the playing track. An empty or broken pattern uses the default."
+window_title = "Window title:"
+status_bar = "Status bar:"
+status_bar_right = "Status bar, right:"
+tray_tooltip = "Tray tooltip:"
+mini_title = "Mini player title:"
+mini_info = "Mini player info:"
+cue = "Default"
+reset = "Reset"
+empty = "(empty for this track)"
+too_long = "Longer than {max} characters."
+unclosed_brace = "A “{” has no closing “}”."
+bad_expression = "The text inside { } is not understood."
+unknown_filter = "Unknown filter “{name}”."
+stray_keyword = "{else} or {end} without an open {if}."
+unclosed_if = "An {if} has no {end}."
+unbalanced_bracket = "A “[” or “]” has no partner."
+config_invalid = "{setting}: {problem} The default is used."
 
 # Preferences › Playback.
 [prefs.playback]

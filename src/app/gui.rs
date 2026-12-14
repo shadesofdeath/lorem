@@ -1643,6 +1643,7 @@ impl Gui {
                         w.set_devices(self.devices.clone());
                         w.set_bit_perfect(bit_perfect);
                         w.set_file_types(crate::app::filetypes::file_types_registered());
+                        w.set_format_sample(&self.ctl.m);
                         if cmd == Cmd::ConfigureFolders {
                             w.set_page(dlg::prefs::LIBRARY);
                         }
@@ -2419,6 +2420,10 @@ impl Gui {
         // The mini player follows playback and the cover.
         if let Some(w) = &mut self.mini {
             w.update(&self.ctl.m, self.ctl.u.art.as_ref());
+        }
+        // Display › Formatting previews the playing (or selected) track.
+        if let Some(w) = &mut self.prefs {
+            w.set_format_sample(&self.ctl.m);
         }
         if !demo.is_empty() {
             for (seq, key, res) in demo {

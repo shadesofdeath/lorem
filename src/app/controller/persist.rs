@@ -251,6 +251,7 @@ impl Controller {
             self.player.refresh_audio(&self.m, &mut self.rng);
         }
         self.m.cursor_follows_playback = s.display.cursor_follows_playback;
+        self.m.formats = crate::ui::formats::DisplayFormats::from_settings(&s.display);
         if let Some(t) = ThemeMode::parse(s.general.theme.as_str()) {
             self.u.set_theme(t);
         }
@@ -315,6 +316,13 @@ impl Controller {
                 }
                 Reapply::CursorFollows => {
                     self.m.cursor_follows_playback = s.display.cursor_follows_playback;
+                }
+                Reapply::Formats => {
+                    // The status bar measures its right part in the layout.
+                    self.m.formats = crate::ui::formats::DisplayFormats::from_settings(&s.display);
+                    self.relayout(gfx);
+                    self.redraw_all();
+                    self.fx.title = true;
                 }
                 Reapply::LyricsView => {
                     let size = match s.display.lyrics_font {

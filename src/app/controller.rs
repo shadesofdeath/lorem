@@ -2446,6 +2446,15 @@ impl Controller {
         if self.player.tick(&mut self.m, now) {
             self.dirty(self.f.toolbar.seek);
             self.dirty_status();
+            // A window title showing the elapsed time follows it (Faz 36);
+            // the tray tooltip and the mini player compare their texts anyway.
+            if self
+                .m
+                .formats
+                .is_live(crate::ui::formats::FormatKind::WindowTitle)
+            {
+                self.fx.title = true;
+            }
         }
         self.check_play();
         self.track_scrobble();

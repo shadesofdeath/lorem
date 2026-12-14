@@ -21,6 +21,7 @@ use crate::sys::d2d::{
 use crate::sys::window::{self, Mods, Show, WindowId, WindowKind, WindowSpec};
 use crate::sys::SysResult;
 use crate::ui::draw::Ctx;
+use crate::ui::formats::{Fields, FormatKind};
 use crate::ui::layout::{slider_frac_at, slider_parts};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::toolbar::{self, BtnState, ThumbState};
@@ -175,24 +176,11 @@ impl View {
                 ..View::default()
             };
         };
-        let info = &n.info;
-        let (title, sub) = if info.is_stream() {
-            match n.stream_title.as_deref().filter(|s| !s.is_empty()) {
-                Some(s) => (s.to_string(), info.display_title()),
-                None => (info.display_title(), String::new()),
-            }
-        } else {
-            let artist = if info.artist.is_empty() {
-                &info.album_artist
-            } else {
-                &info.artist
-            };
-            let parts: Vec<&str> = [artist.as_str(), info.album.as_str()]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect();
-            (info.display_title(), parts.join(" \u{00B7} "))
-        };
+        // `display.mini_player_title` / `_info` (Faz 36): the title (a
+        // stream's title) over `artist · album` (its station).
+        let fields = Fields::of(m);
+        let title = m.formats.eval(FormatKind::MiniTitle, &fields);
+        let sub = m.formats.eval(FormatKind::MiniInfo, &fields);
         View {
             active: true,
             paused: m.status == PlayStatus::Paused,

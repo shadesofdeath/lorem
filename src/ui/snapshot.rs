@@ -509,7 +509,8 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// `parametric-eq:search`: AutoEQ results, both from canned data; `radio`: Top
 /// clicks with the demo stations; `preferences`:
 /// General unless a page is named, e.g. `preferences:Playback`,
-/// `preferences:album-art` or `preferences:keyboard-shortcuts:capture`;
+/// `preferences:album-art`, `preferences:keyboard-shortcuts:capture` or
+/// `preferences:formatting:error`;
 /// `about:licenses`: About's Third-party licenses window).
 fn render_dialog(
     gfx: &Gfx,
@@ -1485,6 +1486,27 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-preferences-display-dark",
         "--theme dark --dialog preferences:Display",
+    ),
+    // Faz 36: Display › Formatting, with broken patterns (`:error`).
+    (
+        "dialog-preferences-formatting-light",
+        "--theme light --dialog preferences:Formatting",
+    ),
+    (
+        "dialog-preferences-formatting-error-light",
+        "--theme light --dialog preferences:Formatting:error",
+    ),
+    (
+        "dialog-preferences-formatting-error-dark",
+        "--theme dark --dialog preferences:Formatting:error",
+    ),
+    (
+        "dialog-preferences-formatting-error-tr-light",
+        "--theme light --lang tr --dialog preferences:Formatting:error",
+    ),
+    (
+        "dialog-preferences-formatting-error-150",
+        "--theme dark --scale 1.5 --dialog preferences:Formatting:error",
     ),
     (
         "dialog-preferences-playback-light",

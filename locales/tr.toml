@@ -14,7 +14,8 @@ searching = "Aranıyor…"
 search = "Ara"
 save = "Kaydet"
 
-# Main window status bar and title (§6.3: the format itself is fixed).
+# Main window status bar and title (§6.3); the texts the default format
+# strings (Faz 36, [format_strings]) read: %paused%, %chapter%, %playlist_tracks%.
 [status]
 stopped = "Durduruldu."
 paused = "(duraklatıldı)"
@@ -1014,6 +1015,32 @@ preset_year = "Yıl"
 preset_folder = "Klasör"
 preset_none = "Gruplama yok"
 preset_custom = "Özel"
+
+# Preferences › Formatting (Faz 36): the window title, status bar, tray
+# tooltip and mini player texts, in the pattern language of the custom
+# columns. The errors are shown under a box (the intro says that the default
+# is used then); `config_invalid` is the config.toml warning.
+[format_strings]
+page = "Biçimlendirme"
+title = "Pencere, durum çubuğu ve bildirim alanı metinleri"
+intro = "Çalan parça için. Boş ya da bozuk kalıbın yerine varsayılan kullanılır."
+window_title = "Pencere başlığı:"
+status_bar = "Durum çubuğu:"
+status_bar_right = "Durum çubuğu, sağ:"
+tray_tooltip = "Bildirim alanı ipucu:"
+mini_title = "Mini oynatıcı başlığı:"
+mini_info = "Mini oynatıcı bilgisi:"
+cue = "Varsayılan"
+reset = "Sıfırla"
+empty = "(bu parça için boş)"
+too_long = "{max} karakterden uzun."
+unclosed_brace = "Bir “{” için kapanan “}” yok."
+bad_expression = "{ } içindeki metin anlaşılmadı."
+unknown_filter = "Bilinmeyen süzgeç “{name}”."
+stray_keyword = "Açık bir {if} olmadan {else} veya {end}."
+unclosed_if = "Bir {if} için {end} yok."
+unbalanced_bracket = "Bir “[” veya “]” eşsiz."
+config_invalid = "{setting}: {problem} Varsayılan kullanılıyor."
 
 # Preferences › Playback.
 [prefs.playback]

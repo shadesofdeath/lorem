@@ -1,7 +1,10 @@
 //! Text shown in the chrome: window title, status bar, group headers (§6.3).
+//! The window title and the status bar follow the format strings of
+//! [`super::formats`] (Faz 36).
 
+use super::formats::{Fields, FormatKind};
 use crate::app::model::{Model, PlayStatus};
-use crate::library::track::{format_duration, TrackInfo};
+use crate::library::track::TrackInfo;
 
 /// Group header text for a track using the group format string.
 pub fn group_title(fmt: &str, t: &TrackInfo) -> String {
@@ -35,73 +38,41 @@ pub fn artist_title(m: &Model) -> Option<String> {
     })
 }
 
-/// Window title (§6.3): `Artist – Title — Lorem`, `(paused)` while paused.
+/// A track is playing or paused: the formats apply (else the fixed texts).
+pub fn is_active(m: &Model) -> bool {
+    m.now.is_some() && m.status != PlayStatus::Stopped
+}
+
+/// Window title (§6.3): `Artist – Title — Lorem`, `(paused)` while paused
+/// (`display.window_title`); `Lorem` when stopped or when the format gives
+/// nothing.
 pub fn window_title(m: &Model) -> String {
-    match (m.status, artist_title(m)) {
-        (PlayStatus::Playing, Some(at)) => format!("{at} \u{2014} Lorem"),
-        (PlayStatus::Paused, Some(at)) => {
-            format!("{at} {} \u{2014} Lorem", crate::t!("status.paused"))
-        }
-        _ => "Lorem".to_string(),
+    if !is_active(m) {
+        return "Lorem".to_string();
     }
-}
-
-/// Left status bar text (§6.3). The fields and their format are the same in
-/// every language (§18); only "Stopped." and "(paused)" are translated.
-pub fn status_left(m: &Model) -> String {
-    let n = match (&m.now, m.status) {
-        (Some(n), PlayStatus::Playing | PlayStatus::Paused) => n,
-        _ => return crate::t!("status.stopped").to_string(),
-    };
-    let t = &n.info;
-    let mut parts: Vec<String> = Vec::new();
-    if !t.codec.is_empty() {
-        parts.push(t.codec.clone());
-    }
-    if t.bitrate > 0 {
-        parts.push(format!("{} kbps", t.bitrate));
-    }
-    if t.samplerate > 0 {
-        parts.push(format!("{} Hz", t.samplerate));
-    }
-    if t.channels > 0 {
-        parts.push(t.channels_label().to_string());
-    }
-    let pos = format_duration(n.position_ms);
-    if t.is_stream() || n.duration_ms == 0 {
-        parts.push(pos);
+    let title = m.formats.eval(FormatKind::WindowTitle, &Fields::of(m));
+    if title.trim().is_empty() {
+        "Lorem".to_string()
     } else {
-        parts.push(format!("{pos} / {}", format_duration(n.duration_ms)));
+        title
     }
-    if let Some(i) = m.chapter_at() {
-        parts.push(crate::t!(
-            "status.chapter",
-            n = i + 1,
-            count = m.chapters().len()
-        ));
-    }
-    let mut s = parts.join(" | ");
-    if m.status == PlayStatus::Paused {
-        s.push(' ');
-        s.push_str(crate::t!("status.paused"));
-    }
-    if (m.speed - 1.0).abs() > 0.001 {
-        s.push_str(&format!(" | {:.2}\u{00D7}", m.speed));
-    }
-    s
 }
 
-/// Right status bar text: `46 tracks | 3:37:23` for the active playlist.
+/// Left status bar text (§6.3, `display.status_bar`): `FLAC | 1411 kbps |
+/// 44100 Hz | stereo | 1:23 / 4:56` by default. The fields and their format
+/// are the same in every language (§18); only "Stopped." and "(paused)" are
+/// translated.
+pub fn status_left(m: &Model) -> String {
+    if !is_active(m) {
+        return crate::t!("status.stopped").to_string();
+    }
+    m.formats.eval(FormatKind::StatusBar, &Fields::of(m))
+}
+
+/// Right status bar text (`display.status_bar_right`): `46 tracks | 3:37:23`
+/// for the active playlist by default.
 pub fn status_right(m: &Model) -> String {
-    let Some(p) = m.active_playlist() else {
-        return String::new();
-    };
-    let n = p.len();
-    format!(
-        "{} | {}",
-        crate::tn!("status.tracks", n, count = format_count(n as u64)),
-        format_duration(m.playlist_duration(p))
-    )
+    m.formats.eval(FormatKind::StatusBarRight, &Fields::of(m))
 }
 
 /// 150000 → "150,000".

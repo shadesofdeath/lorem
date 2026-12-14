@@ -162,6 +162,7 @@ impl Gui {
                 | Reapply::CursorFollows
                 | Reapply::LyricsView
                 | Reapply::TreeView
+                | Reapply::Formats
                 | Reapply::Order
                 | Reapply::Volume
                 | Reapply::Speed
@@ -246,6 +247,8 @@ impl Gui {
                         .then_some(PrefsDone::Reset)
                 });
             }
+            // The window resets the box itself.
+            PrefsCmd::ResetFormat(_) => {}
         }
         self.apply();
     }

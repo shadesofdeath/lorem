@@ -1,6 +1,6 @@
 //! The settings pages of the Preferences window (§17.2) as form rows
-//! ([`super::prefs_form`]): General, Display, Playback, Output, DSP, Lyrics,
-//! Album Art, Radio and Advanced. Every row reads and writes the §17.1 keys of
+//! ([`super::prefs_form`]): General, Display (and its Formatting page, Faz
+//! 36), Playback, Output, DSP, Lyrics, Album Art, Radio and Advanced. Every row reads and writes the §17.1 keys of
 //! [`crate::config::Settings`] (or the two `state.toml` values of
 //! [`PrefsValues`]); buttons that act at once send a [`PrefsCmd`].
 //!
@@ -16,12 +16,15 @@ use crate::config::settings::{
 };
 use crate::i18n::Lang;
 use crate::library::track::TrackInfo;
+use crate::ui::formats::{self, FormatKind};
 use crate::util::log::Level;
 
 /// Control ids of the pages' text boxes (Integrations uses 270 and 271).
 pub const GROUPING_ID: u16 = 280;
 pub const LYRICS_FOLDER_ID: u16 = 281;
 pub const ART_CACHE_ID: u16 = 282;
+/// Display › Formatting, in the order of [`FormatKind::ALL`].
+pub const FORMAT_IDS: [u16; 6] = [283, 284, 285, 286, 287, 288];
 
 /// General › Rendering: the renderer is chosen when the program starts.
 pub const RESTART_NOTE: &str = "prefs.general.restart_note";
@@ -344,6 +347,61 @@ pub fn display() -> Vec<Row> {
             },
         ),
     ]
+}
+
+/// Display › Formatting (Faz 36): a box per format string of `[display]`
+/// with its Reset button and, under it, what it gives for the playing (or
+/// selected) track, or why it is not used.
+pub fn formatting() -> Vec<Row> {
+    type Get = fn(&PrefsValues) -> String;
+    type Set = fn(&mut PrefsValues, &str);
+    let fields: [(Get, Set); 6] = [
+        (
+            |v| v.settings.display.window_title.clone(),
+            |v, s| v.settings.display.window_title = s.to_string(),
+        ),
+        (
+            |v| v.settings.display.status_bar.clone(),
+            |v, s| v.settings.display.status_bar = s.to_string(),
+        ),
+        (
+            |v| v.settings.display.status_bar_right.clone(),
+            |v, s| v.settings.display.status_bar_right = s.to_string(),
+        ),
+        (
+            |v| v.settings.display.tray_tooltip.clone(),
+            |v, s| v.settings.display.tray_tooltip = s.to_string(),
+        ),
+        (
+            |v| v.settings.display.mini_player_title.clone(),
+            |v, s| v.settings.display.mini_player_title = s.to_string(),
+        ),
+        (
+            |v| v.settings.display.mini_player_info.clone(),
+            |v, s| v.settings.display.mini_player_info = s.to_string(),
+        ),
+    ];
+    let mut rows = vec![
+        Row::title("format_strings.title"),
+        Row::line("format_strings.intro").secondary(),
+    ];
+    for ((kind, id), (get, set)) in FormatKind::ALL.into_iter().zip(FORMAT_IDS).zip(fields) {
+        rows.push(Row::text(
+            kind.label_key(),
+            TextBox {
+                id,
+                cue: "format_strings.cue",
+                limit: formats::PATTERN_MAX,
+                width: 0,
+                unit: "",
+                button: Some(("format_strings.reset", PrefsCmd::ResetFormat(kind))),
+                get,
+                set,
+            },
+        ));
+        rows.push(Row::format_preview(kind));
+    }
+    rows
 }
 
 fn preamp(get: fn(&PrefsValues) -> i32, set: fn(&mut PrefsValues, i32)) -> Slider {
@@ -685,9 +743,10 @@ mod tests {
     type Rows = fn() -> Vec<Row>;
 
     /// Every settings page, by its English name.
-    const PAGES: [(&str, Rows); 9] = [
+    const PAGES: [(&str, Rows); 10] = [
         ("General", general),
         ("Display", display),
+        ("Formatting", formatting),
         ("Playback", playback),
         ("Output", output),
         ("DSP", dsp),
@@ -954,6 +1013,7 @@ mod tests {
             ],
             bit_perfect: "Bit-perfect: no (shared mode)".into(),
             file_types: None,
+            ..AppInfo::default()
         };
         assert_eq!(
             device_names(Lang::En, &v, &info),
@@ -1213,6 +1273,7 @@ mod tests {
                 devices: devices.clone(),
                 bit_perfect: String::new(),
                 file_types,
+                ..AppInfo::default()
             })
             .collect()
     }
@@ -1255,12 +1316,50 @@ mod tests {
                         }
                         Kind::Info(i) => out.push(i(lang, &v, &info)),
                         Kind::Preview { empty, .. } => out.push(text(lang, empty).into()),
+                        Kind::FormatPreview(_) => {
+                            out.push(text(lang, "format_strings.empty").into());
+                            out.extend(
+                                super::super::prefs_form::pattern_errors()
+                                    .iter()
+                                    .map(|e| formats::error_text_in(lang, e)),
+                            );
+                        }
                         Kind::Title | Kind::Line | Kind::Check { .. } => {}
                     }
                 }
             }
         }
         out
+    }
+
+    /// Display › Formatting (Faz 36): each box edits its own `[display]` key
+    /// and its Reset button asks for that key's default; the previews sit
+    /// under the boxes.
+    #[test]
+    fn formatting_boxes_edit_their_patterns() {
+        let mut f = FormPage::new(formatting());
+        let mut v = default_values();
+        for (i, kind) in FormatKind::ALL.into_iter().enumerate() {
+            let label = text_in(Lang::En, kind.label_key());
+            let row = row_named(f.rows(), label);
+            assert!(matches!(f.rows()[row + 1].kind, Kind::FormatPreview(k) if k == kind));
+            assert!(f.edit_text(row, "%title% %album%", &mut v));
+            assert_eq!(kind.get(&v.settings.display), "%title% %album%");
+            // The other patterns are untouched.
+            for other in FormatKind::ALL.into_iter().skip(i + 1) {
+                assert_eq!(other.get(&v.settings.display), other.default_pattern());
+            }
+            assert_eq!(
+                f.press(Target { row, part: 1 }, &mut v),
+                Effect::Command(PrefsCmd::ResetFormat(kind))
+            );
+        }
+        // Tab order: box, Reset, next box…; the previews take no focus.
+        let order = f.focus_order(&v);
+        assert_eq!(order.len(), 12);
+        assert!(order
+            .iter()
+            .all(|t| !matches!(f.rows()[t.row].kind, Kind::FormatPreview(_))));
     }
 
     /// Every key the pages use is in both locale files (they are read through
@@ -1288,7 +1387,8 @@ mod tests {
             let f = FormPage::new(rows());
             for lang in [Lang::En, Lang::Tr] {
                 for s in shown_texts(&f, lang) {
-                    assert!(!s.starts_with("prefs."), "{name} {lang:?}: key {s:?}");
+                    let key = s.starts_with("prefs.") || s.starts_with("format_strings.");
+                    assert!(!key, "{name} {lang:?}: key {s:?}");
                 }
             }
             // A Turkish text differs from the English one somewhere on every page.
@@ -1350,6 +1450,7 @@ mod tests {
         for rows in [
             general(),
             display(),
+            formatting(),
             playback(),
             output(),
             dsp(),
@@ -1364,7 +1465,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(ids, [GROUPING_ID, LYRICS_FOLDER_ID, ART_CACHE_ID]);
+        let mut expected = vec![GROUPING_ID];
+        expected.extend(FORMAT_IDS);
+        expected.extend([LYRICS_FOLDER_ID, ART_CACHE_ID]);
+        assert_eq!(ids, expected);
         assert!(!ids.contains(&super::super::prefs_integrations::TOKEN_ID));
         assert!(!ids.contains(&super::super::prefs_integrations::CLIENT_ID));
     }
