@@ -298,6 +298,8 @@ pub struct Controller {
     pub converter: crate::transcode::convert::Settings,
     /// The file organizer window's choices (Faz 22, `state.toml` `[organizer]`).
     pub organizer: crate::app::dialogs::organize::Settings,
+    /// The bulk tag editor's operations (Faz 28, `state.toml` `[bulk_tags]`).
+    pub bulk_ops: Vec<crate::app::dialogs::bulk_tags::OpEntry>,
     /// Resume points of long tracks (Faz 24, `positions.tsv`).
     pub positions: crate::app::positions::Positions,
     /// The playing long track: (id, key, duration, last position).
@@ -371,6 +373,7 @@ impl Controller {
             env: Env::default(),
             converter: crate::transcode::convert::Settings::default(),
             organizer: crate::app::dialogs::organize::Settings::default(),
+            bulk_ops: Vec::new(),
             positions: crate::app::positions::Positions::default(),
             resume_left: None,
             menu_delay_ms: 400,

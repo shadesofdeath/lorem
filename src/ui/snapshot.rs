@@ -494,7 +494,7 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 
 /// `--dialog library-search | new-autoplaylist | custom-column | customize-layout |
 /// convert[:opus|running|done] | organize[:rename|nofolder|running|done|undone] |
-/// preferences[:Page[:variant]] |
+/// bulk-tags[:errors|musicbrainz] | preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed | add-location |
 /// radio | about[:licenses]`: the dialog's client area at its default size
@@ -574,6 +574,21 @@ fn render_dialog(
                 })
                 .unwrap_or_default();
             crate::app::dialogs::organize::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
+        }
+        "bulk-tags" => {
+            // The demo playlist's tracks (the window's selection).
+            let tracks: Vec<crate::library::track::TrackInfo> = m
+                .active_playlist()
+                .map(|p| {
+                    p.items
+                        .iter()
+                        .filter_map(|&id| m.store.get(id))
+                        .take(19)
+                        .map(|t| crate::library::track::TrackInfo::clone(t))
+                        .collect()
+                })
+                .unwrap_or_default();
+            crate::app::dialogs::bulk_tags::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
         }
         "health" => {
             // The whole demo library (the window reads every track).
@@ -1324,6 +1339,28 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-organize-scale-1.5",
         "--theme light --scale 1.5 --dialog organize",
+    ),
+    ("dialog-bulk-tags-light", "--theme light --dialog bulk-tags"),
+    ("dialog-bulk-tags-dark", "--theme dark --dialog bulk-tags"),
+    (
+        "dialog-bulk-tags-errors-light",
+        "--theme light --dialog bulk-tags:errors",
+    ),
+    (
+        "dialog-bulk-tags-musicbrainz-dark",
+        "--theme dark --dialog bulk-tags:musicbrainz",
+    ),
+    (
+        "dialog-bulk-tags-musicbrainz-tr-light",
+        "--theme light --lang tr --dialog bulk-tags:musicbrainz",
+    ),
+    (
+        "dialog-bulk-tags-tr-light",
+        "--theme light --lang tr --dialog bulk-tags",
+    ),
+    (
+        "dialog-bulk-tags-scale-1.5",
+        "--theme light --scale 1.5 --dialog bulk-tags",
     ),
     (
         "dialog-preferences-library-light",

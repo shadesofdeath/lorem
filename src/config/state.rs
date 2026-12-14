@@ -42,6 +42,68 @@ pub struct State {
     /// while unset.
     #[serde(skip_serializing_if = "OrganizerState::is_empty")]
     pub organizer: OrganizerState,
+    /// `[bulk_tags]`: the bulk tag editor's operations (Faz 28); left out
+    /// while there are none.
+    #[serde(skip_serializing_if = "BulkTagsState::is_empty")]
+    pub bulk_tags: BulkTagsState,
+}
+
+/// `[bulk_tags]`: the operations of the bulk tag editor in their order, one
+/// `[[bulk_tags.ops]]` table each (Faz 28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BulkTagsState {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ops: Vec<BulkOpState>,
+}
+
+impl BulkTagsState {
+    fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+}
+
+/// One bulk tag operation: its kind (`set`, `replace`, `case`, `number`,
+/// `fill_down`, `from_file_name`, `tidy`, `copy`, `swap`, `remove`) and the
+/// values that kind uses (the others are left out). `field` is a field name
+/// (empty: every field), `field2` the second field of `copy` / `swap`, `text`
+/// the value, the text to find or the pattern, `text2` the replacement; `case`
+/// is `title`, `upper`, `lower` or `sentence`, `lang` `english`, `turkish` or
+/// `auto`, `restart` `never`, `disc` or `album`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BulkOpState {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field2: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text2: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only_if_empty: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub regex: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_case: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub case: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restart: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quotes: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dashes: Option<bool>,
 }
 
 /// `[organizer]`: what the file organizer does (`move`, `copy`, `rename`), the
@@ -573,6 +635,45 @@ mod tests {
         assert_eq!(State::load(&path), s);
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("[organizer]"), "{text}");
+    }
+
+    #[test]
+    fn bulk_tags_section_round_trips() {
+        let dir = TempDir::new("state-bulk-tags");
+        let path = dir.path("state.toml");
+        State::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("bulk_tags"), "{text}");
+        let s = State {
+            bulk_tags: BulkTagsState {
+                ops: vec![
+                    BulkOpState {
+                        kind: "replace".into(),
+                        field: Some(String::new()),
+                        text: Some(" feat\\. ".into()),
+                        text2: Some(" ft. ".into()),
+                        regex: Some(true),
+                        match_case: Some(false),
+                        all: Some(true),
+                        ..BulkOpState::default()
+                    },
+                    BulkOpState {
+                        kind: "number".into(),
+                        total: Some(true),
+                        restart: Some("disc".into()),
+                        ..BulkOpState::default()
+                    },
+                ],
+            },
+            ..State::default()
+        };
+        s.save(&path).expect("save");
+        assert_eq!(State::load(&path), s);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("[[bulk_tags.ops]]"), "{text}");
+        // A file without the section reads as no operations.
+        std::fs::write(&path, "[view]\nstatus_bar = false\n").expect("write");
+        assert!(State::load(&path).bulk_tags.is_empty());
     }
 
     #[test]

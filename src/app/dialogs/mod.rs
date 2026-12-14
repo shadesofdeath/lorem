@@ -16,6 +16,7 @@ use crate::ui::widgets::controls::{self, ButtonLook};
 
 pub mod about;
 pub mod autoplaylist;
+pub mod bulk_tags;
 pub mod column;
 pub mod convert;
 pub mod equalizer;
