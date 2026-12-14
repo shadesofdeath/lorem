@@ -37,6 +37,10 @@ pub struct State {
     /// `[custom_layout]`: the custom layout (Faz 20); left out while unset.
     #[serde(skip_serializing_if = "CustomLayoutState::is_empty")]
     pub custom_layout: CustomLayoutState,
+    /// `[filter_panel]`: the custom layout's filter panel (Faz 32b); left out
+    /// while unset.
+    #[serde(skip_serializing_if = "FilterPanelState::is_empty")]
+    pub filter_panel: FilterPanelState,
     /// `[converter]`: the converter window's choices (Faz 21); left out while unset.
     #[serde(skip_serializing_if = "ConverterState::is_empty")]
     pub converter: ConverterState,
@@ -195,6 +199,32 @@ impl CustomLayoutState {
     fn is_empty(&self) -> bool {
         *self == CustomLayoutState::default()
     }
+}
+
+/// `[filter_panel]`: the lists of the custom layout's filter panel top to
+/// bottom, one `[[filter_panel.lists]]` table each (Faz 32b).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterPanelState {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<FilterListState>,
+}
+
+impl FilterPanelState {
+    fn is_empty(&self) -> bool {
+        self.lists.is_empty()
+    }
+}
+
+/// One filter list: its field (`genre`, `album_artist`, `artist`, `album`,
+/// `year`, `codec`) and the selected values as shown (`""`: the tracks without
+/// the field); none selected is All.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterListState {
+    pub field: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<String>,
 }
 
 config_enum! {
@@ -591,6 +621,41 @@ mod tests {
         // Files written before the section existed read as unset.
         std::fs::write(&path, "[view]\nstatus_bar = false\n").expect("write");
         assert!(State::load(&path).custom_layout.is_empty());
+    }
+
+    #[test]
+    fn filter_panel_section_round_trips() {
+        let dir = TempDir::new("state-filter-panel");
+        let path = dir.path("state.toml");
+        State::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("filter_panel"), "{text}");
+        let s = State {
+            filter_panel: FilterPanelState {
+                lists: vec![
+                    FilterListState {
+                        field: "genre".into(),
+                        selected: vec!["Jazz".into(), String::new()],
+                    },
+                    FilterListState {
+                        field: "album_artist".into(),
+                        selected: Vec::new(),
+                    },
+                    FilterListState {
+                        field: "year".into(),
+                        selected: vec!["1999".into()],
+                    },
+                ],
+            },
+            ..State::default()
+        };
+        s.save(&path).expect("save");
+        assert_eq!(State::load(&path), s);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("[[filter_panel.lists]]"), "{text}");
+        // Files written before the section existed read as unset.
+        std::fs::write(&path, "[view]\nstatus_bar = false\n").expect("write");
+        assert!(State::load(&path).filter_panel.is_empty());
     }
 
     #[test]

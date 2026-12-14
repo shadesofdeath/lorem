@@ -187,6 +187,7 @@ library = "Kitaplık"
 art = "Albüm kapağı"
 properties = "Özellikler"
 lyrics = "Şarkı sözleri"
+filter = "Filtre"
 playlist = "Çalma listesi"
 hidden = "Gizli"
 left_top = "Sol üst"
@@ -1751,3 +1752,29 @@ place_row = "Çalma listesi satırları"
 place_tree = "Kitaplık ağacı"
 place_playback = "Çalma menüsü"
 file = "Ayar dosyası:"
+
+# Filter panel of the custom layout (Faz 32b): cascading value lists.
+[filter]
+all.one = "Tümü ({n} değer)"
+all.other = "Tümü ({n} değer)"
+selected.one = "{n} seçili"
+selected.other = "{n} seçili"
+add_list = "Liste &ekle"
+remove_list = "Listeyi &kaldır"
+empty = "Kitaplık boş"
+
+[filter.field]
+genre = "Tür"
+album_artist = "Albüm sanatçısı"
+artist = "Sanatçı"
+album = "Albüm"
+year = "Yıl"
+codec = "Kodek"
+
+[filter.none]
+genre = "(tür yok)"
+album_artist = "(albüm sanatçısı yok)"
+artist = "(sanatçı yok)"
+album = "(albüm yok)"
+year = "(yıl yok)"
+codec = "(kodek yok)"

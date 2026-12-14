@@ -10,7 +10,7 @@ use super::layout_c;
 use super::state::{LayoutKind, Pane, UiState};
 use super::widgets::listview::{self, ListStyle, ListView, ScrollState};
 use super::widgets::toolbar::{self, BtnState, ThumbState, ToolbarView};
-use super::widgets::{controls, menubar, props, statusbar, tabs, tree};
+use super::widgets::{controls, facets, menubar, props, statusbar, tabs, tree};
 use crate::app::model::{Model, PlayStatus};
 use crate::geom::Rect;
 use crate::sys::d2d::{Align, Canvas, PixelImage};
@@ -354,7 +354,30 @@ fn paint_custom(cx: &Ctx, m: &Model, u: &UiState, r: &layout_c::Rects) {
     if !r.lyrics_header.is_empty() {
         paint_lyrics_panel(cx, u, &LyricsRects::of_c(r));
     }
+    if !r.filter.is_empty() {
+        paint_filter_panel(cx, u, r.filter);
+    }
     cx.c.fill(r.playlist_area, t.surface);
+}
+
+/// The filter panel's lists (Faz 32b).
+fn paint_filter_panel(cx: &Ctx, u: &UiState, area: Rect) {
+    let (hover, thumb_hover) = match u.hover {
+        Hit::FilterRow(l, row) => (Some((l, row)), None),
+        Hit::FilterThumb(l) => (None, Some(l)),
+        _ => (None, None),
+    };
+    facets::draw(
+        cx,
+        area,
+        &facets::FilterView {
+            panel: &u.filter,
+            focused: u.window_focused && u.pane == Pane::Filter,
+            hover,
+            thumb_hover,
+            thumb_drag: u.filter.thumb_drag,
+        },
+    );
 }
 
 /// Album art on a flat pane (layout B, custom layout).

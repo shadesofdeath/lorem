@@ -141,6 +141,11 @@ impl Frame {
         Some(LyricsRects::of_c(c))
     }
 
+    /// The custom layout's filter panel while it is shown (Faz 32b).
+    pub fn filter(&self) -> Option<Rect> {
+        self.c.as_ref().map(|c| c.filter).filter(|r| !r.is_empty())
+    }
+
     /// The flat playlist pane of layout B and the custom layout.
     pub fn playlist_pane(&self) -> Option<Rect> {
         self.b

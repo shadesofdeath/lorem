@@ -200,6 +200,21 @@ pub enum Cmd {
     TreePlay,
     /// Tree view by index in `library::tree::View::ALL`.
     TreeView(u8),
+    // Filter panel (Faz 32b)
+    /// Fill "Library Selection" with the tracks the filter lists let through
+    /// and play it.
+    FilterPlay,
+    /// Replace the active playlist with those tracks.
+    FilterSendCurrent,
+    /// Append them to the active playlist.
+    FilterAddCurrent,
+    /// A new playlist named after the lowest selection.
+    FilterSendNew,
+    /// The field (index in `library::facets::Field::ALL`) of the list whose
+    /// header menu is open.
+    FilterField(u8),
+    FilterAddList,
+    FilterRemoveList,
     // Tray
     ShowWindow,
     // Plugins (Faz 30)

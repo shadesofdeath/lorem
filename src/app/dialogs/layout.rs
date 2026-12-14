@@ -16,8 +16,8 @@ use crate::ui::widgets::controls::{self, ButtonLook, BUTTON_H};
 
 const PAD: i32 = 12;
 const LABEL_W: i32 = 96;
-/// Client size at 96 DPI.
-const SIZE: (i32, i32) = (640, 420);
+/// Client size at 96 DPI: 420 px high with four panels, one row more per panel.
+const SIZE: (i32, i32) = (640, 275 + (BUTTON_H + ROW_GAP) * ROWS as i32);
 const PREVIEW_H: i32 = 150;
 const ROW_GAP: i32 = 6;
 const SEG_MIN_W: i32 = 72;
@@ -41,13 +41,14 @@ fn button_labels() -> [&'static str; 2] {
     [t!("common.ok"), t!("common.cancel")]
 }
 
-/// Library, Album art, Properties, Lyrics (the order of [`Panel::ALL`]).
+/// Library, Album art, Properties, Lyrics, Filter (the order of [`Panel::ALL`]).
 pub fn panel_label(p: Panel) -> &'static str {
     match p {
         Panel::Library => t!("dialog.layout.library"),
         Panel::Art => t!("dialog.layout.art"),
         Panel::Properties => t!("dialog.layout.properties"),
         Panel::Lyrics => t!("dialog.layout.lyrics"),
+        Panel::Filter => t!("dialog.layout.filter"),
     }
 }
 
@@ -730,6 +731,25 @@ mod tests {
         assert_eq!(spec, before);
         assert_eq!(entries(0), 5);
         assert_eq!(entries(DENSITY_ROW), 2);
+    }
+
+    #[test]
+    fn the_filter_row_places_the_filter_panel() {
+        let mut spec = Spec::default();
+        let row = Panel::ALL
+            .iter()
+            .position(|p| *p == Panel::Filter)
+            .expect("filter row");
+        assert_eq!(row_label(row), t!("dialog.layout.filter"));
+        assert_eq!(selected(&spec, row), 0, "hidden by default");
+        // Into the library's place: the library is hidden.
+        choose(&mut spec, row, 1);
+        assert_eq!(spec.panel_at(Slot::LeftTop), Some(Panel::Filter));
+        assert!(!spec.contains(Panel::Library));
+        assert_eq!(selected(&spec, row), 1);
+        // One row more per panel than the four of Faz 20.
+        let extra = Panel::ALL.len() as i32 - 4;
+        assert_eq!(SIZE.1, 420 + (BUTTON_H + ROW_GAP) * extra);
     }
 
     #[test]

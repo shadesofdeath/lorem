@@ -31,10 +31,19 @@ pub enum Panel {
     Art,
     Properties,
     Lyrics,
+    /// Faz 32b: cascading value lists over the library (Genre → Album artist →
+    /// Album); opt-in, in no preset.
+    Filter,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 4] = [Panel::Library, Panel::Art, Panel::Properties, Panel::Lyrics];
+    pub const ALL: [Panel; 5] = [
+        Panel::Library,
+        Panel::Art,
+        Panel::Properties,
+        Panel::Lyrics,
+        Panel::Filter,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -42,6 +51,7 @@ impl Panel {
             Panel::Art => "art",
             Panel::Properties => "properties",
             Panel::Lyrics => "lyrics",
+            Panel::Filter => "filter",
         }
     }
 
@@ -316,6 +326,8 @@ pub struct Rects {
     pub lyrics: Rect,
     /// Lyrics body minus its padding.
     pub lyrics_text: Rect,
+    /// The filter panel (its lists are placed by `widgets::facets::layout`).
+    pub filter: Rect,
 }
 
 impl Rects {
@@ -326,6 +338,7 @@ impl Rects {
             Panel::Art => self.art,
             Panel::Properties => self.props,
             Panel::Lyrics => self.lyrics_header.union(&self.lyrics),
+            Panel::Filter => self.filter,
         }
     }
 }
@@ -421,6 +434,7 @@ fn place_column(r: &mut Rects, col: Rect, panels: &[Panel], top_want: i32, s: f3
                 let (lv, lh) = (px(LYRICS_PAD.0, s), px(LYRICS_PAD.1, s));
                 r.lyrics_text = r.lyrics.inset(lv, lh, lv, lh);
             }
+            Panel::Filter => r.filter = a,
         }
     }
     hsplit
@@ -748,11 +762,37 @@ mod tests {
     }
 
     #[test]
+    fn the_filter_panel_takes_its_place() {
+        // Over the properties on the left (Faz 32b); in no preset.
+        let spec = Spec {
+            left: [Some(Panel::Filter), Some(Panel::Properties)],
+            right: [None, None],
+            density: Density::Detailed,
+        };
+        let r = compute(1280, 769, &st(spec));
+        assert_eq!(r.filter, Rect::new(0, 50, 240, 300));
+        assert_eq!(r.panel(Panel::Filter), r.filter);
+        assert_eq!(r.props, Rect::new(0, 354, 240, 393));
+        // At the smallest height it keeps 96 px.
+        let s = State {
+            spec,
+            left_top_h: 1,
+            ..State::default()
+        };
+        assert_eq!(compute(800, 469, &s).filter.h, PANEL_MIN);
+        for p in [Spec::default(), Spec::classic(), Spec::advanced()] {
+            assert!(!p.contains(Panel::Filter));
+            assert!(compute(1280, 769, &st(p)).filter.is_empty());
+        }
+    }
+
+    #[test]
     fn keys_round_trip() {
         for p in Panel::ALL {
             assert_eq!(Panel::parse(p.key()), Some(p));
         }
         assert_eq!(Panel::parse(" Lyrics "), Some(Panel::Lyrics));
+        assert_eq!(Panel::parse("FILTER"), Some(Panel::Filter));
         assert_eq!(Panel::parse("tree"), None);
         for d in Density::ALL {
             assert_eq!(Density::parse(d.key()), Some(d));

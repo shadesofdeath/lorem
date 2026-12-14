@@ -665,6 +665,55 @@ pub fn tree_context(library: bool) -> Menu {
     ])
 }
 
+/// Filter panel row menu (Faz 32b): the library tree's actions for the tracks
+/// the lists let through, Play first; `tracks`: the library has some.
+pub fn filter_context(tracks: bool) -> Menu {
+    Menu::new(vec![
+        Item::cmd(tx("menu.play"), Cmd::FilterPlay).enabled(tracks),
+        Item::sep(),
+        Item::cmd(tx("menu.context.tree_send_current"), Cmd::FilterSendCurrent).enabled(tracks),
+        Item::cmd(tx("menu.context.tree_add_current"), Cmd::FilterAddCurrent).enabled(tracks),
+        Item::cmd(tx("menu.context.tree_send_new"), Cmd::FilterSendNew).enabled(tracks),
+    ])
+}
+
+/// Filter panel header menu (Faz 32b): the fields (the list's own checked, the
+/// other lists' disabled), then Add list (at most four) and Remove list (one
+/// always stays).
+pub fn filter_header_context(
+    current: crate::library::facets::Field,
+    others: &[crate::library::facets::Field],
+    lists: usize,
+) -> Menu {
+    use crate::library::facets::{Field, MAX_LISTS};
+    let mut items: Vec<Item> = Field::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            Item::cmd(tx(filter_field_key(*f)), Cmd::FilterField(i as u8))
+                .checked(*f == current)
+                .enabled(*f == current || !others.contains(f))
+        })
+        .collect();
+    items.push(Item::sep());
+    items.push(Item::cmd(tx("filter.add_list"), Cmd::FilterAddList).enabled(lists < MAX_LISTS));
+    items.push(Item::cmd(tx("filter.remove_list"), Cmd::FilterRemoveList).enabled(lists > 1));
+    Menu::new(items)
+}
+
+/// The locale key of a filter field's name.
+fn filter_field_key(f: crate::library::facets::Field) -> &'static str {
+    use crate::library::facets::Field;
+    match f {
+        Field::Genre => "filter.field.genre",
+        Field::AlbumArtist => "filter.field.album_artist",
+        Field::Artist => "filter.field.artist",
+        Field::Album => "filter.field.album",
+        Field::Year => "filter.field.year",
+        Field::Codec => "filter.field.codec",
+    }
+}
+
 /// Custom commands (Faz 30: `[[plugins.command]]` entries whose `show_in`
 /// names `place`) appended to `menu` after a separator, in configuration
 /// order; nothing when there are none. Only entries that can run are listed

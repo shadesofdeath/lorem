@@ -42,6 +42,15 @@ pub enum Hit {
     Search,
     Lyrics,
     LyricsLine(usize),
+    /// Filter panel (Faz 32b): the header of list `.0`.
+    FilterHeader(usize),
+    /// Row `.1` of list `.0` (row 0: All).
+    FilterRow(usize, usize),
+    /// List `.0` below its last row.
+    FilterEmpty(usize),
+    /// The scrollbar thumb / track of list `.0`.
+    FilterThumb(usize),
+    FilterTrack(usize),
 }
 
 /// Toolbar button identities in drawing order.

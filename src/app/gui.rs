@@ -2353,6 +2353,9 @@ impl Gui {
             if let Some((seq, pick)) = fx.tree_tracks {
                 lib.tree_tracks(seq, pick);
             }
+            if let Some(q) = fx.filter_query {
+                lib.facets(q.seq, q.levels, q.tracks);
+            }
         }
         self.forward_scrobbles(fx.scrobble);
         // Before any nested `apply` below: the events keep their order.
@@ -3907,6 +3910,7 @@ impl Gui {
                 LibEvent::Changed => {
                     self.ctl.refresh_autoplaylists();
                     self.ctl.library_updated();
+                    self.ctl.filter_library_changed(&self.gfx);
                     if let Some(lib) = &self.library {
                         lib.tree(self.ctl.u.tree.view());
                     }
@@ -3968,6 +3972,9 @@ impl Gui {
                 }
                 LibEvent::TreeTracks { seq, tracks } => {
                     self.ctl.tree_tracks_ready(&self.gfx, seq, tracks);
+                }
+                LibEvent::Facets { seq, lists, total } => {
+                    self.ctl.filter_answer(seq, lists, total);
                 }
                 LibEvent::TagStats { keys, report } => {
                     self.ctl.tag_stats_imported(&report);
