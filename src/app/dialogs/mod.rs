@@ -31,6 +31,7 @@ pub mod lyrics_search;
 pub mod organize;
 pub mod peq;
 pub mod prefs;
+pub mod prefs_custom;
 pub mod prefs_form;
 pub mod prefs_integrations;
 pub mod prefs_pages;

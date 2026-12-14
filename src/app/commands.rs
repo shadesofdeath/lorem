@@ -51,12 +51,16 @@ pub enum Cmd {
     Lyrics,
     /// View › Mini player (Faz 24): the mini player window.
     MiniPlayer,
+    /// View › Toolbar (Faz 41): shows or hides the toolbar.
+    ToolbarVisible,
     StatusBar,
     /// View › Waveform seekbar (Faz 25).
     WaveformSeekbar,
     /// View › Album grid (Faz 35): the album grid in place of the playlist.
     AlbumGrid,
     AlwaysOnTop,
+    /// View › Customize toolbar… (Faz 41): Preferences › Display › Toolbar.
+    CustomizeToolbar,
     // Playback
     Play,
     Pause,
@@ -213,6 +217,9 @@ pub enum Cmd {
     // Volume
     VolumeUp,
     VolumeDown,
+    /// Mutes, or brings the volume back to where it was (Faz 41: the toolbar's
+    /// Mute button).
+    Mute,
     // Columns
     ToggleColumn(u8),
     ResetColumns,
@@ -326,10 +333,12 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::ThemeDark, "view.theme_dark"),
     (Cmd::Lyrics, "view.lyrics"),
     (Cmd::MiniPlayer, "view.mini_player"),
+    (Cmd::ToolbarVisible, "view.toolbar"),
     (Cmd::StatusBar, "view.status_bar"),
     (Cmd::WaveformSeekbar, "view.waveform_seekbar"),
     (Cmd::AlbumGrid, "view.album_grid"),
     (Cmd::AlwaysOnTop, "view.always_on_top"),
+    (Cmd::CustomizeToolbar, "view.customize_toolbar"),
     (Cmd::Play, "playback.play"),
     (Cmd::Pause, "playback.pause"),
     (Cmd::PlayPause, "playback.playpause"),
@@ -394,6 +403,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::SeekForward, "playback.seek_forward"),
     (Cmd::VolumeUp, "playback.volume_up"),
     (Cmd::VolumeDown, "playback.volume_down"),
+    (Cmd::Mute, "playback.mute"),
     (Cmd::LibrarySearch, "library.search"),
     (Cmd::RadioBrowser, "library.radio"),
     (Cmd::Rescan, "library.rescan"),

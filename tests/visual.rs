@@ -229,9 +229,9 @@ fn pixels_dialogs() {
     let p = render(&o);
     assert_eq!((p.0, p.1.len()), (720, 720 * 520), "720×520 client");
     assert_eq!(at(&p, 2, 2), 0xF3F4F6);
-    // Library is the seventh page (rows of 20 from y 13; Display › Formatting
-    // is listed under Display since Faz 36).
-    assert_eq!(at(&p, 100, 13 + 6 * 20 + 10), 0xD6EAE7, "selected page");
+    // Library is the ninth page (rows of 20 from y 13; Display › Formatting
+    // is listed under Display since Faz 36, › Toolbar and › Menus since Faz 41).
+    assert_eq!(at(&p, 100, 13 + 8 * 20 + 10), 0xD6EAE7, "selected page");
     assert_eq!(at(&p, 100, 22), 0xFFFFFF, "General not selected");
     assert_eq!(at(&p, 300, 48), 0xD6EAE7, "selected folder");
     assert_eq!(at(&p, 600, 70), 0xFFFFFF, "list surface");
@@ -246,7 +246,7 @@ fn pixels_dialogs() {
         ..Default::default()
     };
     let p = render(&o);
-    assert_eq!(at(&p, 100, 13 + 3 * 20 + 10), 0xD6EAE7, "Playback selected");
+    assert_eq!(at(&p, 100, 13 + 5 * 20 + 10), 0xD6EAE7, "Playback selected");
     assert_eq!(at(&p, 380, 76), 0x00796B, "preamp slider fill");
     assert_eq!(at(&p, 450, 198), 0xC9CCD1, "crossfade slider track");
     assert_eq!(at(&p, 204, 227), 0xA2A5AB, "disabled checkbox");

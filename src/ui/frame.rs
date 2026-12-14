@@ -273,7 +273,12 @@ pub fn compute(m: &Model, u: &UiState, w: i32, h: i32, measure: Measure) -> Fram
     }
     f.menu_items = menubar::item_rects(f.chrome.menubar, s, &labels, &|t| measure(t, 400));
     let tb = f.chrome.toolbar;
-    f.toolbar = layout::toolbar(Rect::new(tb.x, tb.y, tb.w, tb.h - 1), s);
+    if tb.h > 0 {
+        f.toolbar =
+            layout::toolbar_with(Rect::new(tb.x, tb.y, tb.w, tb.h - 1), s, &u.toolbar, &|t| {
+                measure(t, 400).ceil() as i32
+            });
+    }
     if let Some(sr) = f.chrome.status {
         f.right_status = RightStatus::new(m, u);
         let rw = measure(&f.right_status.text, 400).ceil() as i32;

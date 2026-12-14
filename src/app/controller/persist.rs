@@ -280,6 +280,9 @@ impl Controller {
         self.lyrics_prefetch_on = s.lyrics.prefetch_next;
         self.set_vis_refresh(s.display.vis_refresh_hz.hz());
         self.set_key_notation(s.display.key_notation);
+        // Faz 41: the toolbar's items and the hidden menu items.
+        self.u.toolbar = crate::ui::tools::ToolbarConfig::from_settings(&s.toolbar);
+        self.menu_hidden = s.menus.hidden.clone();
     }
 
     /// Musical keys are shown (and written) in `n` from now on (Faz 44).
@@ -317,6 +320,14 @@ impl Controller {
                     {
                         self.set_layout(gfx, l);
                     }
+                }
+                Reapply::Toolbar => {
+                    self.u.toolbar = crate::ui::tools::ToolbarConfig::from_settings(&s.toolbar);
+                    self.toolbar_changed(gfx);
+                }
+                Reapply::Menus => {
+                    self.menu_hidden = s.menus.hidden.clone();
+                    self.close_menu();
                 }
                 Reapply::GroupFormat => {
                     self.u.group_format = s.display.group_format.clone();
@@ -362,6 +373,7 @@ impl Controller {
                     if playback::set_volume_db(&mut self.m, s.playback.volume_db) {
                         self.player.set_volume(self.m.engine_volume_db());
                         self.dirty(self.f.toolbar.volume);
+                        self.dirty_mute();
                     }
                 }
                 Reapply::Speed => {
@@ -454,6 +466,7 @@ impl Controller {
         self.organizer = organizer_from_state(&st.organizer);
         self.bulk_ops = crate::app::dialogs::bulk_tags::from_state(&st.bulk_tags);
         self.u.status_visible = st.view.status_bar;
+        self.u.toolbar_visible = st.view.toolbar;
         self.u.waveform_seekbar = st.view.waveform_seekbar;
         self.u.mini_player = st.view.mini_player;
         self.u.a.status_visible = st.view.status_bar;
@@ -541,6 +554,7 @@ impl Controller {
         st.organizer = organizer_to_state(&self.organizer);
         st.bulk_tags = crate::app::dialogs::bulk_tags::to_state(&self.bulk_ops);
         st.view.status_bar = self.u.status_visible;
+        st.view.toolbar = self.u.toolbar_visible;
         st.view.waveform_seekbar = self.u.waveform_seekbar;
         st.view.mini_player = self.u.mini_player;
         st.view.always_on_top = self.env.always_on_top;

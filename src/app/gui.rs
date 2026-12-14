@@ -2093,10 +2093,14 @@ impl Gui {
                     self.auto_dlg = AutoplaylistDialog::open(self.main, &env);
                 }
             }
-            Cmd::ConfigureFolders | Cmd::Preferences | Cmd::EditQuickTags => {
+            Cmd::ConfigureFolders
+            | Cmd::Preferences
+            | Cmd::EditQuickTags
+            | Cmd::CustomizeToolbar => {
                 let page = match cmd {
                     Cmd::ConfigureFolders => Some(dlg::prefs::LIBRARY),
                     Cmd::EditQuickTags => Some(dlg::prefs::TAGGING),
+                    Cmd::CustomizeToolbar => Some(dlg::prefs::TOOLBAR),
                     _ => None,
                 };
                 if let Some(w) = &mut self.prefs {

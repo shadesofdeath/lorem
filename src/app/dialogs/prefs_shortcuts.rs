@@ -152,6 +152,7 @@ const NAMES: &[(&str, &[&str])] = &[
     ("view.theme_dark", &[VIEW, THEME, "menu.view.theme_dark"]),
     ("view.lyrics", &[VIEW, "menu.view.lyrics"]),
     ("view.mini_player", &[VIEW, "menu.view.mini_player"]),
+    ("view.toolbar", &[VIEW, "menu.view.toolbar"]),
     ("view.status_bar", &[VIEW, "menu.view.status_bar"]),
     (
         "view.waveform_seekbar",
@@ -159,6 +160,10 @@ const NAMES: &[(&str, &[&str])] = &[
     ),
     ("view.album_grid", &[VIEW, "menu.view.album_grid"]),
     ("view.always_on_top", &[VIEW, "menu.view.always_on_top"]),
+    (
+        "view.customize_toolbar",
+        &[VIEW, "menu.view.customize_toolbar"],
+    ),
     ("playback.play", &[PLAYBACK, "menu.play"]),
     ("playback.pause", &[PLAYBACK, "menu.playback.pause"]),
     ("playback.playpause", &[PLAYBACK, "shortcuts.play_pause"]),
@@ -291,6 +296,7 @@ const NAMES: &[(&str, &[&str])] = &[
     ),
     ("playback.volume_up", &[PLAYBACK, "shortcuts.volume_up"]),
     ("playback.volume_down", &[PLAYBACK, "shortcuts.volume_down"]),
+    ("playback.mute", &[PLAYBACK, "shortcuts.mute"]),
     ("library.search", &[LIBRARY, "menu.library.search"]),
     ("library.radio", &[LIBRARY, "menu.library.radio"]),
     ("library.rescan", &[LIBRARY, "menu.library.rescan"]),

@@ -545,3 +545,361 @@ pub const LOGO_L: &[Shape] = &[Shape::Path {
     ],
     stroke: 0.0,
 }];
+
+// ----- toolbar items (Faz 41) ------------------------------------------------
+// Line glyphs stroked at about the weight of the magnifier (1.2–1.5 px, round
+// caps and joins), filled parts as the transport glyphs.
+
+/// Line width of the toolbar item glyphs.
+const TOOL_STROKE: f32 = 1.5;
+
+/// Play / Pause: a small triangle and two bars.
+pub const TOOL_PLAY_PAUSE: &[Shape] = &[
+    Shape::Path {
+        cmds: PLAY_PAUSE_TRIANGLE,
+        stroke: 0.0,
+    },
+    Shape::Path {
+        cmds: PLAY_PAUSE_TRIANGLE,
+        stroke: 1.0,
+    },
+    Shape::Path {
+        cmds: &[Move(10.5, 4.0), Line(10.5, 12.0)],
+        stroke: 1.75,
+    },
+    Shape::Path {
+        cmds: &[Move(13.75, 4.0), Line(13.75, 12.0)],
+        stroke: 1.75,
+    },
+];
+
+const PLAY_PAUSE_TRIANGLE: &[PathCmd] = &[Move(2.5, 4.0), Line(8.0, 8.0), Line(2.5, 12.0), Close];
+
+/// Previous playlist: a list with a chevron pointing left.
+pub const TOOL_PREVIOUS_PLAYLIST: &[Shape] = &[
+    Shape::Path {
+        cmds: &[Move(4.5, 5.0), Line(2.0, 8.0), Line(4.5, 11.0)],
+        stroke: TOOL_STROKE,
+    },
+    Shape::Path {
+        cmds: &[
+            Move(7.5, 4.5),
+            Line(14.0, 4.5),
+            Move(7.5, 8.0),
+            Line(14.0, 8.0),
+            Move(7.5, 11.5),
+            Line(14.0, 11.5),
+        ],
+        stroke: TOOL_STROKE,
+    },
+];
+
+/// Next playlist: a list with a chevron pointing right.
+pub const TOOL_NEXT_PLAYLIST: &[Shape] = &[
+    Shape::Path {
+        cmds: &[
+            Move(2.0, 4.5),
+            Line(8.5, 4.5),
+            Move(2.0, 8.0),
+            Line(8.5, 8.0),
+            Move(2.0, 11.5),
+            Line(8.5, 11.5),
+        ],
+        stroke: TOOL_STROKE,
+    },
+    Shape::Path {
+        cmds: &[Move(11.5, 5.0), Line(14.0, 8.0), Line(11.5, 11.0)],
+        stroke: TOOL_STROKE,
+    },
+];
+
+/// Next playback order: two arrows going round.
+pub const TOOL_ORDER_CYCLE: &[Shape] = &[Shape::Path {
+    cmds: &[
+        Move(2.75, 8.0),
+        Line(2.75, 6.5),
+        Cubic(2.75, 5.257, 3.757, 4.25, 5.0, 4.25),
+        Line(12.5, 4.25),
+        Move(10.5, 2.25),
+        Line(12.5, 4.25),
+        Line(10.5, 6.25),
+        Move(13.25, 8.0),
+        Line(13.25, 9.5),
+        Cubic(13.25, 10.743, 12.243, 11.75, 11.0, 11.75),
+        Line(3.5, 11.75),
+        Move(5.5, 9.75),
+        Line(3.5, 11.75),
+        Line(5.5, 13.75),
+    ],
+    stroke: TOOL_STROKE,
+}];
+
+/// Stop after current: an arrow running into the stop square.
+pub const TOOL_STOP_AFTER: &[Shape] = &[
+    Shape::Path {
+        cmds: &[
+            Move(1.75, 8.0),
+            Line(6.25, 8.0),
+            Move(4.5, 6.0),
+            Line(6.5, 8.0),
+            Line(4.5, 10.0),
+        ],
+        stroke: TOOL_STROKE,
+    },
+    Shape::Path {
+        cmds: &[
+            Move(10.0, 4.5),
+            Line(13.0, 4.5),
+            Cubic(13.828, 4.5, 14.5, 5.172, 14.5, 6.0),
+            Line(14.5, 10.0),
+            Cubic(14.5, 10.828, 13.828, 11.5, 13.0, 11.5),
+            Line(10.0, 11.5),
+            Cubic(9.172, 11.5, 8.5, 10.828, 8.5, 10.0),
+            Line(8.5, 6.0),
+            Cubic(8.5, 5.172, 9.172, 4.5, 10.0, 4.5),
+            Close,
+        ],
+        stroke: 0.0,
+    },
+];
+
+/// A-B loop: the letters A and B.
+pub const TOOL_AB_LOOP: &[Shape] = &[Shape::Path {
+    cmds: &[
+        Move(1.5, 12.5),
+        Line(4.5, 3.5),
+        Line(7.5, 12.5),
+        Move(2.6, 9.5),
+        Line(6.4, 9.5),
+        Move(9.5, 8.0),
+        Line(12.25, 8.0),
+        Cubic(13.493, 8.0, 14.5, 9.007, 14.5, 10.25),
+        Cubic(14.5, 11.493, 13.493, 12.5, 12.25, 12.5),
+        Line(9.5, 12.5),
+        Line(9.5, 3.5),
+        Line(11.75, 3.5),
+        Cubic(12.993, 3.5, 13.875, 4.507, 13.875, 5.75),
+        Cubic(13.875, 6.993, 12.993, 8.0, 11.75, 8.0),
+    ],
+    stroke: 1.4,
+}];
+
+/// Equalizer: three sliders.
+pub const TOOL_EQUALIZER: &[Shape] = &[
+    Shape::Path {
+        cmds: &[
+            Move(4.0, 2.5),
+            Line(4.0, 13.5),
+            Move(8.0, 2.5),
+            Line(8.0, 13.5),
+            Move(12.0, 2.5),
+            Line(12.0, 13.5),
+        ],
+        stroke: 1.2,
+    },
+    Shape::Circle {
+        cx: 4.0,
+        cy: 10.0,
+        r: 2.0,
+        stroke: 0.0,
+    },
+    Shape::Circle {
+        cx: 8.0,
+        cy: 5.5,
+        r: 2.0,
+        stroke: 0.0,
+    },
+    Shape::Circle {
+        cx: 12.0,
+        cy: 8.5,
+        r: 2.0,
+        stroke: 0.0,
+    },
+];
+
+/// DSP Manager: two blocks of the chain and the signal between them.
+pub const TOOL_DSP: &[Shape] = &[
+    Shape::RectOutline {
+        x: 1.5,
+        y: 4.5,
+        w: 4.5,
+        h: 7.0,
+        stroke: 1.2,
+    },
+    Shape::RectOutline {
+        x: 10.0,
+        y: 4.5,
+        w: 4.5,
+        h: 7.0,
+        stroke: 1.2,
+    },
+    Shape::Path {
+        cmds: &[
+            Move(6.75, 8.0),
+            Line(9.0, 8.0),
+            Move(7.75, 6.75),
+            Line(9.0, 8.0),
+            Line(7.75, 9.25),
+        ],
+        stroke: 1.2,
+    },
+];
+
+/// Mini player: a window with a small one in its corner.
+pub const TOOL_MINI_PLAYER: &[Shape] = &[
+    Shape::RectOutline {
+        x: 1.5,
+        y: 3.0,
+        w: 13.0,
+        h: 10.0,
+        stroke: 1.2,
+    },
+    Shape::Rect {
+        x: 8.0,
+        y: 8.0,
+        w: 4.5,
+        h: 3.0,
+    },
+];
+
+/// Album grid: four covers.
+pub const TOOL_ALBUM_GRID: &[Shape] = &[
+    Shape::Rect {
+        x: 2.0,
+        y: 2.0,
+        w: 5.0,
+        h: 5.0,
+    },
+    Shape::Rect {
+        x: 9.0,
+        y: 2.0,
+        w: 5.0,
+        h: 5.0,
+    },
+    Shape::Rect {
+        x: 2.0,
+        y: 9.0,
+        w: 5.0,
+        h: 5.0,
+    },
+    Shape::Rect {
+        x: 9.0,
+        y: 9.0,
+        w: 5.0,
+        h: 5.0,
+    },
+];
+
+/// Lyrics: lines of text and a note.
+pub const TOOL_LYRICS: &[Shape] = &[
+    Shape::Path {
+        cmds: &[
+            Move(2.0, 4.5),
+            Line(9.0, 4.5),
+            Move(2.0, 8.0),
+            Line(7.5, 8.0),
+            Move(2.0, 11.5),
+            Line(6.5, 11.5),
+        ],
+        stroke: 1.4,
+    },
+    Shape::Circle {
+        cx: 11.0,
+        cy: 12.0,
+        r: 1.9,
+        stroke: 0.0,
+    },
+    Shape::Path {
+        cmds: &[
+            Move(12.6, 12.0),
+            Line(12.6, 3.25),
+            Cubic(13.25, 4.5, 14.5, 5.0, 14.5, 6.75),
+        ],
+        stroke: 1.3,
+    },
+];
+
+/// Preferences: a gear.
+pub const TOOL_PREFERENCES: &[Shape] = &[
+    Shape::Path {
+        cmds: GEAR_PATH,
+        stroke: 1.2,
+    },
+    Shape::Circle {
+        cx: 8.0,
+        cy: 8.0,
+        r: 2.1,
+        stroke: 1.2,
+    },
+];
+
+const GEAR_PATH: &[PathCmd] = &[
+    Move(12.698, 6.608),
+    Line(14.519, 6.968),
+    Line(14.519, 9.032),
+    Line(12.698, 9.392),
+    Line(12.306, 10.338),
+    Line(13.340, 11.879),
+    Line(11.879, 13.340),
+    Line(10.338, 12.306),
+    Line(9.392, 12.698),
+    Line(9.032, 14.519),
+    Line(6.968, 14.519),
+    Line(6.608, 12.698),
+    Line(5.662, 12.306),
+    Line(4.121, 13.340),
+    Line(2.660, 11.879),
+    Line(3.694, 10.338),
+    Line(3.302, 9.392),
+    Line(1.481, 9.032),
+    Line(1.481, 6.968),
+    Line(3.302, 6.608),
+    Line(3.694, 5.662),
+    Line(2.660, 4.121),
+    Line(4.121, 2.660),
+    Line(5.662, 3.694),
+    Line(6.608, 3.302),
+    Line(6.968, 1.481),
+    Line(9.032, 1.481),
+    Line(9.392, 3.302),
+    Line(10.338, 3.694),
+    Line(11.879, 2.660),
+    Line(13.340, 4.121),
+    Line(12.306, 5.662),
+    Close,
+];
+
+/// The seekbar in the Preferences lists: a track and its thumb.
+pub const TOOL_SEEKBAR: &[Shape] = &[
+    Shape::Path {
+        cmds: &[Move(1.5, 8.0), Line(14.5, 8.0)],
+        stroke: TOOL_STROKE,
+    },
+    Shape::Circle {
+        cx: 6.0,
+        cy: 8.0,
+        r: 2.5,
+        stroke: 0.0,
+    },
+];
+
+/// A separator in the Preferences lists.
+pub const TOOL_SEPARATOR: &[Shape] = &[Shape::Path {
+    cmds: &[Move(8.0, 2.5), Line(8.0, 13.5)],
+    stroke: 1.2,
+}];
+
+/// The flexible space in the Preferences lists: arrows to both sides.
+pub const TOOL_SPACER: &[Shape] = &[Shape::Path {
+    cmds: &[
+        Move(2.0, 8.0),
+        Line(14.0, 8.0),
+        Move(4.25, 5.75),
+        Line(2.0, 8.0),
+        Line(4.25, 10.25),
+        Move(11.75, 5.75),
+        Line(14.0, 8.0),
+        Line(11.75, 10.25),
+    ],
+    stroke: 1.3,
+}];

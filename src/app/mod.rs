@@ -22,6 +22,7 @@ pub mod library;
 pub mod loader;
 pub mod lyricist;
 pub mod lyrics_window;
+pub mod menu_custom;
 pub mod menus;
 pub mod mini_player;
 pub mod model;

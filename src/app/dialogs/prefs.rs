@@ -22,6 +22,7 @@
 //! the title, the text boxes' cue banners and every label, then a new layout
 //! of every page (label columns and buttons follow their texts).
 
+use super::prefs_custom::{CustomItem, CustomizePage, Which2};
 use super::prefs_form::{self as form, AppInfo, Effect, FormPage, FormPaint, Row, Target, Working};
 use super::prefs_integrations::{self as integ, IntegrationsPage, Item};
 use super::prefs_pages as pages;
@@ -66,10 +67,12 @@ const VK_RWIN: u32 = 0x5C;
 
 /// The pages in README order (§17.2), by their English names (the names
 /// `--dialog preferences:<page>` takes; shown translated, [`page_title`]).
-pub const PAGES: [&str; 15] = [
+pub const PAGES: [&str; 17] = [
     "General",
     "Display",
     "Formatting",
+    "Toolbar",
+    "Menus",
     "Playback",
     "Output",
     "DSP",
@@ -84,10 +87,12 @@ pub const PAGES: [&str; 15] = [
     "Advanced",
 ];
 /// Locale keys of the page names, in the order of [`PAGES`].
-const PAGE_KEYS: [&str; 15] = [
+const PAGE_KEYS: [&str; 17] = [
     "prefs.page.general",
     "prefs.page.display",
     "format_strings.page",
+    "prefs.page.toolbar",
+    "prefs.page.menus",
     "prefs.page.playback",
     "prefs.page.output",
     "prefs.page.dsp",
@@ -111,28 +116,32 @@ pub const GENERAL: usize = 0;
 pub const DISPLAY: usize = 1;
 /// Display › Formatting (Faz 36): listed under Display, indented.
 pub const FORMATTING: usize = 2;
-pub const PLAYBACK: usize = 3;
-pub const OUTPUT: usize = 4;
-pub const DSP: usize = 5;
-pub const LIBRARY: usize = 6;
+/// Display › Toolbar and Display › Menus (Faz 41, `prefs_custom`): listed
+/// under Display, indented.
+pub const TOOLBAR: usize = 3;
+pub const MENUS: usize = 4;
+pub const PLAYBACK: usize = 5;
+pub const OUTPUT: usize = 6;
+pub const DSP: usize = 7;
+pub const LIBRARY: usize = 8;
 /// The quick tag presets (Faz 45).
-pub const TAGGING: usize = 7;
-pub const LYRICS: usize = 8;
-pub const ALBUM_ART: usize = 9;
-pub const RADIO: usize = 10;
-pub const INTEGRATIONS: usize = 11;
+pub const TAGGING: usize = 9;
+pub const LYRICS: usize = 10;
+pub const ALBUM_ART: usize = 11;
+pub const RADIO: usize = 12;
+pub const INTEGRATIONS: usize = 13;
 /// A component of its own (`prefs_shortcuts`), plugged in like Integrations.
-pub const SHORTCUTS: usize = 12;
+pub const SHORTCUTS: usize = 14;
 /// What `[plugins]` holds (Faz 30, `prefs_plugins`): shown, not edited.
-pub const PLUGINS: usize = 13;
-pub const ADVANCED: usize = 14;
+pub const PLUGINS: usize = 15;
+pub const ADVANCED: usize = 16;
 
 /// Indent of a page listed under another one in the page list (96 DPI).
 pub const SUBPAGE_INDENT: i32 = 12;
 
 /// The page list indents page `page` by this much (96 DPI).
 fn page_indent(page: usize) -> i32 {
-    if page == FORMATTING {
+    if matches!(page, FORMATTING | TOOLBAR | MENUS) {
         SUBPAGE_INDENT
     } else {
         0
@@ -153,8 +162,8 @@ fn folder_labels() -> [&'static str; 3] {
     ]
 }
 
-/// The rows of a settings page (`None`: Library, Integrations, Keyboard
-/// Shortcuts, Plugins).
+/// The rows of a settings page (`None`: Toolbar, Menus, Library,
+/// Integrations, Keyboard Shortcuts, Plugins).
 fn form_rows(page: usize) -> Option<Vec<Row>> {
     Some(match page {
         GENERAL => pages::general(),
@@ -200,6 +209,8 @@ enum Focus {
     Keys(KeyItem),
     /// A control of the Plugins page.
     Plugins(PluginItem),
+    /// A control of the Toolbar or Menus page (Faz 41).
+    Custom(CustomItem),
     /// A control of the settings page shown.
     Form(Target),
 }
@@ -228,6 +239,8 @@ pub struct PrefsWindow {
     keys: ShortcutsPage,
     /// The Plugins page.
     plugins: PluginsPage,
+    /// The Toolbar and Menus pages (Faz 41): they edit the working copy.
+    custom: CustomizePage,
     /// The settings pages, by page index (`None` for the other pages).
     forms: Vec<Option<FormPage>>,
     /// Working and saved copy of the settings pages' values.
@@ -290,6 +303,7 @@ impl PrefsWindow {
             integ,
             keys: ShortcutsPage::new(),
             plugins,
+            custom: CustomizePage::new(),
             forms,
             work,
             info: AppInfo::default(),
@@ -342,6 +356,7 @@ impl PrefsWindow {
         self.d.win.set_title(t!("prefs.title"));
         self.integ.relabel();
         self.plugins.relabel();
+        self.custom.relabel();
         let lang = i18n::lang();
         for f in self.forms.iter_mut().flatten() {
             f.relabel(lang);
@@ -360,6 +375,7 @@ impl PrefsWindow {
         }
         self.plugins.set_config(&values.settings.plugins);
         self.work.rebase(values);
+        self.custom.sync(&self.work.values);
         for f in self.forms.iter().flatten() {
             f.sync_edits(&self.work.values);
         }
@@ -555,6 +571,8 @@ impl PrefsWindow {
             ),
             SHORTCUTS => Focus::Keys(KeyItem::List),
             PLUGINS => Focus::Plugins(PluginItem::List),
+            TOOLBAR => Focus::Custom(CustomItem::Available),
+            MENUS => Focus::Custom(CustomItem::Tree),
             _ => self
                 .form(page)
                 .and_then(|f| f.focus_order(&self.work.values).first().copied())
@@ -646,6 +664,14 @@ impl PrefsWindow {
                 self.focus = Focus::Keys(KeyItem::List);
             }
         }
+        // Toolbar / Menus: a button that became disabled hands the focus to
+        // the page's first list.
+        if let (Focus::Custom(item), Some(page)) = (self.focus, custom_page(self.page)) {
+            let order = self.custom.focus_order(page);
+            if !order.contains(&item) {
+                self.focus = Focus::Custom(order[0]);
+            }
+        }
     }
 
     fn layout(&mut self, env: &Env) {
@@ -660,6 +686,8 @@ impl PrefsWindow {
         self.integ.layout(env.gfx, self.l.content, s);
         self.keys.layout(env.gfx, self.l.content, s);
         self.plugins.layout(env.gfx, self.l.content, s);
+        self.custom.layout(env.gfx, self.l.content, s);
+        self.custom.sync(&self.work.values);
         let measure = |t: &str, w: u16| env.gfx.measure(t, font(s, w)).ceil() as i32;
         for f in self.forms.iter_mut().flatten() {
             f.layout(&measure, self.l.content, s);
@@ -720,6 +748,15 @@ impl PrefsWindow {
         }
     }
 
+    /// After an edit on the Toolbar or Menus page (`changed`: the values).
+    fn custom_changed(&mut self, changed: bool) {
+        self.custom.sync(&self.work.values);
+        if changed {
+            self.update_enabled();
+        }
+        self.d.win.invalidate();
+    }
+
     fn toggle_watch(&mut self) {
         self.watch = !self.watch;
         self.update_enabled();
@@ -732,6 +769,10 @@ impl PrefsWindow {
             INTEGRATIONS => order.extend(self.integ.focus_order().into_iter().map(Focus::Integ)),
             SHORTCUTS => order.extend(self.keys.focus_order().into_iter().map(Focus::Keys)),
             PLUGINS => order.extend(self.plugins.focus_order().into_iter().map(Focus::Plugins)),
+            TOOLBAR | MENUS => {
+                let page = custom_page(self.page).unwrap_or(Which2::Toolbar);
+                order.extend(self.custom.focus_order(page).into_iter().map(Focus::Custom));
+            }
             LIBRARY => {
                 order.push(Focus::Folders);
                 for i in 0..self.folder_buttons.labels.len() {
@@ -1001,6 +1042,14 @@ impl PrefsWindow {
                 if mods.alt {
                     return None;
                 }
+                if let Focus::Custom(item) = self.focus {
+                    if !mods.ctrl {
+                        if let Some(changed) = self.custom.key(item, vk, &mut self.work.values) {
+                            self.custom_changed(changed);
+                            return Some(0);
+                        }
+                    }
+                }
                 if self.focus == Focus::Plugins(PluginItem::List) && self.plugins.key(vk) {
                     self.d.win.invalidate();
                     return Some(0);
@@ -1035,7 +1084,7 @@ impl PrefsWindow {
                         Focus::Plugins(PluginItem::OpenFolder) => {
                             out.push(Action::Prefs(super::PrefsCmd::OpenDataFolder))
                         }
-                        Focus::Folders | Focus::Keys(_) | Focus::Plugins(_) => {}
+                        Focus::Folders | Focus::Keys(_) | Focus::Plugins(_) | Focus::Custom(_) => {}
                     },
                     VK_UP | VK_DOWN if self.focus == Focus::Folders && !self.folders.is_empty() => {
                         let n = self.folders.len();
@@ -1086,6 +1135,11 @@ impl PrefsWindow {
                     INTEGRATIONS => dirty |= self.integ.hover_at(x, y),
                     SHORTCUTS => dirty |= self.keys.hover_at(x, y),
                     PLUGINS => dirty |= self.plugins.hover_at(x, y),
+                    TOOLBAR | MENUS => {
+                        if let Some(page) = custom_page(self.page) {
+                            dirty |= self.custom.hover_at(page, x, y);
+                        }
+                    }
                     LIBRARY => {
                         dirty |= self.folder_buttons.hover_at(x, y);
                         let wh = self.l.watch.contains(x, y);
@@ -1120,6 +1174,7 @@ impl PrefsWindow {
                 self.integ.leave();
                 self.keys.leave();
                 self.plugins.leave();
+                self.custom.leave();
                 for f in self.forms.iter_mut().flatten() {
                     f.leave();
                 }
@@ -1165,6 +1220,17 @@ impl PrefsWindow {
                         }
                     }
                     self.update_enabled();
+                } else if let Some(page) = custom_page(self.page) {
+                    let hit = self
+                        .custom
+                        .mouse_down(page, x, y, double, &mut self.work.values);
+                    if let Some((item, capture, changed)) = hit {
+                        self.focus = Focus::Custom(item);
+                        if capture {
+                            self.d.win.set_capture();
+                        }
+                        self.custom_changed(changed);
+                    }
                 } else if self.page == PLUGINS {
                     if let Some((item, capture)) = self.plugins.mouse_down(x, y) {
                         self.focus = Focus::Plugins(item);
@@ -1236,6 +1302,10 @@ impl PrefsWindow {
                             out.push(Action::Prefs(super::PrefsCmd::OpenDataFolder));
                         }
                     }
+                    TOOLBAR | MENUS => {
+                        let changed = self.custom.mouse_up(x, y, &mut self.work.values);
+                        self.custom_changed(changed);
+                    }
                     LIBRARY => {
                         if let Some(i) = self.folder_buttons.release(x, y) {
                             self.folder_press(i, out);
@@ -1256,6 +1326,14 @@ impl PrefsWindow {
                 let lines = window::wheel_scroll_lines().clamp(1, 20) as i32;
                 self.keys.wheel(delta, lines);
                 self.keys.hover_at(x, y);
+                self.d.win.invalidate();
+                Some(0)
+            }
+            Event::Wheel { delta, x, y, .. } if custom_page(self.page).is_some() => {
+                let page = custom_page(self.page).unwrap_or(Which2::Toolbar);
+                let lines = window::wheel_scroll_lines().clamp(1, 20);
+                self.custom.wheel(page, delta, lines, x, y);
+                self.custom.hover_at(page, x, y);
                 self.d.win.invalidate();
                 Some(0)
             }
@@ -1286,6 +1364,7 @@ impl PrefsWindow {
                 self.integ.cancel_press();
                 self.keys.cancel_press();
                 self.plugins.cancel_press();
+                self.custom.cancel_press();
                 for f in self.forms.iter_mut().flatten() {
                     f.cancel();
                 }
@@ -1335,6 +1414,7 @@ impl PrefsWindow {
             integ,
             keys,
             plugins,
+            custom,
             forms,
             work,
             info,
@@ -1357,6 +1437,7 @@ impl PrefsWindow {
             integ,
             keys,
             plugins,
+            custom,
             form: forms.get(*page).and_then(Option::as_ref),
             values: &work.values,
             info,
@@ -1450,6 +1531,7 @@ struct Paint<'a> {
     integ: &'a IntegrationsPage,
     keys: &'a ShortcutsPage,
     plugins: &'a PluginsPage,
+    custom: &'a CustomizePage,
     /// The settings page shown, if it is one.
     form: Option<&'a FormPage>,
     values: &'a PrefsValues,
@@ -1528,6 +1610,15 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
                 _ => None,
             };
             p.plugins.paint(&cx, focus, p.cues, p.has_focus, p.texts);
+        }
+        TOOLBAR | MENUS => {
+            let focus = match p.focus {
+                Focus::Custom(item) => Some(item),
+                _ => None,
+            };
+            let page = custom_page(p.page).unwrap_or(Which2::Toolbar);
+            p.custom
+                .paint(&cx, page, focus, p.cues, p.has_focus, p.values);
         }
         _ => {
             if let Some(f) = p.form {
@@ -1671,12 +1762,29 @@ pub fn snapshot(
         plugins.layout(gfx, l.content, scale);
     }
     let variant = variant.trim().to_ascii_lowercase();
+    let mut custom = CustomizePage::new();
+    custom.layout(gfx, l.content, scale);
     let asio = index == OUTPUT && variant.starts_with("asio");
     let (mut values, info) = if asio {
         demo_asio()
     } else {
         (demo_values(), demo_info())
     };
+    // Faz 41: a customized toolbar and menus, an item of each list selected
+    // (`default`: as installed).
+    if let Some(page) = custom_page(index) {
+        if variant == "default" {
+            custom.sync(&values);
+        } else {
+            let row = if variant == "row" {
+                "row.convert"
+            } else {
+                "file.exit"
+            };
+            demo_custom(&mut custom, page, &mut values, row);
+            bottom.disabled = vec![false, false, false];
+        }
+    }
     if index == FORMATTING && variant == "error" {
         demo_format_errors(&mut values);
     }
@@ -1717,6 +1825,8 @@ pub fn snapshot(
             Some((row, level.clone()))
         });
     let focus = match index {
+        TOOLBAR => Focus::Custom(CustomItem::Current),
+        MENUS => Focus::Custom(CustomItem::Tree),
         INTEGRATIONS => Focus::Integ(Item::LastFm),
         SHORTCUTS => Focus::Keys(KeyItem::List),
         PLUGINS => Focus::Plugins(PluginItem::List),
@@ -1742,6 +1852,7 @@ pub fn snapshot(
         integ: &integ,
         keys: &keys,
         plugins: &plugins,
+        custom: &custom,
         form: form.as_ref(),
         values: &values,
         info: &info,
@@ -1764,6 +1875,45 @@ pub fn snapshot(
         })
         .map_err(|e| e.to_string())?;
     Ok(target)
+}
+
+/// The Toolbar / Menus page of page index `page`.
+fn custom_page(page: usize) -> Option<Which2> {
+    match page {
+        TOOLBAR => Some(Which2::Toolbar),
+        MENUS => Some(Which2::Menus),
+        _ => None,
+    }
+}
+
+/// Snapshot data of the Toolbar and Menus pages (Faz 41): Mute, A-B loop and
+/// Equalizer after Next, large icons; File › Add location… and the row
+/// menu's Convert… hidden; the toolbar's Mute and the tree's item `row`
+/// (an id) selected.
+fn demo_custom(page: &mut CustomizePage, which: Which2, v: &mut PrefsValues, row: &str) {
+    use crate::ui::tools::{Tool, ToolbarConfig};
+    let mut c = ToolbarConfig::default();
+    c.items
+        .splice(5..5, [Tool::Mute, Tool::AbLoop, Tool::Equalizer]);
+    c.large = true;
+    v.settings.toolbar = c.to_settings();
+    v.settings.menus.hidden = vec!["file.add_location".into(), "row.convert".into()];
+    page.sync(v);
+    match which {
+        Which2::Toolbar => {
+            page.select(1, 5, v);
+            page.select(0, 0, v);
+        }
+        Which2::Menus => {
+            let exit = page
+                .rows()
+                .iter()
+                .position(|r| matches!(r, super::prefs_custom::TreeRow::Item(e) if e.id == row));
+            if let Some(i) = exit {
+                page.select(2, i, v);
+            }
+        }
+    }
 }
 
 /// Snapshot data of the ASIO variants (Faz 34): the demo devices and two demo
@@ -1951,7 +2101,10 @@ mod tests {
         // Every page but Library, Integrations, Keyboard Shortcuts and
         // Plugins is a form.
         for (p, name) in PAGES.iter().enumerate() {
-            let special = matches!(p, LIBRARY | INTEGRATIONS | SHORTCUTS | PLUGINS);
+            let special = matches!(
+                p,
+                TOOLBAR | MENUS | LIBRARY | INTEGRATIONS | SHORTCUTS | PLUGINS
+            );
             assert_eq!(form_rows(p).is_none(), special, "{name}");
         }
     }
@@ -1960,6 +2113,13 @@ mod tests {
     fn pages_are_found_by_name() {
         assert_eq!(page_index("General"), Some(GENERAL));
         assert_eq!(page_index("formatting"), Some(FORMATTING));
+        assert_eq!(page_index("Toolbar"), Some(TOOLBAR));
+        assert_eq!(page_index("menus"), Some(MENUS));
+        assert_eq!(
+            page_title(Lang::Tr, TOOLBAR),
+            "Ara\u{00E7} \u{00E7}ubu\u{011F}u"
+        );
+        assert_eq!(page_title(Lang::Tr, MENUS), "Men\u{00FC}ler");
         assert_eq!(PAGES[FORMATTING], "Formatting");
         assert_eq!(page_title(Lang::Tr, FORMATTING), "Bi\u{00E7}imlendirme");
         assert_eq!(page_index("dsp"), Some(DSP));
@@ -2047,6 +2207,10 @@ mod tests {
                 assert!(m(&stats, W_REGULAR) <= content.w, "{lang:?} at {s}");
                 let title = text_in(lang, "prefs.library.folders");
                 assert!(m(title, W_SEMIBOLD) <= content.w, "{lang:?} at {s}");
+                // Faz 41: the Toolbar and Menus pages.
+                if let Err(e) = super::super::prefs_custom::fits(&gfx, lang, s, content) {
+                    panic!("{e}");
+                }
             }
         }
     }

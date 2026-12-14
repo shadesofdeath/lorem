@@ -5,6 +5,7 @@
 
 use super::commands::{Chord, Cmd, KeyMap};
 use super::loader::{AddMode, Loaded};
+use super::menu_custom;
 use super::menus::{self, MenuEnv};
 use super::model::{Model, PlayStatus};
 use super::playback::{self, Rng};
@@ -18,16 +19,16 @@ use crate::sys::window::{CursorKind, Mods, MouseButton};
 use crate::t;
 use crate::ui::draw::{font, W_REGULAR};
 use crate::ui::frame::{self, Frame};
-use crate::ui::hit::{Button, Hit, BUTTONS};
+use crate::ui::hit::Hit;
 use crate::ui::hittest::{hit_test, scroll_thumb};
 use crate::ui::layout;
 use crate::ui::layout_a;
 use crate::ui::layout_b;
 use crate::ui::layout_c::{self, Panel};
 use crate::ui::menu::{self, Anchor, Menu, Outcome, Stack};
-use crate::ui::paint::button_enabled;
 use crate::ui::state::{LayoutKind, Pane, UiState};
 use crate::ui::theme::ThemeMode;
+use crate::ui::tools::Tool;
 use crate::ui::widgets::{listview, menubar, props};
 
 mod artist_radio;
@@ -104,16 +105,6 @@ const VK_DOWN: u32 = 0x28;
 const VK_APPS: u32 = 0x5D;
 const VK_F4: u32 = 0x73;
 const VK_F10: u32 = 0x79;
-
-/// Commands of the six toolbar buttons.
-pub const BUTTON_CMDS: [Cmd; 6] = [
-    Cmd::Stop,
-    Cmd::Play,
-    Cmd::Pause,
-    Cmd::Previous,
-    Cmd::Next,
-    Cmd::Random,
-];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MenuSource {
@@ -449,6 +440,10 @@ pub struct Controller {
     plugins: plugins::Plugins,
     /// The visualization panels' refresh timer (Faz 32).
     vis_timer: vis::VisTimer,
+    /// `[menus] hidden` (Faz 41): ids of the menu items left out.
+    pub menu_hidden: Vec<String>,
+    /// The volume before Mute (Faz 41), given back by the next Mute.
+    pre_mute_db: Option<f32>,
 }
 
 fn default_clock() -> u64 {
@@ -517,6 +512,8 @@ impl Controller {
             radio_favs: Vec::new(),
             plugins: plugins::Plugins::default(),
             vis_timer: vis::VisTimer::default(),
+            menu_hidden: Vec::new(),
+            pre_mute_db: None,
         };
         c.ensure_playlist_ids();
         c
@@ -588,6 +585,21 @@ impl Controller {
 
     fn dirty_toolbar(&mut self) {
         self.dirty(self.f.chrome.toolbar);
+    }
+
+    /// The volume changed: a Mute button on the toolbar shows it (Faz 41).
+    fn dirty_mute(&mut self) {
+        let t = &self.f.toolbar;
+        let rects: Vec<Rect> = t
+            .buttons
+            .iter()
+            .zip(&t.tools)
+            .filter(|(_, tool)| **tool == Tool::Mute)
+            .map(|(r, _)| *r)
+            .collect();
+        for r in rects {
+            self.dirty(r);
+        }
     }
 
     fn dirty_menubar(&mut self) {
@@ -751,17 +763,7 @@ impl Controller {
                 Some(t!("controller.volume_dop").to_string())
             }
             Hit::Volume | Hit::VolumeIcon => Some(volume_tooltip(self.m.volume_db)),
-            Hit::Button(i) => BUTTONS.get(i).map(|b| {
-                match b {
-                    Button::Stop => t!("controller.tip_stop"),
-                    Button::Play => t!("controller.tip_play"),
-                    Button::Pause => t!("controller.tip_pause"),
-                    Button::Previous => t!("controller.tip_previous"),
-                    Button::Next => t!("controller.tip_next"),
-                    Button::Random => t!("controller.tip_random"),
-                }
-                .to_string()
-            }),
+            Hit::Button(i) => self.button_tooltip(i),
             Hit::Props => self.props_tip.clone(),
             _ => None,
         }
@@ -888,6 +890,7 @@ impl Controller {
         if playback::set_volume_db(&mut self.m, db) {
             self.player.set_volume(self.m.engine_volume_db());
             self.dirty(self.f.toolbar.volume);
+            self.dirty_mute();
             if self.tooltip_on || self.drag == Drag::Volume {
                 self.show_tooltip(Hit::Volume);
             }
@@ -1101,7 +1104,7 @@ impl Controller {
                 self.drag = Drag::MenuPress;
             }
             Hit::Button(i) => {
-                if button_enabled(&self.m).get(i).copied().unwrap_or(false) {
+                if self.button_cmd(i).is_some() {
                     self.u.pressed = Hit::Button(i);
                     self.u.hover = Hit::Button(i);
                     self.drag = Drag::Button(i);
@@ -1356,8 +1359,8 @@ impl Controller {
             Drag::Button(i) => {
                 self.u.pressed = Hit::None;
                 self.dirty_hit(Hit::Button(i));
-                if h == Hit::Button(i) && button_enabled(&self.m).get(i).copied().unwrap_or(false) {
-                    if let Some(&cmd) = BUTTON_CMDS.get(i) {
+                if h == Hit::Button(i) {
+                    if let Some(cmd) = self.button_cmd(i) {
                         self.exec(gfx, cmd);
                     }
                 }
@@ -1687,6 +1690,7 @@ impl Controller {
             return;
         };
         let menu = menus::menubar(i, &self.menu_env());
+        let menu = menu_custom::apply(menu, menu_custom::Which::Bar(i), &self.menu_hidden);
         let menu = self.with_custom_commands(menu, MenuSource::MenuBar(i));
         self.open_menu(
             gfx,
@@ -1714,6 +1718,7 @@ impl Controller {
         let (source, menu) = match h {
             Hit::Row(_) | Hit::GroupHeader(_) | Hit::ListEmpty => {
                 let menu = menus::row_context(&self.menu_env());
+                let menu = menu_custom::apply(menu, menu_custom::Which::Row, &self.menu_hidden);
                 (
                     MenuSource::Row,
                     self.with_custom_commands(menu, MenuSource::Row),
@@ -2206,10 +2211,8 @@ impl Controller {
         }
         match vk {
             VK_SPACE | VK_RETURN => {
-                if button_enabled(&self.m).get(b).copied().unwrap_or(false) {
-                    if let Some(&cmd) = BUTTON_CMDS.get(b) {
-                        self.exec(gfx, cmd);
-                    }
+                if let Some(cmd) = self.button_cmd(b) {
+                    self.exec(gfx, cmd);
                 }
                 true
             }
@@ -2226,15 +2229,71 @@ impl Controller {
     }
 
     fn next_enabled_button(&self, from: i32, dir: i32) -> Option<usize> {
-        let en = button_enabled(&self.m);
+        let n = self.f.toolbar.tools.len() as i32;
         let mut i = from + dir;
-        while (0..6).contains(&i) {
-            if en.get(i as usize).copied().unwrap_or(false) {
+        while (0..n).contains(&i) {
+            if self.button_cmd(i as usize).is_some() {
                 return Some(i as usize);
             }
             i += dir;
         }
         None
+    }
+
+    /// The command toolbar button `i` runs now, if it can be used (Faz 41).
+    fn button_cmd(&self, i: usize) -> Option<Cmd> {
+        let tool = *self.f.toolbar.tools.get(i)?;
+        if !tool.enabled(&self.m) {
+            return None;
+        }
+        tool.cmd(&self.m)
+    }
+
+    /// A toolbar button's tooltip: its name and the shortcut of the command
+    /// it runs, as the menus show it (`Pause (Space)`).
+    fn button_tooltip(&self, i: usize) -> Option<String> {
+        let tool = *self.f.toolbar.tools.get(i)?;
+        let name = match tool {
+            Tool::OrderCycle => t!("tools.order_cycle_tip", order = self.m.order.label()),
+            _ => tool.label().to_string(),
+        };
+        let key = tool
+            .cmd(&self.m)
+            .map(|c| self.keys.label_for(c))
+            .unwrap_or_default();
+        Some(if key.is_empty() {
+            name
+        } else {
+            format!("{name} ({key})")
+        })
+    }
+
+    /// The toolbar's items, size or visibility changed (Faz 41): the layout
+    /// follows and the keyboard focus leaves its buttons.
+    pub fn toolbar_changed(&mut self, gfx: &Gfx) {
+        self.u.focused_button = None;
+        self.relayout(gfx);
+        if self.f.toolbar.combo.w == 0 {
+            self.u.combo_focused = false;
+        }
+        self.fx.art = true;
+        self.redraw_all();
+    }
+
+    /// Mute: the volume to silence, or back to where it was (Faz 41).
+    fn toggle_mute(&mut self) {
+        let db = if self.m.volume_db == f32::NEG_INFINITY {
+            self.pre_mute_db.take().unwrap_or(UNMUTE_DB)
+        } else {
+            self.pre_mute_db = Some(self.m.volume_db);
+            f32::NEG_INFINITY
+        };
+        if playback::set_volume_db(&mut self.m, db) {
+            self.player.set_volume(self.m.engine_volume_db());
+            self.dirty(self.f.toolbar.volume);
+            self.dirty(self.f.toolbar.volume_icon);
+            self.dirty_mute();
+        }
     }
 
     fn combo_key(&mut self, gfx: &Gfx, vk: u32, mods: Mods) -> bool {
@@ -2267,21 +2326,23 @@ impl Controller {
     /// library panel's search box and tree, and the filter panel's search box and
     /// lists, come after the combo when they show.
     fn cycle_focus(&mut self, back: bool) {
-        const COMBO: usize = 6;
-        const SEARCH: usize = 7;
-        const TREE: usize = 8;
-        const FILTER: usize = 9;
-        const FILTER_SEARCH: usize = 10;
-        const GRID: usize = 11;
-        let en = button_enabled(&self.m);
-        let buttons: Vec<usize> = (0..6)
-            .filter(|&i| en.get(i).copied().unwrap_or(false))
+        // Above any toolbar button index (Faz 41: the buttons are configured).
+        const COMBO: usize = 1 << 16;
+        const SEARCH: usize = COMBO + 1;
+        const TREE: usize = COMBO + 2;
+        const FILTER: usize = COMBO + 3;
+        const FILTER_SEARCH: usize = COMBO + 4;
+        const GRID: usize = COMBO + 5;
+        let buttons: Vec<usize> = (0..self.f.toolbar.tools.len())
+            .filter(|&i| self.button_cmd(i).is_some())
             .collect();
         // Stops: None = list, Some(i) = button i, then the combo; in layout B the
         // search box and the tree follow (screen order, wrapping to the list).
         let mut stops: Vec<Option<usize>> = vec![None];
         stops.extend(buttons.into_iter().map(Some));
-        stops.push(Some(COMBO));
+        if self.f.toolbar.combo.w > 0 {
+            stops.push(Some(COMBO));
+        }
         let b = self.f.tree().is_some();
         if b {
             stops.extend([Some(SEARCH), Some(TREE)]);
@@ -2346,9 +2407,16 @@ impl Controller {
     }
 
     /// Shift+Tab in the search box: the order combo takes the focus.
+    /// Without the combo on the toolbar (Faz 41) the last button takes it,
+    /// without one the list.
     pub fn focus_combo(&mut self) {
-        self.u.focused_button = None;
-        self.u.combo_focused = true;
+        if self.f.toolbar.combo.w > 0 {
+            self.u.focused_button = None;
+            self.u.combo_focused = true;
+        } else {
+            let n = self.f.toolbar.tools.len() as i32;
+            self.u.focused_button = self.next_enabled_button(n, -1);
+        }
         if self.u.search_focused {
             self.u.search_focused = false;
             self.fx.search_focus = Some(false);
@@ -2869,6 +2937,15 @@ impl Controller {
 
     /// Executes a command; platform commands are passed to the window layer.
     pub fn exec(&mut self, gfx: &Gfx, cmd: Cmd) {
+        self.exec_cmd(gfx, cmd);
+        // Buttons that show a state (Mute, A-B loop, …) or depend on the
+        // playlists follow any command (Faz 41; not with the default toolbar).
+        if self.f.toolbar.tools.iter().any(|t| !in_default_toolbar(*t)) {
+            self.dirty_toolbar();
+        }
+    }
+
+    fn exec_cmd(&mut self, gfx: &Gfx, cmd: Cmd) {
         match cmd {
             Cmd::Play => self.transport(gfx, |m, _| playback::play(m)),
             Cmd::Pause => self.transport(gfx, |m, _| playback::pause(m)),
@@ -2978,6 +3055,12 @@ impl Controller {
                 self.fx.art = true;
                 self.dirty(self.f.toolbar.seek);
             }
+            Cmd::Mute => self.toggle_mute(),
+            Cmd::ToolbarVisible => {
+                self.u.toolbar_visible = !self.u.toolbar_visible;
+                self.toolbar_changed(gfx);
+                self.fx.save_state = true;
+            }
             Cmd::StatusBar => {
                 self.u.status_visible = !self.u.status_visible;
                 self.u.a.status_visible = self.u.status_visible;
@@ -3072,6 +3155,28 @@ impl Controller {
     pub fn command_tab(&self) -> usize {
         self.context_tab.unwrap_or(self.m.active)
     }
+}
+
+/// Volume after Mute when the volume before it is not known (Faz 41).
+const UNMUTE_DB: f32 = -20.0;
+
+/// Items of the default toolbar: their state follows playback, which
+/// repaints the toolbar already (the others may change with any command).
+fn in_default_toolbar(t: Tool) -> bool {
+    matches!(
+        t,
+        Tool::Stop
+            | Tool::Play
+            | Tool::Pause
+            | Tool::Previous
+            | Tool::Next
+            | Tool::Random
+            | Tool::Order
+            | Tool::Seekbar
+            | Tool::Volume
+            | Tool::Separator
+            | Tool::Spacer
+    )
 }
 
 /// Menu bar item whose mnemonic is `c`.

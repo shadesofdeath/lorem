@@ -349,6 +349,12 @@ pub struct Settings {
     /// `[plugins]` (Faz 30): custom commands, event hooks and plugin
     /// processes, written by hand; Preferences › Plugins shows them.
     pub plugins: crate::plugins::PluginsConfig,
+    /// `[toolbar]` (Faz 41): the toolbar's items, icon size and text labels;
+    /// only the header while they are the defaults.
+    pub toolbar: ToolbarSettings,
+    /// `[menus]` (Faz 41): menu items Preferences › Display › Menus hides;
+    /// only the header while none is hidden.
+    pub menus: MenuSettings,
 }
 
 /// `[general]`
@@ -943,6 +949,48 @@ pub struct TaggingSettings {
     pub quick: Vec<QuickTag>,
 }
 
+config_enum! {
+    /// `toolbar.icon_size` (Faz 41): 16 px icons in 24×22 buttons, or 24 px
+    /// icons in 32×30 buttons.
+    pub enum IconSize {
+        #[default]
+        Small = "small",
+        Large = "large",
+    }
+}
+
+impl IconSize {
+    fn is_small(&self) -> bool {
+        *self == IconSize::Small
+    }
+}
+
+/// `[toolbar]` (Faz 41). Every key is left out while it has its default:
+/// the §6.2 toolbar, small icons, no text labels.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolbarSettings {
+    /// The items in order (`crate::ui::tools::Tool` ids); `None`: the
+    /// default toolbar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "IconSize::is_small")]
+    pub icon_size: IconSize,
+    /// The buttons' names right of their icons.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub labels: bool,
+}
+
+/// `[menus]` (Faz 41).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MenuSettings {
+    /// Hidden menu items (`crate::app::menu_custom` ids: `file.add_location`,
+    /// `row.convert`); not written while empty. Their shortcuts still work.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
+}
+
 /// `[lyrics]`
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1169,6 +1217,13 @@ const PLUGINS: &str = "plugins";
 const TAGGING: &str = "tagging";
 const QUICK: &str = "quick";
 
+/// The `[toolbar]` and `[menus]` sections (Faz 41): their keys are absent by
+/// default, checked by [`fix_toolbar`] and [`fix_menus`].
+const TOOLBAR: &str = "toolbar";
+const TOOLBAR_KEYS: [&str; 3] = ["items", "icon_size", "labels"];
+const MENUS: &str = "menus";
+const HIDDEN: &str = "hidden";
+
 impl Settings {
     /// Reads `config.toml`; never fails.
     ///
@@ -1305,7 +1360,10 @@ impl Settings {
                 needs_write = true;
             }
             section.retain(|key, _| {
-                let known = defaults.contains_key(key) || (name == TAGGING && key == QUICK);
+                let known = defaults.contains_key(key)
+                    || (name == TAGGING && key == QUICK)
+                    || (name == TOOLBAR && TOOLBAR_KEYS.contains(&key))
+                    || (name == MENUS && key == HIDDEN);
                 if !known {
                     let setting = format!("{name}.{key}");
                     warnings.push(Warning::new(
@@ -1327,6 +1385,8 @@ impl Settings {
         fix_chain_presets(&mut doc, &mut warnings);
         fix_plugins(&mut doc, &mut warnings);
         fix_quick_tags(&mut doc, &mut warnings);
+        fix_toolbar(&mut doc, &mut warnings);
+        fix_menus(&mut doc, &mut warnings);
         file::drop_invalid::<Settings>(&mut doc, |section, key, value| {
             warnings.push(invalid_value(&schema, section, key, value));
         });
@@ -1832,6 +1892,155 @@ fn fix_quick_tags(doc: &mut Table, warnings: &mut Vec<Warning>) {
     });
 }
 
+/// `[toolbar]` (Faz 41): `items` a list of item ids (unknown ids and repeats
+/// of a single-use item dropped, one warning each; the default list itself
+/// is not kept, so it is not written back), `icon_size` small or large,
+/// `labels` true or false.
+fn fix_toolbar(doc: &mut Table, warnings: &mut Vec<Warning>) {
+    let Some(Value::Table(section)) = doc.get_mut(TOOLBAR) else {
+        return;
+    };
+    // Every key with a value of its type, for the warnings' wording.
+    let mut schema = Table::new();
+    if let Ok(Value::Table(keys)) = Value::try_from(ToolbarSettings {
+        items: Some(Vec::new()),
+        icon_size: IconSize::Large,
+        labels: true,
+    }) {
+        schema.insert(TOOLBAR.into(), Value::Table(keys));
+    }
+    if let Some(v) = section.get("icon_size") {
+        if v.as_str().and_then(IconSize::parse).is_none() {
+            warnings.push(invalid_value(&schema, TOOLBAR, Some("icon_size"), v));
+            section.remove("icon_size");
+        }
+    }
+    if let Some(v) = section.get("labels") {
+        if !v.is_bool() {
+            warnings.push(invalid_value(&schema, TOOLBAR, Some("labels"), v));
+            section.remove("labels");
+        }
+    }
+    let Some(value) = section.get_mut("items") else {
+        return;
+    };
+    let setting = format!("{TOOLBAR}.items");
+    let Value::Array(entries) = value else {
+        warnings.push(Warning::new(
+            "config_load.expected_list",
+            &[("setting", &setting)],
+        ));
+        section.remove("items");
+        return;
+    };
+    let mut seen: Vec<crate::ui::tools::Tool> = Vec::new();
+    let mut index = 0;
+    entries.retain(|entry| {
+        let name = format!("{setting}[{index}]");
+        index += 1;
+        let Some(id) = entry.as_str() else {
+            warnings.push(Warning::new(
+                "config_load.value_ignored",
+                &[("setting", &name)],
+            ));
+            return false;
+        };
+        let Some(tool) = crate::ui::tools::Tool::from_id(id) else {
+            warnings.push(Warning::new(
+                "config_load.unknown_item",
+                &[("setting", &setting), ("value", &id)],
+            ));
+            return false;
+        };
+        if !tool.repeatable() && seen.contains(&tool) {
+            warnings.push(Warning::new(
+                "config_load.duplicate_item",
+                &[("setting", &setting), ("value", &id)],
+            ));
+            return false;
+        }
+        seen.push(tool);
+        true
+    });
+    if seen == crate::ui::tools::DEFAULT_ITEMS {
+        section.remove("items");
+    }
+}
+
+/// `[menus]` (Faz 41): `hidden` a list of menu item ids; unknown ids, the
+/// items that cannot be hidden (Preferences…, View › Toolbar and
+/// Customize toolbar…) and repeats are dropped, one warning each, and a
+/// menu always keeps one item.
+fn fix_menus(doc: &mut Table, warnings: &mut Vec<Warning>) {
+    use crate::app::menu_custom;
+    let Some(Value::Table(section)) = doc.get_mut(MENUS) else {
+        return;
+    };
+    let setting = format!("{MENUS}.{HIDDEN}");
+    let Some(value) = section.get_mut(HIDDEN) else {
+        return;
+    };
+    let Value::Array(entries) = value else {
+        warnings.push(Warning::new(
+            "config_load.expected_list",
+            &[("setting", &setting)],
+        ));
+        section.remove(HIDDEN);
+        return;
+    };
+    let mut kept: Vec<&'static str> = Vec::new();
+    let mut index = 0;
+    entries.retain(|entry| {
+        let name = format!("{setting}[{index}]");
+        index += 1;
+        let Some(id) = entry.as_str() else {
+            warnings.push(Warning::new(
+                "config_load.value_ignored",
+                &[("setting", &name)],
+            ));
+            return false;
+        };
+        let Some(e) = menu_custom::entry(id) else {
+            warnings.push(Warning::new(
+                "config_load.unknown_item",
+                &[("setting", &setting), ("value", &id)],
+            ));
+            return false;
+        };
+        if e.protected {
+            warnings.push(Warning::new(
+                "config_load.protected_item",
+                &[("setting", &setting), ("value", &id)],
+            ));
+            return false;
+        }
+        if kept.contains(&e.id) {
+            warnings.push(Warning::new(
+                "config_load.duplicate_item",
+                &[("setting", &setting), ("value", &id)],
+            ));
+            return false;
+        }
+        kept.push(e.id);
+        true
+    });
+    // A menu with every item hidden keeps its last one.
+    for keep in menu_custom::emptied(&kept) {
+        entries.retain(|e| e.as_str().and_then(menu_custom::entry).map(|e| e.id) != Some(keep));
+        warnings.push(Warning::new(
+            "config_load.menu_kept",
+            &[("setting", &setting), ("value", &keep)],
+        ));
+    }
+    let ids: Vec<Value> = entries
+        .iter()
+        .filter_map(|e| e.as_str())
+        .filter_map(menu_custom::entry)
+        .map(|e| Value::String(e.id.to_string()))
+        .collect();
+    *entries = ids;
+}
+
 /// Whether a table deserializes as an entry of one `[plugins]` list.
 type EntryCheck = fn(Table) -> bool;
 
@@ -1998,7 +2207,7 @@ client_id = ""
 # "Ctrl+O" = "file.open"  … bütün komut kimlikleri; global = ["Ctrl+Alt+P:playback.playpause"]
 "##;
 
-    const SECTIONS: [&str; 14] = [
+    const SECTIONS: [&str; 16] = [
         "general",
         "display",
         "playback",
@@ -2013,6 +2222,8 @@ client_id = ""
         "discord",
         "shortcuts",
         "plugins",
+        "toolbar",
+        "menus",
     ];
 
     fn from_text(text: &str) -> LoadResult {
@@ -2048,7 +2259,7 @@ client_id = ""
 
     /// Keys added after README §17.1 by the user-requested phases (Faz 19–47):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 33] = [
+    const BEYOND_README: [(&str, &str); 35] = [
         // Faz 36: the window title, status bar, tray and mini player formats.
         (
             "year_album | folder\n",
@@ -2122,6 +2333,9 @@ client_id = ""
         ("vis_refresh_hz = 30\n", "key_notation = \"standard\"\n"),
         // Faz 46: peak tags from the true peak.
         ("rg_prevent_clipping = true\n", "rg_true_peak_tags = false\n"),
+        // Faz 41: the toolbar and the menus, the defaults (only the headers).
+        ("\n[plugins]\n", "\n[toolbar]\n"),
+        ("\n[toolbar]\n", "\n[menus]\n"),
     ];
 
     /// The README schema with the later keys in place.
@@ -2816,6 +3030,14 @@ client_id = ""
                 global: vec!["Ctrl+Alt+P:playback.playpause".to_owned()],
             },
             plugins: demo_plugins(),
+            toolbar: ToolbarSettings {
+                items: Some(vec!["play_pause".into(), "spacer".into(), "mute".into()]),
+                icon_size: IconSize::Large,
+                labels: true,
+            },
+            menus: MenuSettings {
+                hidden: vec!["file.exit".into(), "row.convert".into()],
+            },
         };
 
         s.save(&path).expect("save");
@@ -2845,6 +3067,8 @@ client_id = ""
             "kind = \"peak\"\nfreq_hz = 2950.0\ngain_db = -3.1\nq = 2.25\n",
             "\"Ctrl+O\" = \"file.open\"",
             "global = [\"Ctrl+Alt+P:playback.playpause\"]",
+            "[toolbar]\nitems = [\"play_pause\", \"spacer\", \"mute\"]\nicon_size = \"large\"\nlabels = true\n",
+            "[menus]\nhidden = [\"file.exit\", \"row.convert\"]\n",
         ] {
             assert!(text.contains(line), "{line:?} in\n{text}");
         }
@@ -2859,10 +3083,91 @@ client_id = ""
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("volume_db = -2.9\n"), "{text}");
         assert!(text.contains("[shortcuts]\nglobal = []"), "{text}");
-        assert!(text.ends_with("\n[plugins]\n"), "{text}");
+        // Faz 41: `[toolbar]` and `[menus]` without keys.
+        assert!(
+            text.ends_with("\n[plugins]\n\n[toolbar]\n\n[menus]\n"),
+            "{text}"
+        );
         let r = Settings::load(&path);
         assert_eq!(r.settings, Settings::default());
         assert!(r.warnings.is_empty() && !r.needs_write);
+    }
+
+    /// Faz 41: `[toolbar]` keeps the known items (case aside), drops unknown
+    /// ids, repeats of single-use items and bad values with a warning each;
+    /// the default list is not kept.
+    #[test]
+    fn toolbar_settings_are_checked() {
+        let r = from_text(
+            "[toolbar]\nitems = [\"Play\", \"separator\", \"bogus\", 7, \"play\", \
+             \"separator\", \"mute\"]\nicon_size = \"huge\"\nlabels = \"yes\"\n",
+        );
+        let t = &r.settings.toolbar;
+        assert_eq!(
+            t.items.as_deref(),
+            Some(&["Play", "separator", "separator", "mute"].map(String::from)[..])
+        );
+        assert_eq!(t.icon_size, IconSize::Small);
+        assert!(!t.labels);
+        let w = texts(&r);
+        assert_eq!(w.len(), 5, "{w:?}");
+        assert!(has_warning(&r, "toolbar.items", "bogus"), "{w:?}");
+        assert!(has_warning(&r, "", "toolbar.items[3]"), "{w:?}");
+        assert!(has_warning(&r, "", "toolbar.icon_size"), "{w:?}");
+        assert!(has_warning(&r, "", "toolbar.labels"), "{w:?}");
+        let cfg = crate::ui::tools::ToolbarConfig::from_settings(t);
+        use crate::ui::tools::Tool;
+        assert_eq!(
+            cfg.items,
+            [Tool::Play, Tool::Separator, Tool::Separator, Tool::Mute]
+        );
+        // The default list, written out by hand: not kept.
+        let ids: Vec<String> = crate::ui::tools::DEFAULT_ITEMS
+            .iter()
+            .map(|t| format!("\"{}\"", t.id()))
+            .collect();
+        let r = from_text(&format!(
+            "[toolbar]\nitems = [{}]\nicon_size = \"large\"\n",
+            ids.join(", ")
+        ));
+        assert!(r.warnings.is_empty(), "{:?}", texts(&r));
+        assert_eq!(r.settings.toolbar.items, None);
+        assert_eq!(r.settings.toolbar.icon_size, IconSize::Large);
+        // Not a list.
+        let r = from_text("[toolbar]\nitems = \"play\"\n");
+        assert_eq!(r.settings.toolbar, ToolbarSettings::default());
+        assert_eq!(r.warnings.len(), 1, "{:?}", texts(&r));
+        // An empty toolbar is allowed.
+        let r = from_text("[toolbar]\nitems = []\n");
+        assert!(r.warnings.is_empty());
+        assert_eq!(r.settings.toolbar.items, Some(Vec::new()));
+    }
+
+    /// Faz 41: `[menus] hidden` drops unknown ids, protected items and
+    /// repeats; a menu keeps its last item; ids are spelled as listed.
+    #[test]
+    fn hidden_menu_items_are_checked() {
+        let r = from_text(
+            "[menus]\nhidden = [\"File.Exit\", \"file.exit\", \"file.preferences\", \
+             \"nope\", \"help.check_updates\", \"help.about\", \"view.toolbar\"]\n",
+        );
+        let w = texts(&r);
+        assert_eq!(
+            r.settings.menus.hidden,
+            ["file.exit", "help.check_updates"],
+            "{w:?}"
+        );
+        assert_eq!(w.len(), 5, "{w:?}");
+        assert!(has_warning(&r, "", "nope"), "{w:?}");
+        assert!(has_warning(&r, "", "file.preferences"), "{w:?}");
+        assert!(has_warning(&r, "", "view.toolbar"), "{w:?}");
+        assert!(has_warning(&r, "", "help.about"), "{w:?}");
+        let r = from_text("[menus]\nhidden = \"file.exit\"\n");
+        assert!(r.settings.menus.hidden.is_empty());
+        assert_eq!(r.warnings.len(), 1);
+        let r = from_text("[menus]\nhidden = [\"row.convert\", \"edit.undo\"]\n");
+        assert!(r.warnings.is_empty(), "{:?}", texts(&r));
+        assert_eq!(r.settings.menus.hidden, ["row.convert", "edit.undo"]);
     }
 
     /// One entry of each plugin list, with an unknown spelling in each

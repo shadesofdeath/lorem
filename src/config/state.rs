@@ -466,6 +466,13 @@ pub struct ViewState {
     pub mini_player: bool,
     /// View › Album grid: the album grid in place of the playlist (Faz 35).
     pub album_grid: bool,
+    /// View › Toolbar (Faz 41): written only while the toolbar is hidden.
+    #[serde(skip_serializing_if = "is_true")]
+    pub toolbar: bool,
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 impl Default for ViewState {
@@ -478,6 +485,7 @@ impl Default for ViewState {
             waveform_seekbar: true,
             mini_player: false,
             album_grid: false,
+            toolbar: true,
         }
     }
 }
@@ -568,6 +576,7 @@ mod tests {
             waveform_seekbar: false,
             mini_player: true,
             album_grid: true,
+            toolbar: false,
         };
         s.mini_player.set_rect(Rect::new(1500, 900, 570, 176), 144);
         s.resume = ResumeState {

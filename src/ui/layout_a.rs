@@ -22,6 +22,8 @@ pub struct State {
     pub side_w: i32,
     pub art_h: i32,
     pub status_visible: bool,
+    /// Toolbar content height at 96 DPI; 0 while it is hidden (Faz 41).
+    pub toolbar: i32,
     pub scale: f32,
 }
 
@@ -31,6 +33,7 @@ impl Default for State {
             side_w: SIDE_DEFAULT,
             art_h: ART_DEFAULT,
             status_visible: true,
+            toolbar: crate::ui::layout::m::TOOLBAR_CONTENT_H,
             scale: 1.0,
         }
     }
@@ -67,7 +70,7 @@ pub fn side_width(w: i32, st: &State) -> i32 {
 
 pub fn compute(w: i32, h: i32, st: &State) -> Rects {
     let s = st.scale;
-    let c = chrome(w, h, s, st.status_visible);
+    let c = chrome(w, h, s, st.status_visible, st.toolbar);
     let body = c.body;
     let pad = px(PAD, s);
     let side_w = px(side_width(w, st), s);
