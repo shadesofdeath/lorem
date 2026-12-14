@@ -18,4 +18,5 @@ pub mod snapshot;
 pub mod state;
 pub mod theme;
 pub mod tokens;
+pub mod vis;
 pub mod widgets;

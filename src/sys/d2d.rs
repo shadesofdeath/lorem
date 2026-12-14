@@ -458,6 +458,13 @@ impl<'a> Canvas<'a> {
             .is_none_or(|rects| rects.iter().any(|x| x.intersects(&r)))
     }
 
+    /// Whether this paint reaches only the inside of `areas`: a window's update
+    /// region that lies within them (the visualization panels' ticks, Faz 32).
+    pub fn only_within(&self, areas: &[Rect]) -> bool {
+        self.region
+            .is_some_and(|rects| crate::geom::all_within(rects, areas))
+    }
+
     fn set_color(&self, c: Color) {
         // SAFETY: brush belongs to this render target.
         unsafe { self.brush.SetColor(&color_f(c)) }
@@ -747,6 +754,46 @@ impl<'a> Canvas<'a> {
                         cache.clear();
                     }
                     cache.insert(img.id, b.clone());
+                }
+                b
+            }
+        };
+        if let Some(bmp) = bmp {
+            self.draw_bitmap(bmp, dst);
+        }
+    }
+
+    /// Draws an image whose pixels change from paint to paint under one id (the
+    /// spectrogram): its device bitmap is refreshed in place while the size stays,
+    /// instead of a new cached bitmap every time.
+    pub fn image_fresh(&self, img: &PixelImage, dst: Rect) {
+        if img.w == 0 || img.h == 0 || dst.is_empty() {
+            return;
+        }
+        if img.data.len() < (img.w * img.h * 4) as usize {
+            return;
+        }
+        let cached = self.images.and_then(|c| c.borrow().get(&img.id).cloned());
+        let refreshed = cached.filter(|b| {
+            // SAFETY: the bitmap belongs to this target; the data holds w*h*4 bytes
+            // (checked above) with a stride of w*4 and outlives the call.
+            unsafe {
+                let size = b.GetPixelSize();
+                (size.width, size.height) == (img.w, img.h)
+                    && b.CopyFromMemory(
+                        None,
+                        img.data.as_ptr() as *const core::ffi::c_void,
+                        img.w * 4,
+                    )
+                    .is_ok()
+            }
+        });
+        let bmp = match refreshed {
+            Some(b) => Some(b),
+            None => {
+                let b = self.create_bitmap(img);
+                if let (Some(cache), Some(b)) = (self.images, b.as_ref()) {
+                    cache.borrow_mut().insert(img.id, b.clone());
                 }
                 b
             }

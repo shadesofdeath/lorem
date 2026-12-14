@@ -46,6 +46,9 @@ pub struct SnapshotOpts {
     /// `--plugins`: the demo `[plugins]` custom commands are in the menus
     /// (Faz 30).
     pub plugins: bool,
+    /// `--custom lt,lb,rt,rb[,density]`: the custom layout's panels by place
+    /// (`-` for none; Faz 32's visualization snapshots).
+    pub custom: Option<crate::ui::layout_c::Spec>,
 }
 
 impl Default for SnapshotOpts {
@@ -77,8 +80,36 @@ impl Default for SnapshotOpts {
             waveform: false,
             chapters: false,
             plugins: false,
+            custom: None,
         }
     }
+}
+
+/// `lt,lb,rt,rb[,density]` panel keys of the custom layout (`-` for none).
+pub fn parse_custom(s: &str) -> Option<crate::ui::layout_c::Spec> {
+    use crate::ui::layout_c::{Density, Panel, Spec};
+    let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+    if parts.len() < 4 || parts.len() > 5 {
+        return None;
+    }
+    let mut place = [None; 4];
+    for (p, v) in place.iter_mut().zip(&parts) {
+        if *v != "-" {
+            *p = Some(Panel::parse(v)?);
+        }
+    }
+    let density = match parts.get(4) {
+        Some(d) => Density::parse(d)?,
+        None => Density::Detailed,
+    };
+    Some(
+        Spec {
+            left: [place[0], place[1]],
+            right: [place[2], place[3]],
+            density,
+        }
+        .normalized(),
+    )
 }
 
 /// Remote/one-shot commands forwarded to the running instance (§16).
@@ -199,7 +230,7 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Args {
             "--layout" | "--theme" | "--scale" | "--size" | "--state" | "--tab" | "--select"
             | "--focus" | "--pane" | "--hover" | "--press" | "--menu" | "--dialog" | "--lang"
             | "--side-width" | "--art-height" | "--lib-width" | "--right-width"
-            | "--tree-filter" | "--tree-view" => {
+            | "--tree-filter" | "--tree-view" | "--custom" => {
                 let v = value(&mut i).unwrap_or_default();
                 let s = snap.get_or_insert_with(SnapshotOpts::default);
                 let ok = match lower.as_str() {
@@ -270,6 +301,7 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Args {
                     "--tree-view" => crate::library::tree::View::parse(&v)
                         .map(|t| s.tree_view = Some(t))
                         .is_some(),
+                    "--custom" => parse_custom(&v).map(|c| s.custom = Some(c)).is_some(),
                     _ => false,
                 };
                 if !ok {
@@ -355,6 +387,21 @@ mod tests {
         assert_eq!(s.hover, Some((10, 20)));
         assert_eq!(s.menu, Some(MenuSpec::Context(100, 200)));
         assert!(a.errors.is_empty(), "{:?}", a.errors);
+        // Faz 32: the custom layout's panels.
+        use crate::ui::layout_c::{Density, Panel};
+        let a =
+            p("--snapshot out.png --layout c --custom spectrum,-,peak_meter,oscilloscope,compact");
+        let c = a.snapshot.and_then(|s| s.custom).expect("custom");
+        assert_eq!(c.left, [Some(Panel::Spectrum), None]);
+        assert_eq!(c.right, [Some(Panel::PeakMeter), Some(Panel::Oscilloscope)]);
+        assert_eq!(c.density, Density::Compact);
+        assert_eq!(
+            parse_custom("art,art,-,-").map(|c| c.left),
+            Some([Some(Panel::Art), None])
+        );
+        assert!(parse_custom("spectrum,-,-").is_none());
+        assert!(parse_custom("bogus,-,-,-").is_none());
+        assert_eq!(p("--custom x").errors.len(), 1);
     }
 
     #[test]

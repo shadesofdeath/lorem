@@ -144,6 +144,8 @@ pub struct UiState {
     pub thumbs: Vec<(u64, PixelImage)>,
     /// The lyrics panel (§13.4; layout B's right pane, layout A's window).
     pub lyrics: crate::ui::lyrics::LyricsPanel,
+    /// The visualization panels of the custom layout (Faz 32).
+    pub vis: crate::ui::vis::VisState,
 }
 
 /// Cover thumbnails kept for layout B group headers.
@@ -200,6 +202,7 @@ impl UiState {
             native_search: false,
             thumbs: Vec::new(),
             lyrics: crate::ui::lyrics::LyricsPanel::default(),
+            vis: crate::ui::vis::VisState::default(),
         }
     }
 
@@ -328,7 +331,7 @@ impl UiState {
             LayoutKind::Advanced => match p {
                 Panel::Library | Panel::Art => true,
                 Panel::Lyrics => self.b.lyrics_visible,
-                Panel::Properties => false,
+                _ => false,
             },
             LayoutKind::Custom => self.c.shows(p),
         }

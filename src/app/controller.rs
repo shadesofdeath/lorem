@@ -43,6 +43,7 @@ mod sleep;
 mod tags;
 mod transfer;
 mod tree;
+mod vis;
 pub use artist_radio::APP_ARTIST_RADIO;
 pub use chapters::APP_CHAPTERS;
 pub use edit::{min_col_width, MIN_COL_W};
@@ -54,6 +55,7 @@ pub use sleep::{fade_gain_db, SLEEP_FADE_MS, SLEEP_FLOOR_DB, SLEEP_MINUTES};
 pub use tags::{taggable, QUEUED};
 pub use transfer::{ClipData, PasteData};
 pub use tree::{library_order, TreeAction, LIBRARY_SELECTION};
+pub use vis::{interval_ms as vis_interval_ms, TIMER_VIS};
 
 pub const TIMER_MENU: usize = 1;
 pub const TIMER_TOOLTIP: usize = 2;
@@ -118,6 +120,8 @@ pub enum MenuSource {
     Search,
     /// The lyrics panel (layout B) or Lyrics window (layout A).
     Lyrics,
+    /// A visualization panel of the custom layout (Faz 32).
+    Vis(crate::ui::vis::VisKind),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -371,6 +375,8 @@ pub struct Controller {
     pub radio_favs: Vec<crate::radio::browser::Station>,
     /// Custom commands and the watch that finds player events (Faz 30).
     plugins: plugins::Plugins,
+    /// The visualization panels' refresh timer (Faz 32).
+    vis_timer: vis::VisTimer,
 }
 
 fn default_clock() -> u64 {
@@ -427,6 +433,7 @@ impl Controller {
             lyr: lyrics::LyricsTrack::default(),
             radio_favs: Vec::new(),
             plugins: plugins::Plugins::default(),
+            vis_timer: vis::VisTimer::default(),
         };
         c.ensure_playlist_ids();
         c
@@ -437,6 +444,7 @@ impl Controller {
             self.sync_lyrics();
         }
         self.watch_plugins();
+        self.sync_vis();
         std::mem::take(&mut self.fx)
     }
 
@@ -961,7 +969,9 @@ impl Controller {
             | Hit::ScrollTrack
             | Hit::Tab(_)
             | Hit::TabStrip => Some(Pane::List),
-            Hit::Art | Hit::Props | Hit::Lyrics | Hit::LyricsLine(_) => Some(Pane::Side),
+            Hit::Art | Hit::Props | Hit::Lyrics | Hit::LyricsLine(_) | Hit::Vis(_) => {
+                Some(Pane::Side)
+            }
             Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty | Hit::Search => Some(Pane::Tree),
             _ => None,
         }
@@ -1377,6 +1387,7 @@ impl Controller {
             TIMER_POSITION => self.tick_position(),
             TIMER_SLEEP => self.sleep_tick(gfx),
             TIMER_LYRICS => self.lyrics_timer_fired(),
+            TIMER_VIS => self.vis_tick(),
             TIMER_DRAG_SCROLL => self.drag_scroll_tick(gfx),
             TIMER_AUTOSAVE => {
                 self.fx.timers.push((TIMER_AUTOSAVE, None));
@@ -1614,6 +1625,7 @@ impl Controller {
             Hit::Lyrics | Hit::LyricsLine(_) => {
                 (MenuSource::Lyrics, menus::lyrics_context(&self.menu_env()))
             }
+            Hit::Vis(k) => (MenuSource::Vis(k), menus::vis_context(k, &self.u.vis.opts)),
             _ => return,
         };
         self.open_menu(gfx, source, menu, Anchor::At(x, y), keyboard);
@@ -2736,6 +2748,7 @@ impl Controller {
                     self.fx.save_state = true;
                 }
             }
+            Cmd::Vis(v) => self.exec_vis(v),
             _ => {
                 if self.exec_lyrics(cmd) {
                     return;

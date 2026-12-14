@@ -177,9 +177,36 @@ pub fn pxf(v: f32, scale: f32) -> i32 {
     (v * scale).round() as i32
 }
 
+/// Whether there are `rects` and each lies wholly inside one of `areas` (empty
+/// areas hold nothing).
+pub fn all_within(rects: &[Rect], areas: &[Rect]) -> bool {
+    !rects.is_empty()
+        && rects
+            .iter()
+            .all(|r| areas.iter().any(|a| !a.is_empty() && a.intersect(r) == *r))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rects_within_areas() {
+        let areas = [Rect::new(0, 0, 100, 100), Rect::new(200, 0, 50, 50)];
+        assert!(all_within(&[Rect::new(10, 10, 20, 20)], &areas));
+        assert!(all_within(
+            &[Rect::new(0, 0, 100, 100), Rect::new(210, 10, 5, 5)],
+            &areas
+        ));
+        // Across two areas, outside, or nothing at all.
+        assert!(!all_within(&[Rect::new(90, 0, 120, 10)], &areas));
+        assert!(!all_within(
+            &[Rect::new(10, 10, 20, 20), Rect::new(150, 0, 5, 5)],
+            &areas
+        ));
+        assert!(!all_within(&[], &areas));
+        assert!(!all_within(&[Rect::new(0, 0, 0, 0)], &[Rect::ZERO]));
+    }
 
     #[test]
     fn rect_basics() {

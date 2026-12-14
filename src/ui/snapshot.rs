@@ -30,6 +30,9 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
     let mut u = UiState::new(theme, SystemTheme::default());
     u.layout = o.layout;
     u.set_scale(o.scale);
+    if let Some(spec) = o.custom {
+        u.c.spec = spec;
+    }
     if let Some(w) = o.side_w {
         u.a.side_w = w;
     }
@@ -88,6 +91,12 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
     let f = compute_frame(gfx, &m, &u, w, h);
     u.art = art_image(gfx, &m, &f);
     fill_thumbs(gfx, &m, &mut u);
+    if let (true, Some(r)) = (o.fixture, &f.c) {
+        // Faz 32: the visualization panels show the synthetic signal.
+        let shown = super::vis::Shown::of(r, u.scale);
+        let ms = m.now.as_ref().map_or(0, |n| n.position_ms);
+        super::vis::prime(&mut u.vis, &shown, m.status != PlayStatus::Stopped, ms);
+    }
     if o.fixture {
         let view =
             f.b.as_ref()
@@ -1751,6 +1760,59 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "b-light-context-tree-plugins",
         "--layout b --theme light --plugins --menu context@100,192",
+    ),
+    // Faz 32: the visualization panels of the custom layout.
+    (
+        "c-light-vis-all",
+        "--layout c --theme light --state playing --custom spectrum,peak_meter,spectrogram,oscilloscope",
+    ),
+    (
+        "c-dark-vis-all",
+        "--layout c --theme dark --state playing --custom spectrum,peak_meter,spectrogram,oscilloscope",
+    ),
+    (
+        "c-light-vis-paused",
+        "--layout c --theme light --state paused --custom spectrum,peak_meter,spectrogram,oscilloscope",
+    ),
+    (
+        "c-dark-vis-stopped",
+        "--layout c --theme dark --state stopped --custom spectrum,peak_meter,spectrogram,oscilloscope",
+    ),
+    (
+        "c-light-vis-tr",
+        "--layout c --theme light --lang tr --state playing --custom library,peak_meter,art,spectrum",
+    ),
+    (
+        "c-dark-vis-tr-stopped",
+        "--layout c --theme dark --lang tr --state stopped --custom spectrum,peak_meter,spectrogram,oscilloscope",
+    ),
+    (
+        "c-dark-vis-scale-1.5",
+        "--layout c --theme dark --state playing --scale 1.5 --size 1920x1154 --custom spectrum,peak_meter,spectrogram,oscilloscope",
+    ),
+    (
+        "c-light-vis-scale-1.5",
+        "--layout c --theme light --state playing --scale 1.5 --size 1920x1154 --custom oscilloscope,spectrogram,peak_meter,spectrum",
+    ),
+    (
+        "c-light-vis-small",
+        "--layout c --theme light --state playing --size 800x340 --custom spectrum,peak_meter,spectrogram,oscilloscope",
+    ),
+    (
+        "c-dark-vis-small",
+        "--layout c --theme dark --state playing --size 800x340 --custom oscilloscope,spectrogram,peak_meter,spectrum",
+    ),
+    (
+        "c-light-vis-alone",
+        "--layout c --theme light --state playing --custom -,spectrum,-,spectrogram",
+    ),
+    (
+        "c-light-vis-menu-spectrum",
+        "--layout c --theme light --state playing --custom spectrum,peak_meter,spectrogram,oscilloscope --menu context@120,200",
+    ),
+    (
+        "c-dark-vis-menu-scope-tr",
+        "--layout c --theme dark --lang tr --state playing --custom spectrum,peak_meter,spectrogram,oscilloscope --menu context@1130,500",
     ),
 ];
 

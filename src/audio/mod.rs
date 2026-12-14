@@ -9,4 +9,5 @@ pub mod fixtures_mf;
 pub mod output;
 pub mod replaygain;
 pub mod ring;
+pub mod tap;
 pub mod waveform;

@@ -185,6 +185,45 @@ config_enum! {
     }
 }
 
+/// `display.vis_refresh_hz` (Faz 32): redraws per second of the visualization
+/// panels while they play, 30 or 60 (any other number is an invalid value).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub enum VisRefresh {
+    #[default]
+    Hz30,
+    Hz60,
+}
+
+impl VisRefresh {
+    pub const ALL: &'static [VisRefresh] = &[VisRefresh::Hz30, VisRefresh::Hz60];
+
+    pub fn hz(self) -> u32 {
+        match self {
+            VisRefresh::Hz30 => 30,
+            VisRefresh::Hz60 => 60,
+        }
+    }
+}
+
+impl TryFrom<u32> for VisRefresh {
+    type Error = String;
+
+    fn try_from(hz: u32) -> Result<VisRefresh, String> {
+        VisRefresh::ALL
+            .iter()
+            .copied()
+            .find(|r| r.hz() == hz)
+            .ok_or_else(|| format!("{hz}: 30 or 60"))
+    }
+}
+
+impl From<VisRefresh> for u32 {
+    fn from(r: VisRefresh) -> u32 {
+        r.hz()
+    }
+}
+
 config_enum! {
     /// `display.tree_view`: grouping of the library tree (layout B).
     pub enum TreeView {
@@ -292,6 +331,8 @@ pub struct DisplaySettings {
     pub lyrics_font: LyricsFont,
     pub lyrics_align: LyricsAlign,
     pub tree_view: TreeView,
+    /// Visualization panels' redraws per second (Faz 32).
+    pub vis_refresh_hz: VisRefresh,
 }
 
 impl Default for DisplaySettings {
@@ -302,6 +343,7 @@ impl Default for DisplaySettings {
             lyrics_font: LyricsFont::Medium,
             lyrics_align: LyricsAlign::Left,
             tree_view: TreeView::ArtistAlbum,
+            vis_refresh_hz: VisRefresh::Hz30,
         }
     }
 }
@@ -1391,7 +1433,7 @@ client_id = ""
 
     /// Keys added after README §17.1 by the user-requested phases (Faz 19–31):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 9] = [
+    const BEYOND_README: [(&str, &str); 10] = [
         ("buffer_ms = 100\n", "dsd_output = \"pcm\"\n"),
         // Faz 26: parametric equalizer and crossfeed.
         ("eq_preamp_db = 0.0\n", "peq_enabled = false\n"),
@@ -1406,6 +1448,11 @@ client_id = ""
         ("crossfeed_cutoff_hz = 700.0\n", "crossfeed_feed_db = 4.5\n"),
         // Faz 30: the plugin lists, empty by default (only the header).
         ("playback.playpause\"]\n", "\n[plugins]\n"),
+        // Faz 32: the visualization panels' refresh rate.
+        (
+            "tree_view = \"artist_album\"   # artist_album | genre_artist_album | year_album | folder\n",
+            "vis_refresh_hz = 30\n",
+        ),
     ];
 
     /// The README schema with the later keys in place.
@@ -1416,6 +1463,30 @@ client_id = ""
             s = s.replacen(after, &format!("{after}{line}"), 1);
         }
         s
+    }
+
+    /// Faz 32: `display.vis_refresh_hz` takes 30 or 60; anything else is an
+    /// invalid value and the default stays.
+    #[test]
+    fn vis_refresh_is_read_and_checked() {
+        let r = from_text("[display]\nvis_refresh_hz = 60\n");
+        assert_eq!(r.settings.display.vis_refresh_hz, VisRefresh::Hz60);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        for bad in ["45", "0", "-30", "\"60\"", "60.0"] {
+            let r = from_text(&format!("[display]\nvis_refresh_hz = {bad}\n"));
+            assert_eq!(r.settings.display.vis_refresh_hz, VisRefresh::Hz30, "{bad}");
+            assert!(
+                texts(&r)
+                    .iter()
+                    .any(|w| w.contains("display.vis_refresh_hz")),
+                "{bad}: {:?}",
+                texts(&r)
+            );
+        }
+        let text = toml::to_string(&Settings::default()).expect("serialize");
+        assert!(text.contains("vis_refresh_hz = 30"), "{text}");
+        assert_eq!(VisRefresh::try_from(60), Ok(VisRefresh::Hz60));
+        assert_eq!(u32::from(VisRefresh::Hz60), 60);
     }
 
     #[test]
@@ -1599,6 +1670,7 @@ client_id = ""
                 lyrics_font: LyricsFont::Large,
                 lyrics_align: LyricsAlign::Center,
                 tree_view: TreeView::GenreArtistAlbum,
+                vis_refresh_hz: VisRefresh::Hz60,
             },
             playback: PlaybackSettings {
                 order: PlaybackOrder::RepeatTrack,

@@ -2243,6 +2243,9 @@ impl Gui {
         if let Some(p) = &mut self.presence {
             p.update(&self.ctl.m);
         }
+        // The visualization timer runs only while the window is on screen.
+        self.ctl
+            .set_window_shown(self.main.is_visible() && !self.main.is_minimized());
         let fx: Effects = self.ctl.take_effects();
         if fx.relayout {
             self.update_grip();

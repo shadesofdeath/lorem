@@ -205,6 +205,31 @@ fn custom_playlist_only(c: &mut Controller, g: &Gfx) {
     c.take_effects();
 }
 
+/// Faz 32: the visualization panels with other options (their context menus):
+/// 64 bars without held peaks, a 90 dB meter, a 120 dB spectrogram, the
+/// oscilloscope's left and right over 40 ms.
+fn vis_options(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::vis::{VisCmd, VisKind};
+    for cmd in [
+        VisCmd::Bars(64),
+        VisCmd::SpectrumPeaks,
+        VisCmd::Range(VisKind::PeakMeter, 90),
+        VisCmd::Range(VisKind::Spectrogram, 120),
+        VisCmd::ScopeStereo(true),
+        VisCmd::ScopeSpan(40),
+    ] {
+        c.exec(g, Cmd::Vis(cmd));
+    }
+    c.prime_vis();
+    c.take_effects();
+}
+
+/// Faz 32: a DSD stream sent as DoP: the panels' note.
+fn vis_dop(c: &mut Controller, _g: &Gfx) {
+    c.u.vis.reset();
+    c.u.vis.mode = lorem::ui::vis::Mode::Dop;
+}
+
 /// Faz 19: a user-defined column (year and disc, right-aligned) at the end.
 fn custom_column(c: &mut Controller, g: &Gfx) {
     c.save_custom_column(
@@ -359,6 +384,9 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
         custom_column,
     ),
     ("c-light-script-compact", "c-light-playing", custom_compact),
+    ("c-light-script-vis-options", "c-light-vis-all", vis_options),
+    ("c-dark-script-vis-options", "c-dark-vis-all", vis_options),
+    ("c-dark-script-vis-dop", "c-dark-vis-all", vis_dop),
     ("c-dark-script-compact", "c-dark-playing", custom_compact),
     (
         "c-light-script-library-right",

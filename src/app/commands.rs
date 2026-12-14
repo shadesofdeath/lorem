@@ -144,6 +144,8 @@ pub enum Cmd {
     LyricsAlign(u8),
     /// Looks the lyrics up again (LRCLIB is asked even when the cache answers).
     LyricsReload,
+    /// A visualization panel's context menu (Faz 32; not bindable).
+    Vis(crate::ui::vis::VisCmd),
     // Help
     CheckUpdates,
     About,

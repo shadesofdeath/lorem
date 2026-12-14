@@ -72,6 +72,9 @@ fn plays_without_allocating(kind: OutputKind, name: &str, dsp: Option<Dsp>) {
     if let Some(d) = &dsp {
         e.set_dsp(d.clone());
     }
+    // A visualization panel is shown (Faz 32): every write is also copied into
+    // the tap, still without allocating.
+    e.tap().expect("tap").enable(true);
     e.play(1, Source::file(&path), 0, false);
     // Warm-up: the device opens, the ring fills and the track becomes audible.
     let start = Instant::now();

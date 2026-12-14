@@ -4,7 +4,8 @@
 //!
 //! The panes use layout B's flat look (search box and tree, album art, lyrics,
 //! thin playlist scrollbar); the Properties panel is layout A's list. A column
-//! with no panel is left out, so the playlist alone is also a layout.
+//! with no panel is left out, so the playlist alone is also a layout. The four
+//! visualization panels (Faz 32, `ui::vis`) fill their whole area.
 
 use super::layout::{chrome, m, Chrome};
 use super::layout_b::{
@@ -31,10 +32,25 @@ pub enum Panel {
     Art,
     Properties,
     Lyrics,
+    /// Visualization panels (Faz 32): log-frequency bars, level meter, scrolling
+    /// spectrum over time, waveform.
+    Spectrum,
+    PeakMeter,
+    Spectrogram,
+    Oscilloscope,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 4] = [Panel::Library, Panel::Art, Panel::Properties, Panel::Lyrics];
+    pub const ALL: [Panel; 8] = [
+        Panel::Library,
+        Panel::Art,
+        Panel::Properties,
+        Panel::Lyrics,
+        Panel::Spectrum,
+        Panel::PeakMeter,
+        Panel::Spectrogram,
+        Panel::Oscilloscope,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -42,6 +58,10 @@ impl Panel {
             Panel::Art => "art",
             Panel::Properties => "properties",
             Panel::Lyrics => "lyrics",
+            Panel::Spectrum => "spectrum",
+            Panel::PeakMeter => "peak_meter",
+            Panel::Spectrogram => "spectrogram",
+            Panel::Oscilloscope => "oscilloscope",
         }
     }
 
@@ -316,6 +336,11 @@ pub struct Rects {
     pub lyrics: Rect,
     /// Lyrics body minus its padding.
     pub lyrics_text: Rect,
+    /// Visualization panels (Faz 32), each its whole area.
+    pub spectrum: Rect,
+    pub peak_meter: Rect,
+    pub spectrogram: Rect,
+    pub oscilloscope: Rect,
 }
 
 impl Rects {
@@ -326,6 +351,10 @@ impl Rects {
             Panel::Art => self.art,
             Panel::Properties => self.props,
             Panel::Lyrics => self.lyrics_header.union(&self.lyrics),
+            Panel::Spectrum => self.spectrum,
+            Panel::PeakMeter => self.peak_meter,
+            Panel::Spectrogram => self.spectrogram,
+            Panel::Oscilloscope => self.oscilloscope,
         }
     }
 }
@@ -421,6 +450,10 @@ fn place_column(r: &mut Rects, col: Rect, panels: &[Panel], top_want: i32, s: f3
                 let (lv, lh) = (px(LYRICS_PAD.0, s), px(LYRICS_PAD.1, s));
                 r.lyrics_text = r.lyrics.inset(lv, lh, lv, lh);
             }
+            Panel::Spectrum => r.spectrum = a,
+            Panel::PeakMeter => r.peak_meter = a,
+            Panel::Spectrogram => r.spectrogram = a,
+            Panel::Oscilloscope => r.oscilloscope = a,
         }
     }
     hsplit
@@ -748,12 +781,62 @@ mod tests {
     }
 
     #[test]
+    fn visualization_panels_fill_their_place() {
+        let spec = Spec {
+            left: [Some(Panel::Spectrum), Some(Panel::PeakMeter)],
+            right: [Some(Panel::Spectrogram), Some(Panel::Oscilloscope)],
+            density: Density::Detailed,
+        };
+        let r = compute(1280, 769, &st(spec));
+        assert_eq!(r.spectrum, Rect::new(0, 50, 240, 300));
+        assert_eq!(r.peak_meter, Rect::new(0, 354, 240, 393));
+        assert_eq!(r.spectrogram, Rect::new(980, 50, 300, 300));
+        assert_eq!(r.oscilloscope, Rect::new(980, 354, 300, 393));
+        for p in [
+            Panel::Spectrum,
+            Panel::PeakMeter,
+            Panel::Spectrogram,
+            Panel::Oscilloscope,
+        ] {
+            assert!(!r.panel(p).is_empty());
+            assert!(st(spec).shows(p));
+        }
+        assert!(r.library.is_empty() && r.art.is_empty() && r.lyrics.is_empty());
+        // Smallest place: a 180 px column of two 96 px panels.
+        let s = State {
+            left_w: 1,
+            left_top_h: 1,
+            ..st(spec)
+        };
+        let r = compute(800, 469, &s);
+        assert_eq!((r.spectrum.w, r.spectrum.h), (COL_MIN, PANEL_MIN));
+        // Every panel at most once.
+        let twice = Spec {
+            left: [Some(Panel::Spectrum), Some(Panel::Spectrum)],
+            ..spec
+        }
+        .normalized();
+        assert_eq!(twice.left, [Some(Panel::Spectrum), None]);
+    }
+
+    #[test]
     fn keys_round_trip() {
         for p in Panel::ALL {
             assert_eq!(Panel::parse(p.key()), Some(p));
         }
         assert_eq!(Panel::parse(" Lyrics "), Some(Panel::Lyrics));
+        assert_eq!(Panel::parse("PEAK_METER"), Some(Panel::PeakMeter));
         assert_eq!(Panel::parse("tree"), None);
+        // The visualization panels come after the Faz 20 ones.
+        assert_eq!(
+            Panel::ALL[4..],
+            [
+                Panel::Spectrum,
+                Panel::PeakMeter,
+                Panel::Spectrogram,
+                Panel::Oscilloscope
+            ]
+        );
         for d in Density::ALL {
             assert_eq!(Density::parse(d.key()), Some(d));
         }

@@ -42,6 +42,8 @@ pub enum Hit {
     Search,
     Lyrics,
     LyricsLine(usize),
+    /// A visualization panel of the custom layout (Faz 32).
+    Vis(crate::ui::vis::VisKind),
 }
 
 /// Toolbar button identities in drawing order.
