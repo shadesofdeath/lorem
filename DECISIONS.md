@@ -1097,3 +1097,27 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 40] Menüdeki Sil ipucu sabit "Del" — yöneticinin Delete tuşu sabit, satırların Remove atamasına bağlı değil.
 - [Faz 40] Sorguyu düzenle mevcut otomatik liste penceresini düzenleme kipinde açar; ad korunur, yalnız sorgu/sıralama değişip yeniden sorgulanır — yeni pencere gerekmez.
 - [Faz 40] Klasör desteği eklenmedi — kapsam dışı (istenmedi).
+- [Faz 41] Ayar biçimi: `[toolbar]` ve `[menus]` başlıkları her zaman, anahtarları yalnız varsayılandan farklıyken yazılır — `[plugins]`/`[tagging]` gibi; varsayılanla yeni anahtar yazılmaz, BEYOND_README'ye yalnız başlıklar eklendi.
+- [Faz 41] İki sayfa (Görüntü › Araç çubuğu, Görüntü › Menüler), Biçimlendirme'nin altında girintili — tek sayfa en küçük pencereye iki liste ve uzun bir ağaç sığdırmıyordu.
+- [Faz 41] Sayfalar Tercihler'in çalışma kopyasını (`work.values.settings.toolbar/menus`) düzenler — Tamam/Uygula/İptal ve "değişti" durumu öbür sayfalarla aynı çalışır.
+- [Faz 41] Simge boyu bir onay kutusu ("Büyük simgeler"), dosyada `icon_size = "small" | "large"` — iki seçenek için açılır liste gereksiz; ileride boy eklenebilir.
+- [Faz 41] Etiketler simgenin sağında, araç çubuğu yüksekliği değişmez — alt alta etiket araç çubuğunu ikiye katlardı.
+- [Faz 41] Büyük simgeler: 24 px simge, 32×30 düğme, 37 px içerik — 16→24 belirgin, menü çubuğuyla orantılı.
+- [Faz 41] İlerleme çubuğu boşluğu alır; esnek boşluk yalnız ilerleme çubuğu yokken genişler; ilerleme çubuğundan sonrakiler sağdan dizilir — bugünkü yerleşim (dar pencere davranışı dahil) birebir korunur.
+- [Faz 41] Karıştırma anahtarı yerine "Sonraki çalma sırası" düğmesi — Lorem'de karıştırma ayrı bir anahtar değil, çalma sırasının bir değeri.
+- [Faz 41] Sessize al yeni `Cmd::Mute` (`playback.mute`, kısayola bağlanabilir); önceki ses bellekte tutulur, bilinmiyorsa −20 dB — kaydedilmez, ses düzeyi zaten kaydediliyor.
+- [Faz 41] A-B tekrarı tek düğme: A koy → B koy → temizle — menüdeki üç komutun sırası; düğme sayısı artmaz.
+- [Faz 41] Durumu olan düğmeler (Sessize al, Parçadan sonra durdur, A-B, Mini oynatıcı, Albüm ızgarası) açıkken basılı görünür; Şarkı sözleri değil — sözlerin görünürlüğü pencere katmanında.
+- [Faz 41] İpucu "Ad (kısayol)", kısayol yoksa yalnız ad — varsayılan araç çubuğunda yalnız Duraklat "Duraklat (Space)" olur; ipucu penceresi altın görüntülerde yok.
+- [Faz 41] Durumlu düğme varken her komuttan sonra araç çubuğu yeniden çizilir; varsayılan araç çubuğunda ek çizim yok — gereksiz boyama olmaz.
+- [Faz 41] Görünüm › Araç çubuğu Mini oynatıcı'dan sonra, "Araç çubuğunu özelleştir…" ayırıcıyla menünün sonunda — Dosya/satır menüsüne üst düzey öğe eklenmez.
+- [Faz 41] `[view] toolbar` yalnız gizliyken yazılır — varsayılan state.toml değişmez.
+- [Faz 41] Menü öğesi kimlikleri açık bir katalog (`<menü>.<ad>`); alt menüler etiketleriyle eşleşir ve bütün olarak gizlenir; filtre eklenti komutlarından önce uygulanır — eklenti komutları kendi ayarlarıyla yönetilir.
+- [Faz 41] Tercihler…, Görünüm › Araç çubuğu ve Araç çubuğunu özelleştir… gizlenemez — araç çubuğu ve menülere geri dönüş yolu kapanmasın.
+- [Faz 41] Menünün son görünen öğesinin kutusu soluk; dosyada tümü gizlenirse son öğe uyarıyla geri gelir; çalışırken de bir öğe kalır — boş menü olmaz.
+- [Faz 41] Satır menüsünün "Hızlı etiket" öğesi koşullu (yalnız ön ayar varken görünür), "son öğe" kuralında sayılmaz.
+- [Faz 41] TR "Parçadan sonra durdur", EN "Stop after current"; TR "Yukarı"/"Aşağı" düğmeleri — en küçük pencerede listelere sığsın.
+- [Faz 41] Kullanılabilir öğeler listesinde Enter/Insert ekler — odak o listedeyken beklenen eylem ekleme.
+- [Faz 41] Varsayılan liste elle yazılmışsa `items` atılır — dosyada varsayılan değer tutulmaz.
+- [Faz 41] Birleştirmede menü kataloğu: alt menü olarak görünen bir öğe (birkaç sürücüde Ses CD'si çal / kopyala) hiçbir alt menü girdisiyle eşleşmezse ilk komutunun girdisi sayılır — tek sürücüde komut, birkaç sürücüde alt menü olan öğe tek kimlikle (`playback.play_cd`, `library.rip_cd`) gizlenir.
+- [Faz 41] Birleştirmede Türkçe Görünüm menüsü: "A&raç çubuğu" — "&Çalma listesi yöneticisi" ç'yi kullanıyor, r boştu.
