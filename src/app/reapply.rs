@@ -81,6 +81,8 @@ pub enum Reapply {
     /// `[plugins]` (Faz 30): the hooks and the custom commands take the new
     /// lists; plugin processes restart when their list changed.
     Plugins,
+    /// `[tagging]` (Faz 45): the quick tag presets of the menus and shortcuts.
+    Tagging,
 }
 
 /// What must be applied again for `new` to be in effect where `old` was.
@@ -156,6 +158,7 @@ pub fn reapply(old: &Settings, new: &Settings) -> Vec<Reapply> {
         ),
         (old.discord != new.discord, Reapply::Discord),
         (old.plugins != new.plugins, Reapply::Plugins),
+        (old.tagging != new.tagging, Reapply::Tagging),
     ];
     changes
         .into_iter()
@@ -203,9 +206,15 @@ pub fn merge(base: &Settings, edited: &Settings, current: &Settings) -> Settings
 /// which belong with the library, like the database), the accounts
 /// (`[lastfm]`, `[listenbrainz]`, `[discord]`), which end with their own
 /// Disconnect / switch on the Integrations page rather than as a side effect,
-/// and `[plugins]`: lists written by hand that Preferences cannot recreate.
+/// and `[plugins]`: lists written by hand that Preferences cannot recreate;
+/// the quick tag presets (`[[tagging.quick]]`, Faz 45) stay too, the user's
+/// own list like the plugin lists.
 pub fn reset(current: &Settings) -> Settings {
     Settings {
+        tagging: crate::config::settings::TaggingSettings {
+            quick: current.tagging.quick.clone(),
+            ..Default::default()
+        },
         library: current.library.clone(),
         lastfm: current.lastfm.clone(),
         listenbrainz: current.listenbrainz.clone(),
@@ -603,6 +612,11 @@ mod tests {
             |s| s.discord.client_id = "1".into(),
             &[Reapply::Discord],
         ),
+        (
+            "tagging.when_unwritable",
+            |s| s.tagging.when_unwritable = crate::config::settings::WhenUnwritable::Library,
+            &[Reapply::Tagging],
+        ),
     ];
 
     #[test]
@@ -787,7 +801,9 @@ mod tests {
             program: "p.exe".into(),
             ..Default::default()
         });
+        s.tagging.quick = crate::app::quick_tags::demo();
         let r = reset(&s);
+        assert_eq!(r.tagging.quick, s.tagging.quick);
         assert_eq!(r.library, s.library);
         assert_eq!(r.lastfm, s.lastfm);
         assert_eq!(r.listenbrainz, s.listenbrainz);
@@ -801,6 +817,7 @@ mod tests {
                 listenbrainz: defaults.listenbrainz.clone(),
                 discord: defaults.discord.clone(),
                 plugins: defaults.plugins.clone(),
+                tagging: defaults.tagging.clone(),
                 ..r
             },
             defaults

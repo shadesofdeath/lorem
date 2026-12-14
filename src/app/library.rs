@@ -73,6 +73,8 @@ pub enum LibEvent {
     },
     /// Restore › Ratings and statistics only finished (Faz 37).
     Merged(Result<crate::library::db::backup::MergeReport, String>),
+    /// The external tags the library keeps (Faz 47), once at start-up.
+    External(Vec<crate::library::external::Entry>),
     /// Something failed (status bar message).
     Error(String),
 }
@@ -116,6 +118,8 @@ enum WriteCmd {
     MergeUserData(PathBuf),
     /// Fresh information of files whose tags were written.
     Tagged(Vec<TrackInfo>),
+    /// External tags to keep (Faz 47).
+    External(Vec<crate::library::external::Entry>),
     /// The organizer is about to move files (Faz 22): stop watching (changes
     /// already seen are applied first), then say so.
     PauseWatch(Sender<()>),
@@ -429,6 +433,14 @@ impl Library {
     pub fn add_listed_folders(&self, folders: Vec<String>, watch: bool) {
         if !folders.is_empty() {
             let _ = self.write.send(WriteCmd::AddListed(folders, watch));
+        }
+    }
+
+    /// External tags changed (Faz 47): each (path, subsong) keeps the
+    /// overlay given (empty: none), and its stored row shows it.
+    pub fn set_external(&self, entries: Vec<crate::library::external::Entry>) {
+        if !entries.is_empty() {
+            let _ = self.write.send(WriteCmd::External(entries));
         }
     }
 
@@ -794,6 +806,11 @@ fn writer(
         }
     };
     let _ = ready.send(());
+    match db.external_tags() {
+        Ok(list) if !list.is_empty() => out.send(LibEvent::External(list)),
+        Ok(_) => {}
+        Err(e) => crate::log_error!("external tags: {e}"),
+    }
     if let Err(e) = db.purge_missing(now_unix(), PURGE_DAYS) {
         crate::log_error!("library purge: {e}");
     }
@@ -978,6 +995,11 @@ fn writer(
                     }
                 }
             }
+            WriteCmd::External(entries) => {
+                if keep_external(&mut db, entries) {
+                    out.send(LibEvent::Changed);
+                }
+            }
             WriteCmd::SetRating { keys, rating } => {
                 for k in keys {
                     if let Err(e) = db.set_rating(&k, rating) {
@@ -1013,6 +1035,49 @@ fn writer(
     // The reader is closed by now: fold the write-ahead log into the database.
     if let Err(e) = db.checkpoint() {
         crate::log_error!("library checkpoint: {e}");
+    }
+}
+
+/// Keeps external tags (Faz 47) and stores the rows of the tracks they
+/// belong to with them applied; a row that loses fields is made from its
+/// file again first (its sheet for a CUE track). Returns whether a row
+/// changed.
+fn keep_external(db: &mut Db, entries: Vec<crate::library::external::Entry>) -> bool {
+    let mut rows = Vec::new();
+    for (path, subsong, overlay) in entries {
+        let before = db.external_for(&path, subsong).unwrap_or_default();
+        if let Err(e) = db.set_external(&path, subsong, &overlay, now_unix()) {
+            crate::log_error!("external tags: {e}");
+            continue;
+        }
+        let Ok(Some(row)) = db.external_row(&path, subsong) else {
+            continue;
+        };
+        let lost = before
+            .as_ref()
+            .is_some_and(|b| b.keys().any(|k| !overlay.contains_key(k)));
+        let fresh = if lost {
+            let file = std::path::Path::new(&path);
+            if subsong == 0 {
+                crate::tags::read::read(file).ok()
+            } else {
+                crate::tags::cue::find_track(file, subsong)
+            }
+        } else {
+            None
+        };
+        // `upsert_tracks` puts the overlay on the row.
+        rows.push(fresh.unwrap_or(row));
+    }
+    if rows.is_empty() {
+        return false;
+    }
+    match db.upsert_tracks(&rows, false) {
+        Ok(_) => true,
+        Err(e) => {
+            crate::log_error!("external tags: {e}");
+            false
+        }
     }
 }
 

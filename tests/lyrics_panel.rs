@@ -243,6 +243,7 @@ fn env<'a>(c: &'a Controller, keys: &'a KeyMap) -> MenuEnv<'a> {
         can_redo: false,
         lyrics_visible: true,
         sleep_left_ms: None,
+        quick_tags: &[],
     }
 }
 

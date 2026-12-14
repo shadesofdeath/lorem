@@ -33,6 +33,8 @@ pub struct MenuEnv<'a> {
     pub lyrics_visible: bool,
     /// Time left on the sleep timer's countdown (Faz 24).
     pub sleep_left_ms: Option<u64>,
+    /// The quick tag presets' menu labels (Faz 45), in order.
+    pub quick_tags: &'a [String],
 }
 
 /// What the lyrics commands can act on: the panel's track (§13.4).
@@ -177,7 +179,35 @@ fn edit(e: &MenuEnv) -> Menu {
             .enabled(nonempty && ed),
         Item::sep(),
         Item::sub(tx("menu.edit.sort"), sort).enabled(nonempty && ed),
+        Item::sub(tx("menu.edit.quick_tags"), quick_tags_menu(e, sel, true)),
     ])
+}
+
+/// The quick tag presets (Faz 45) as a submenu: Edit › Quick tags (`edit`:
+/// with Edit quick tags… after them, and a disabled line while there are
+/// none) and the row menu's Quick tag. Names are shown as typed.
+fn quick_tags_menu(e: &MenuEnv, sel: bool, edit: bool) -> Menu {
+    let mut items: Vec<Item> = e
+        .quick_tags
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let cmd = Cmd::QuickTag(i as u8);
+            Item::cmd(&name.replace('&', "&&"), cmd)
+                .key(e.keys.label_for(cmd))
+                .enabled(sel)
+        })
+        .collect();
+    if edit {
+        if items.is_empty() {
+            // A line only: no preset (and no bindable command) behind it.
+            let none = Cmd::QuickTag(u8::MAX);
+            items.push(Item::cmd(tx("menu.edit.quick_tags_none"), none).enabled(false));
+        }
+        items.push(Item::sep());
+        items.push(e.item(tx("menu.edit.quick_tags_edit"), Cmd::EditQuickTags));
+    }
+    Menu::new(items)
 }
 
 fn view(e: &MenuEnv) -> Menu {
@@ -488,6 +518,12 @@ fn tagging_menu(e: &MenuEnv, enabled: bool) -> Menu {
             .enabled(enabled),
         e.item(tx("menu.tagging.export_stats"), Cmd::ExportTagStats)
             .enabled(enabled),
+        // Faz 47: tag values the library keeps for files that cannot take them.
+        Item::sep(),
+        e.item(tx("menu.tagging.export_external"), Cmd::ExportExternalTags)
+            .enabled(enabled && !e.m.store.external().is_empty()),
+        e.item(tx("menu.tagging.clear_external"), Cmd::ClearExternalTags)
+            .enabled(enabled && !e.m.store.external().is_empty()),
     ])
 }
 
@@ -619,7 +655,7 @@ pub fn row_context(e: &MenuEnv) -> Menu {
         .collect();
     rating.push(Item::sep());
     rating.push(e.item(tx("menu.context.rating_clear"), Cmd::Rate(0)));
-    Menu::new(vec![
+    let mut items = vec![
         e.item(tx("menu.play"), Cmd::PlayFocused)
             .bold()
             .enabled(sel),
@@ -636,6 +672,14 @@ pub fn row_context(e: &MenuEnv) -> Menu {
         Item::sub(tx("menu.context.rating"), Menu::new(rating)).enabled(sel),
         Item::sub(tx("menu.replaygain.title"), rg_menu(e, sel)).enabled(sel),
         Item::sub(tx("menu.tagging.title"), tagging_menu(e, sel)).enabled(sel),
+    ];
+    // Faz 45: only once presets are defined (the default menu stays as it was).
+    if !e.quick_tags.is_empty() {
+        items.push(
+            Item::sub(tx("menu.context.quick_tag"), quick_tags_menu(e, sel, false)).enabled(sel),
+        );
+    }
+    items.extend([
         Item::sub(
             tx("menu.lyrics.title"),
             lyrics_menu(e, sel && focus_is_lyrics(e)),
@@ -648,7 +692,8 @@ pub fn row_context(e: &MenuEnv) -> Menu {
         Item::sep(),
         e.item(tx("menu.context.properties"), Cmd::Properties)
             .enabled(sel),
-    ])
+    ]);
+    Menu::new(items)
 }
 
 /// Tab context menu (§15 "Sekmeler").
@@ -713,14 +758,28 @@ pub fn header_context(visible: &[Col], custom: &CustomColumns, target: Option<u3
     Menu::new(items)
 }
 
-/// Library tree context menu (§7.5); `library`: the node holds library tracks.
-pub fn tree_context(library: bool) -> Menu {
-    Menu::new(vec![
+/// Library tree context menu (§7.5); `library`: the node holds library tracks;
+/// `quick`: the quick tag presets' labels (Faz 45), a Quick tag submenu after
+/// a separator when there are any.
+pub fn tree_context(library: bool, quick: &[String]) -> Menu {
+    let mut items = vec![
         Item::cmd(tx("menu.context.tree_send_current"), Cmd::TreeSendCurrent).enabled(library),
         Item::cmd(tx("menu.context.tree_add_current"), Cmd::TreeAddCurrent).enabled(library),
         Item::cmd(tx("menu.context.tree_send_new"), Cmd::TreeSendNew).enabled(library),
         Item::cmd(tx("menu.play"), Cmd::TreePlay).enabled(library),
-    ])
+    ];
+    if !quick.is_empty() {
+        let presets: Vec<Item> = quick
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                Item::cmd(&name.replace('&', "&&"), Cmd::TreeQuickTag(i as u8)).enabled(library)
+            })
+            .collect();
+        items.push(Item::sep());
+        items.push(Item::sub(tx("menu.context.quick_tag"), Menu::new(presets)).enabled(library));
+    }
+    Menu::new(items)
 }
 
 /// Filter panel row menu (Faz 32b): the library tree's actions for the tracks
@@ -983,6 +1042,7 @@ mod tests {
             can_redo: false,
             lyrics_visible: false,
             sleep_left_ms: None,
+            quick_tags: &[],
         };
         let output = |e: &MenuEnv| {
             let bar = in_lang(Lang::En, || menubar(3, e));
@@ -1049,6 +1109,7 @@ mod tests {
                 can_redo: false,
                 lyrics_visible: false,
                 sleep_left_ms: None,
+                quick_tags: &[],
             };
             let bar = in_lang(Lang::En, || menubar(3, &e));
             let item = bar
@@ -1149,6 +1210,12 @@ mod tests {
             can_redo: true,
             lyrics_visible: true,
             sleep_left_ms: None,
+            quick_tags: &[],
+        };
+        let quick: Vec<String> = vec!["Mood: Calm & cool".into(), "Rating: 5".into()];
+        let with_quick = MenuEnv {
+            quick_tags: &quick,
+            ..e
         };
         let custom = CustomColumns::new(&[crate::playlist::columns::CustomColumnDef {
             id: 1,
@@ -1169,7 +1236,11 @@ mod tests {
                     "header".to_string(),
                     header_context(&Col::OPTIONAL, &custom, Some(1)),
                 ),
-                ("tree".to_string(), tree_context(true)),
+                ("tree".to_string(), tree_context(true, &[])),
+                // Faz 45: the quick tag presets.
+                ("row + quick tags".to_string(), row_context(&with_quick)),
+                ("tree + quick tags".to_string(), tree_context(true, &quick)),
+                ("edit + quick tags".to_string(), menubar(1, &with_quick)),
                 (
                     "tree view".to_string(),
                     tree_view_menu(crate::library::tree::View::ArtistAlbum),
@@ -1187,7 +1258,11 @@ mod tests {
             let commands = demo_commands();
             for (name, mut menu, place) in [
                 ("row + commands", row_context(&e), CommandPlace::Row),
-                ("tree + commands", tree_context(true), CommandPlace::Tree),
+                (
+                    "tree + commands",
+                    tree_context(true, &[]),
+                    CommandPlace::Tree,
+                ),
                 (
                     "playback + commands",
                     menubar(3, &e),

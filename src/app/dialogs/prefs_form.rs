@@ -109,6 +109,7 @@ pub fn default_values() -> PrefsValues {
         settings: Settings::default(),
         log_level: crate::util::log::Level::Info,
         keep_stop_after_current: false,
+        quick_sel: Default::default(),
     }
 }
 
@@ -1645,6 +1646,7 @@ pub fn merge_edits(current: &PrefsValues, base: &PrefsValues, edited: &PrefsValu
             base.keep_stop_after_current,
             edited.keep_stop_after_current,
         ),
+        quick_sel: edited.quick_sel,
     }
 }
 

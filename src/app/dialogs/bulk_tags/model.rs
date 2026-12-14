@@ -1108,6 +1108,9 @@ pub enum Notice {
     Undone,
     /// Files whose write failed.
     Failed(usize),
+    /// Files that cannot be tagged whose changes the library keeps as
+    /// external tags (Faz 47).
+    Stored(usize),
 }
 
 pub fn notice_text(lang: Lang, n: &Notice) -> String {
@@ -1134,6 +1137,7 @@ pub fn notice_text(lang: Lang, n: &Notice) -> String {
         }
         Notice::Undone => tx(lang, "dialog.bulk_tags.undone").to_string(),
         Notice::Failed(n) => txn(lang, "dialog.bulk_tags.failed", *n),
+        Notice::Stored(n) => txn(lang, "dialog.bulk_tags.stored", *n),
     }
 }
 
@@ -1888,6 +1892,15 @@ impl Model {
     /// The tag writer finished a batch: a file of ours whose write failed
     /// gets its tags back (and an Apply of it leaves the undo list). Whether
     /// any file was ours.
+    /// `n` files of the last write cannot be tagged; the library keeps their
+    /// changes (Faz 47): the line next to the buttons says so when they are
+    /// all the files that failed.
+    pub fn stored(&mut self, n: usize) {
+        if n > 0 && self.notice == Notice::Failed(n) {
+            self.notice = Notice::Stored(n);
+        }
+    }
+
     pub fn written(&mut self, results: &[(String, Result<TrackInfo, String>)]) -> bool {
         let mut failed = 0;
         let mut ours = false;
@@ -2887,6 +2900,16 @@ mod tests {
         );
         assert!(m.written(&[("C:\\M\\01 one.flac".into(), Err("locked".into()))]));
         assert_eq!(m.notice, Notice::Failed(1));
+        // Faz 47: the file cannot be tagged and the library kept the changes.
+        m.stored(2);
+        assert_eq!(m.notice, Notice::Failed(1), "not every failure");
+        m.stored(1);
+        assert_eq!(m.notice, Notice::Stored(1));
+        assert_eq!(
+            notice_text(Lang::En, &m.notice),
+            "1 file can't be tagged: stored in the library"
+        );
+        m.notice = Notice::Failed(1);
         assert_eq!(m.counts.fields, 2, "the changes are there again");
         assert!(!m.can_undo());
         assert!(

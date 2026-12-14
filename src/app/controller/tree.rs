@@ -38,6 +38,8 @@ pub enum TreeAction {
     Play,
     /// Custom command N (Faz 30) for the node's tracks.
     Command(u16),
+    /// Quick tag preset N (Faz 45) for the node's tracks.
+    QuickTag(u8),
 }
 
 /// A node action waiting for the library's answer.
@@ -260,7 +262,10 @@ impl Controller {
             self.u.tree.selected_pick(),
             Some(Pick::All) | Some(Pick::Group(..))
         );
-        let menu = self.with_custom_commands(menus::tree_context(library), MenuSource::Tree);
+        let menu = self.with_custom_commands(
+            menus::tree_context(library, &self.quick.labels),
+            MenuSource::Tree,
+        );
         self.open_menu(gfx, MenuSource::Tree, menu, Anchor::At(x, y), keyboard);
     }
 
@@ -383,6 +388,7 @@ impl Controller {
             TreeAction::Add => self.send_tracks_as(gfx, tracks, SendMode::Add, &p.label),
             TreeAction::New => self.send_tracks_as(gfx, tracks, SendMode::New, &p.label),
             TreeAction::Command(i) => self.run_command_on(usize::from(i), &tracks),
+            TreeAction::QuickTag(i) => self.quick_tag_on(usize::from(i), &tracks),
             TreeAction::Selection | TreeAction::Play => {
                 self.library_selection(gfx, tracks);
                 if p.action == TreeAction::Play {

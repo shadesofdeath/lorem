@@ -66,7 +66,7 @@ const VK_RWIN: u32 = 0x5C;
 
 /// The pages in README order (§17.2), by their English names (the names
 /// `--dialog preferences:<page>` takes; shown translated, [`page_title`]).
-pub const PAGES: [&str; 14] = [
+pub const PAGES: [&str; 15] = [
     "General",
     "Display",
     "Formatting",
@@ -74,6 +74,7 @@ pub const PAGES: [&str; 14] = [
     "Output",
     "DSP",
     "Library",
+    "Tagging",
     "Lyrics",
     "Album Art",
     "Radio",
@@ -83,7 +84,7 @@ pub const PAGES: [&str; 14] = [
     "Advanced",
 ];
 /// Locale keys of the page names, in the order of [`PAGES`].
-const PAGE_KEYS: [&str; 14] = [
+const PAGE_KEYS: [&str; 15] = [
     "prefs.page.general",
     "prefs.page.display",
     "format_strings.page",
@@ -91,6 +92,7 @@ const PAGE_KEYS: [&str; 14] = [
     "prefs.page.output",
     "prefs.page.dsp",
     "prefs.page.library",
+    "prefs.page.tagging",
     "prefs.page.lyrics",
     "prefs.page.album_art",
     "prefs.page.radio",
@@ -113,15 +115,17 @@ pub const PLAYBACK: usize = 3;
 pub const OUTPUT: usize = 4;
 pub const DSP: usize = 5;
 pub const LIBRARY: usize = 6;
-pub const LYRICS: usize = 7;
-pub const ALBUM_ART: usize = 8;
-pub const RADIO: usize = 9;
-pub const INTEGRATIONS: usize = 10;
+/// The quick tag presets (Faz 45).
+pub const TAGGING: usize = 7;
+pub const LYRICS: usize = 8;
+pub const ALBUM_ART: usize = 9;
+pub const RADIO: usize = 10;
+pub const INTEGRATIONS: usize = 11;
 /// A component of its own (`prefs_shortcuts`), plugged in like Integrations.
-pub const SHORTCUTS: usize = 11;
+pub const SHORTCUTS: usize = 12;
 /// What `[plugins]` holds (Faz 30, `prefs_plugins`): shown, not edited.
-pub const PLUGINS: usize = 12;
-pub const ADVANCED: usize = 13;
+pub const PLUGINS: usize = 13;
+pub const ADVANCED: usize = 14;
 
 /// Indent of a page listed under another one in the page list (96 DPI).
 pub const SUBPAGE_INDENT: i32 = 12;
@@ -159,6 +163,7 @@ fn form_rows(page: usize) -> Option<Vec<Row>> {
         PLAYBACK => pages::playback(),
         OUTPUT => pages::output(),
         DSP => pages::dsp(),
+        TAGGING => pages::tagging(),
         LYRICS => pages::lyrics(),
         ALBUM_ART => pages::album_art(),
         RADIO => pages::radio(),
@@ -779,7 +784,15 @@ impl PrefsWindow {
             }
             Effect::Command(PrefsCmd::ResetFormat(kind)) => self.reset_format(kind),
             Effect::Command(c) => {
-                out.push(Action::Prefs(c));
+                if pages::quick_command(&c, &mut self.work.values) {
+                    // Tagging's list: the page shows the preset now edited.
+                    if let Some(f) = self.forms.get(self.page).and_then(Option::as_ref) {
+                        f.sync_edits(&self.work.values);
+                    }
+                    self.update_enabled();
+                } else {
+                    out.push(Action::Prefs(c));
+                }
                 self.d.win.invalidate();
             }
             Effect::OpenCombo { row, keyboard } => self.open_combo(env, row, keyboard),
@@ -1666,6 +1679,19 @@ pub fn snapshot(
     };
     if index == FORMATTING && variant == "error" {
         demo_format_errors(&mut values);
+    }
+    // Tagging (Faz 45): the demo quick tags, the first one bound to a key;
+    // `empty`: none yet; `second`: the second preset edited.
+    if index == TAGGING && variant != "empty" {
+        values.settings.tagging.quick = crate::app::quick_tags::demo();
+        values
+            .settings
+            .shortcuts
+            .keys
+            .insert("Ctrl+Alt+1".into(), "tags.quick.1".into());
+        if variant == "second" {
+            values.quick_sel.0 = 1;
+        }
     }
     let form = form_rows(index).map(|rows| {
         let mut f = FormPage::new(rows);

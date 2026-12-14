@@ -498,6 +498,75 @@ fn written_tags_update_library_records() {
     }
 }
 
+/// Faz 47: external tags reach the stored rows (queries, the tree), stay
+/// through rescans and a restart, and once removed the file's own tags show
+/// again.
+#[test]
+fn external_tags_survive_rescans_and_restarts() {
+    use lorem::library::external::Overlay;
+    let home = TempDir::new("libsvc-ext-home");
+    let music = TempDir::new("libsvc-ext-music");
+    let a = wav(
+        &music.0,
+        "Northern Static",
+        "Low Tide Radio",
+        "Indie Rock",
+        2019,
+        3,
+        "Paper Boats",
+    );
+    let db = home.0.join("library.db");
+    let path = a.to_string_lossy().into_owned();
+    let mut overlay = Overlay::new();
+    overlay.insert("Genre".into(), vec!["Ambient".into()]);
+    overlay.insert("Title".into(), vec!["Paper Boats (Library)".into()]);
+    {
+        let mut lib = Events::new(Library::start(&db, None));
+        lib.wait("startup", |e| matches!(e, LibEvent::Changed));
+        lib.lib.add_folder(&music.0);
+        lib.wait("first scan", |e| matches!(e, LibEvent::Scanned(_)));
+        lib.wait("scan done", |e| matches!(e, LibEvent::Changed));
+        // Keyed without case: the stored row is found all the same.
+        lib.lib
+            .set_external(vec![(path.to_uppercase(), 0, overlay.clone())]);
+        lib.wait("external", |e| matches!(e, LibEvent::Changed));
+        assert_eq!(
+            search(&mut lib, 1, "genre IS ambient"),
+            ["Paper Boats (Library)"]
+        );
+        lib.lib.rescan();
+        lib.wait("rescan", |e| matches!(e, LibEvent::Scanned(_)));
+        assert_eq!(
+            search(&mut lib, 2, "genre IS ambient"),
+            ["Paper Boats (Library)"]
+        );
+        assert!(search(&mut lib, 3, "genre IS \"indie rock\"").is_empty());
+    }
+    // A restart: the list comes first, then the scan keeps the values.
+    let mut lib = Events::new(Library::start(&db, None));
+    let ev = lib.wait("external list", |e| matches!(e, LibEvent::External(_)));
+    let Some(LibEvent::External(list)) = ev.into_iter().last() else {
+        panic!("no external list");
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].1, 0);
+    assert_eq!(list[0].2, overlay);
+    lib.wait("startup scan", |e| matches!(e, LibEvent::Scanned(_)));
+    lib.wait("scan done", |e| matches!(e, LibEvent::Changed));
+    assert_eq!(
+        search(&mut lib, 4, "genre IS ambient"),
+        ["Paper Boats (Library)"]
+    );
+    // Removed: the row is made from the file again.
+    lib.lib.set_external(vec![(path, 0, Overlay::new())]);
+    lib.wait("cleared", |e| matches!(e, LibEvent::Changed));
+    assert!(search(&mut lib, 5, "genre IS ambient").is_empty());
+    assert_eq!(
+        search(&mut lib, 6, "genre IS \"indie rock\""),
+        ["Paper Boats"]
+    );
+}
+
 #[test]
 fn organizer_moves_keep_rows_statistics_and_watching() {
     use lorem::library::organize::{self, ExecOptions, Mode, Options};

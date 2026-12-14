@@ -1388,7 +1388,7 @@ fn tag_writer_thread_writes_stats() {
         }],
     )]);
     let results = wait_for(&t, |e| match e {
-        TagEvent::Written { results } => Some(results),
+        TagEvent::Written { results, .. } => Some(results),
         _ => None,
     });
     assert_eq!(results.len(), 1);

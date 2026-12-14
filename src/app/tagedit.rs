@@ -42,6 +42,9 @@ pub fn pattern_field_name(field: &str) -> &'static str {
 pub struct TagFile {
     pub path: String,
     pub writable: bool,
+    /// Faz 47: the file cannot be tagged and its edits go to the library as
+    /// external tags of this subsong (it counts as writable then).
+    pub external: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,6 +160,7 @@ impl TagModel {
                 .map(|(path, f)| TagFile {
                     path,
                     writable: f.writable,
+                    external: None,
                 })
                 .collect(),
             rows,
@@ -377,42 +381,71 @@ impl TagModel {
 
     /// Unapplied edits exist.
     pub fn is_dirty(&self) -> bool {
-        !self.edits().is_empty()
+        !self.edits().is_empty() || !self.external_edits().is_empty()
     }
 
-    /// The tag edits for every writable file that changes, in file order.
+    /// File `i`'s edits go to the library (Faz 47).
+    pub fn set_external(&mut self, i: usize, subsong: u32) {
+        if let Some(f) = self.files.get_mut(i) {
+            f.writable = true;
+            f.external = Some(subsong);
+        }
+    }
+
+    /// Files whose edits the library keeps (Faz 47).
+    pub fn external_count(&self) -> usize {
+        self.files.iter().filter(|f| f.external.is_some()).count()
+    }
+
+    /// The tag edits for every writable file that changes, in file order
+    /// (not the files whose edits the library keeps: [`Self::external_edits`]).
     pub fn edits(&self) -> Vec<(String, Vec<Edit>)> {
-        let mut out = Vec::new();
-        for (i, f) in self.files.iter().enumerate() {
-            if !f.writable {
+        (0..self.files.len())
+            .filter(|&i| self.files[i].writable && self.files[i].external.is_none())
+            .filter_map(|i| {
+                let e = self.file_edits(i);
+                (!e.is_empty()).then(|| (self.files[i].path.clone(), e))
+            })
+            .collect()
+    }
+
+    /// The edits of the files whose tags the library keeps (Faz 47), as
+    /// (path, subsong, edits).
+    pub fn external_edits(&self) -> Vec<(String, u32, Vec<Edit>)> {
+        self.files
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| {
+                let subsong = f.external?;
+                let e = self.file_edits(i);
+                (!e.is_empty()).then(|| (f.path.clone(), subsong, e))
+            })
+            .collect()
+    }
+
+    fn file_edits(&self, i: usize) -> Vec<Edit> {
+        let mut edits = Vec::new();
+        for r in &self.rows {
+            if r.change == Change::None {
                 continue;
             }
-            let mut edits = Vec::new();
-            for r in &self.rows {
-                if r.change == Change::None {
-                    continue;
-                }
-                let cur = r.current(i);
-                let orig = r.orig.get(i).map(Vec::as_slice).unwrap_or(&[]);
-                if cur == orig {
-                    continue;
-                }
-                edits.push(if cur.is_empty() {
-                    Edit::Remove {
-                        name: r.name.clone(),
-                    }
-                } else {
-                    Edit::Set {
-                        name: r.name.clone(),
-                        values: cur.to_vec(),
-                    }
-                });
+            let cur = r.current(i);
+            let orig = r.orig.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            if cur == orig {
+                continue;
             }
-            if !edits.is_empty() {
-                out.push((f.path.clone(), edits));
-            }
+            edits.push(if cur.is_empty() {
+                Edit::Remove {
+                    name: r.name.clone(),
+                }
+            } else {
+                Edit::Set {
+                    name: r.name.clone(),
+                    values: cur.to_vec(),
+                }
+            });
         }
-        out
+        edits
     }
 
     /// Apply: the edits were handed to the writer, so they are the saved state

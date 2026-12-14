@@ -33,12 +33,14 @@ use crate::ui::widgets::{listview, menubar, props};
 mod artist_radio;
 mod chapters;
 mod edit;
+mod external;
 mod filter;
 mod library;
 mod lyrics;
 mod modes;
 mod persist;
 mod plugins;
+mod quick;
 mod radio;
 mod resume;
 mod scrobble;
@@ -50,6 +52,7 @@ mod vis;
 pub use artist_radio::APP_ARTIST_RADIO;
 pub use chapters::APP_CHAPTERS;
 pub use edit::{min_col_width, MIN_COL_W};
+pub use external::{demo_external, with_external, Unwritable};
 pub use filter::{FilterQuery, FILTER_FILL_MS, TIMER_FILTER};
 pub use library::{SendMode, SMART_PLAYLISTS};
 pub use lyrics::{LyricsJob, PREFETCH_MS, TIMER_LYRICS};
@@ -221,6 +224,19 @@ pub struct Effects {
     pub filter_query: Option<FilterQuery>,
     /// Tag edits for the tag writer thread (§11).
     pub tag_writes: Vec<crate::app::tagger::Batch>,
+    /// Quick tag presets for the tag writer to plan (it reads the files'
+    /// current values first, Faz 45).
+    pub quick_plans: Vec<(
+        crate::app::quick_tags::QuickOp,
+        Vec<String>,
+        crate::app::tagger::Known,
+    )>,
+    /// External tags changed (Faz 47): (path, subsong, the whole overlay;
+    /// empty: removed), for the library to keep.
+    pub external: Vec<crate::library::external::Entry>,
+    /// Tag edits of tracks that cannot be tagged, for the window to ask about
+    /// (`[tagging] when_unwritable = "ask"`).
+    pub ask_external: Vec<external::Unwritable>,
     /// Fresh information of files whose tags were written (library records).
     pub tagged: Vec<crate::library::track::TrackInfo>,
     /// Work for the lyrics thread.
@@ -393,6 +409,9 @@ pub struct Controller {
     filter_wheel_rest: i32,
     /// Tag writes waiting for their file to stop playing (§11).
     tag_deferred: crate::app::tagger::Batch,
+    /// The quick tag presets (Faz 45).
+    pub(crate) quick: quick::QuickTags,
+    pub(crate) ext: external::ExternalState,
     /// Lyrics lookups are wanted (the window has a lyrics thread).
     pub lyrics_enabled: bool,
     /// `[lyrics] prefetch_next`.
@@ -460,6 +479,8 @@ impl Controller {
             filter_menu_list: None,
             filter_wheel_rest: 0,
             tag_deferred: Vec::new(),
+            quick: quick::QuickTags::default(),
+            ext: external::ExternalState::default(),
             lyrics_enabled: false,
             lyrics_prefetch_on: true,
             lyrics_window: None,
@@ -1571,6 +1592,7 @@ impl Controller {
             can_undo: self.undo_state().0,
             can_redo: self.undo_state().1,
             sleep_left_ms: self.sleep_left_ms(),
+            quick_tags: &self.quick.labels,
             lyrics_visible: if self.u.lyrics_in_window() {
                 self.env.lyrics_visible
             } else if self.u.layout == LayoutKind::Custom {
@@ -2876,6 +2898,10 @@ impl Controller {
             Cmd::TreeAddCurrent => self.tree_action(gfx, TreeAction::Add),
             Cmd::TreeSendNew => self.tree_action(gfx, TreeAction::New),
             Cmd::TreePlay => self.tree_action(gfx, TreeAction::Play),
+            Cmd::TreeQuickTag(i) => self.tree_action(gfx, TreeAction::QuickTag(i)),
+            Cmd::QuickTag(i) => self.quick_tag(usize::from(i)),
+            Cmd::ExportExternalTags => self.export_external(),
+            Cmd::ClearExternalTags => self.clear_external(),
             Cmd::TreeView(i) => {
                 if let Some(v) = crate::library::tree::View::ALL.get(i as usize) {
                     self.set_tree_view(*v);

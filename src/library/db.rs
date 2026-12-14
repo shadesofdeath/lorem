@@ -45,6 +45,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod backup;
+mod external;
 mod history;
 mod scrobble_queue;
 pub use history::{Listen, Outcome, SkipStats, HISTORY_MAX};
@@ -278,6 +279,8 @@ impl Db {
         conn.set_prepared_statement_cache_capacity(32);
         let fts5 = fts5_compiled(&conn);
         migrate(&mut conn, fts5)?;
+        // Faz 47: kept beside the numbered schema versions (see `db/external.rs`).
+        conn.execute_batch(external::SCHEMA).db()?;
         let fts = fts5 && table_exists(&conn, "tracks_fts").db()?;
         Ok(Db {
             conn,
@@ -744,9 +747,9 @@ impl Db {
     /// those of files without a row. A step's `new` may be a later step's `old`, so
     /// apply the steps once and in order. Returns the number of rows moved.
     ///
-    /// Only rows and statistics name files: the art cache, lyrics and the scrobble
-    /// queue use tag-based keys. A table added later that stores a `path` or a
-    /// `path#subsong` key must follow here too.
+    /// Only rows, statistics and external tags (Faz 47) name files: the art
+    /// cache, lyrics and the scrobble queue use tag-based keys. A table added
+    /// later that stores a `path` or a `path#subsong` key must follow here too.
     pub fn rename_files(&mut self, steps: &[(String, String)]) -> Result<usize, String> {
         let tx = self
             .conn
@@ -776,6 +779,8 @@ impl Db {
                 let moves: Vec<(i64, String)> =
                     ids.into_iter().map(|id| (id, new.clone())).collect();
                 moved += move_all(&tx, &moves).db()?;
+                // External tags of files without a row (Faz 47).
+                external::move_path(&tx, &old, &new, None).db()?;
                 // Statistics of files without a row: `old#n` ('$' follows '#').
                 let lo = format!("{old}#");
                 let left = keys
@@ -1755,7 +1760,23 @@ fn upsert_all(
     let mut add = conn
         .prepare_cached("INSERT INTO track_values(track_id, field, value) VALUES (?1, ?2, ?3)")?;
     let mut ids = Vec::with_capacity(tracks.len());
+    // Faz 47: tracks with external tags are stored with them on top.
+    let overlays = external::any(conn)?;
     for t in tracks {
+        let overlaid;
+        let t = match overlays
+            .then(|| external::overlay_for(conn, &t.path, t.subsong))
+            .transpose()?
+            .flatten()
+        {
+            Some(o) => {
+                let mut c = t.clone();
+                crate::library::external::apply(&mut c, &o);
+                overlaid = c;
+                &overlaid
+            }
+            None => t,
+        };
         let added = if t.added != 0 { t.added } else { now };
         let id: i64 = upsert.query_row(
             params![
@@ -1819,6 +1840,7 @@ fn move_all(conn: &Connection, moves: &[(i64, String)]) -> rusqlite::Result<usiz
         conn.prepare_cached("DELETE FROM tracks WHERE path = ?1 AND subsong = ?2 AND id <> ?3")?;
     let mut set = conn.prepare_cached("UPDATE tracks SET path = ?2, missing = 0 WHERE id = ?1")?;
     let mut stats = conn.prepare_cached("UPDATE OR REPLACE stats SET key = ?2 WHERE key = ?1")?;
+    let overlays = external::any(conn)?;
     let mut moved = 0;
     for (id, new_path) in moves {
         let row = get
@@ -1834,6 +1856,9 @@ fn move_all(conn: &Connection, moves: &[(i64, String)]) -> rusqlite::Result<usiz
                 stats_key(&old_path, subsong),
                 stats_key(new_path, subsong)
             ])?;
+            if overlays {
+                external::move_path(conn, &old_path, new_path, Some(to_u32(subsong)))?;
+            }
         }
         moved += 1;
     }

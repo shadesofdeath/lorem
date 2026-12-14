@@ -384,7 +384,7 @@ impl Controller {
 
     /// The selected rows' tracks (the focused row's without a selection),
     /// each file once, in playlist order.
-    fn command_selection(&self) -> Vec<std::sync::Arc<TrackInfo>> {
+    pub(super) fn command_selection(&self) -> Vec<std::sync::Arc<TrackInfo>> {
         let Some(p) = self.m.active_playlist() else {
             return Vec::new();
         };

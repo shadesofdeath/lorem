@@ -317,6 +317,15 @@ impl BulkTagsDialog {
         }
     }
 
+    /// Files of the last write that the library keeps as external tags
+    /// (Faz 47).
+    pub fn stored(&mut self, env: &Env, n: usize) {
+        if n > 0 {
+            self.m.stored(n);
+            self.update(env);
+        }
+    }
+
     /// `APP_BULK_TAGS`: the MusicBrainz thread has answers.
     pub fn poll(&mut self, env: &Env) {
         let answers = self.mb.as_ref().map(MbLookup::take).unwrap_or_default();

@@ -54,7 +54,7 @@ use crate::audio::dsp::convolver::{ImpulseResponse, IrError};
 use crate::audio::engine::{Engine, Notifier};
 use crate::audio::output::OutputKind;
 use crate::audio::waveform::{WaveformCache, WaveformService, APP_WAVEFORM};
-use crate::config::settings::OutputSettings;
+use crate::config::settings::{OutputSettings, WhenUnwritable};
 use crate::config::{Paths, Settings, State};
 use crate::geom::{px, Rect};
 use crate::log_error;
@@ -129,6 +129,11 @@ enum DialogResult {
     SaveCover { path: PathBuf, data: Vec<u8> },
     /// A deferred shell action failed: the status bar message.
     Failed(String),
+    /// The answer to "keep these tag edits in the library?" (Faz 47).
+    External {
+        items: Vec<crate::app::controller::Unwritable>,
+        store: bool,
+    },
     /// A deferred Preferences action (§17.2) finished.
     Prefs(prefs_glue::PrefsDone),
     /// A step of File › Backup… or Restore… (Faz 37).
@@ -1874,11 +1879,16 @@ impl Gui {
                     self.auto_dlg = AutoplaylistDialog::open(self.main, &env);
                 }
             }
-            Cmd::ConfigureFolders | Cmd::Preferences => {
+            Cmd::ConfigureFolders | Cmd::Preferences | Cmd::EditQuickTags => {
+                let page = match cmd {
+                    Cmd::ConfigureFolders => Some(dlg::prefs::LIBRARY),
+                    Cmd::EditQuickTags => Some(dlg::prefs::TAGGING),
+                    _ => None,
+                };
                 if let Some(w) = &mut self.prefs {
                     w.activate();
-                    if cmd == Cmd::ConfigureFolders {
-                        w.set_page(dlg::prefs::LIBRARY);
+                    if let Some(page) = page {
+                        w.set_page(page);
                     }
                 } else {
                     let env = dlg::Env {
@@ -1897,8 +1907,8 @@ impl Gui {
                         w.set_bit_perfect(bit_perfect);
                         w.set_file_types(crate::app::filetypes::file_types_registered());
                         w.set_format_sample(&self.ctl.m);
-                        if cmd == Cmd::ConfigureFolders {
-                            w.set_page(dlg::prefs::LIBRARY);
+                        if let Some(page) = page {
+                            w.set_page(page);
                         }
                     }
                     self.init_prefs_integrations();
@@ -2368,7 +2378,13 @@ impl Gui {
             // Nothing to read (CUE regions, demo fixture): library information.
             _ => {
                 if let Some(w) = self.props.as_mut() {
-                    w.set_fields(&env, seq, Vec::new());
+                    w.set_fields(
+                        &env,
+                        seq,
+                        Vec::new(),
+                        self.ctl.m.store.external(),
+                        self.ctl.ext.mode,
+                    );
                 }
             }
         }
@@ -2388,15 +2404,24 @@ impl Gui {
                         t: &self.ctl.u.t,
                         software: self.software,
                     };
+                    let ext = self.ctl.m.store.external();
+                    let mode = self.ctl.ext.mode;
                     if self.bulk_dlg.as_ref().is_some_and(|w| w.wants(seq)) {
                         if let Some(w) = self.bulk_dlg.as_mut() {
-                            w.set_fields(&env, seq, files);
+                            w.set_fields(
+                                &env,
+                                seq,
+                                crate::app::controller::with_external(ext, files),
+                            );
                         }
                     } else if let Some(w) = self.props.as_mut() {
-                        w.set_fields(&env, seq, files);
+                        w.set_fields(&env, seq, files, ext, mode);
                     }
                 }
-                TagEvent::Written { results } => {
+                TagEvent::Written {
+                    results,
+                    unwritable,
+                } => {
                     let written: Vec<String> = results
                         .iter()
                         .filter(|(_, r)| r.is_ok())
@@ -2410,9 +2435,20 @@ impl Gui {
                         };
                         w.written(&env, &results);
                     }
-                    self.ctl.tags_written(results);
+                    if let Some(w) = self.bulk_dlg.as_mut() {
+                        let env = dlg::Env {
+                            gfx: &self.gfx,
+                            t: &self.ctl.u.t,
+                            software: self.software,
+                        };
+                        if self.ctl.ext.mode == WhenUnwritable::Library {
+                            w.stored(&env, unwritable.len());
+                        }
+                    }
+                    self.ctl.tags_written(results, unwritable);
                     self.art_files_changed(&written);
                 }
+                TagEvent::Planned { batch, errors } => self.ctl.quick_planned(batch, &errors),
             }
         }
         self.apply();
@@ -2437,9 +2473,35 @@ impl Gui {
         }));
     }
 
+    /// `[tagging] when_unwritable = "ask"` (Faz 47): whether the tag edits of
+    /// files that cannot be tagged are kept in the library instead.
+    fn ask_external(&self, items: Vec<crate::app::controller::Unwritable>) {
+        let n = items.len();
+        let name = items
+            .first()
+            .map(|(p, _, _)| p.rsplit(['\\', '/']).next().unwrap_or(p).to_string())
+            .unwrap_or_default();
+        let text = if n == 1 {
+            t!("external.ask_one", name = name)
+        } else {
+            t!("external.ask_many", count = n)
+        };
+        self.run_dialog(move |owner| {
+            let store = dialogs::ask(Some(owner), t!("app.name"), &text);
+            Some(DialogResult::External { items, store })
+        });
+    }
+
     fn dialog_done(&mut self) {
         while let Ok(r) = self.dialog_rx.try_recv() {
             match r {
+                DialogResult::External { items, store } => {
+                    if store {
+                        self.ctl.store_external(items);
+                    } else {
+                        self.ctl.external_declined(&items);
+                    }
+                }
                 DialogResult::Load(paths, mode) => self.loader.load(paths, mode),
                 DialogResult::Playlists(paths) => {
                     for p in paths {
@@ -2622,8 +2684,16 @@ impl Gui {
             for batch in fx.tag_writes {
                 t.write(batch);
             }
+            for (op, paths, known) in fx.quick_plans {
+                t.plan_quick(op, paths, known);
+            }
+        }
+        if !fx.ask_external.is_empty() {
+            self.ask_external(fx.ask_external);
         }
         if let Some(lib) = &self.library {
+            // Before the fresh tags: their rows are stored with these applied.
+            lib.set_external(fx.external);
             lib.tags_written(fx.tagged);
             for (key, when) in fx.played {
                 lib.record_play(key, when);
@@ -4108,6 +4178,7 @@ impl Gui {
                 }
             }
             Action::WriteTags(batch) => self.ctl.write_tags(batch),
+            Action::StoreExternal(items) => self.ctl.unwritable(items),
             Action::OpenFormat(paths) => {
                 if let Some(w) = self.format.take() {
                     w.win().destroy();
@@ -4400,6 +4471,7 @@ impl Gui {
                     }
                 }
                 LibEvent::Merged(r) => self.merged(r),
+                LibEvent::External(list) => self.ctl.external_loaded(list),
                 LibEvent::Error(e) => self.ctl.message(e),
             }
         }
@@ -5253,6 +5325,10 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         gui.start_config_watch();
     }
     gui.init_integrations(saving.then(|| paths.library_db()));
+    // Quick tag presets (Faz 45) for the menus and the shortcuts.
+    gui.ctl.set_quick_tags(&gui.settings.tagging.quick);
+    gui.ctl
+        .set_when_unwritable(gui.settings.tagging.when_unwritable);
     // Plugins (Faz 30): normal runs only; the demo fixture starts no program.
     if saving {
         gui.start_plugins();

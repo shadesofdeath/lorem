@@ -19,7 +19,7 @@ pub fn taggable(t: &TrackInfo) -> bool {
 
 /// `Cannot write tags: <file> (<reason>)`, with the number of other failures
 /// (in the interface language, §18; the reason as the tag writer words it).
-fn cannot_write(errors: &[(String, String)]) -> Option<String> {
+pub(super) fn cannot_write(errors: &[(String, String)]) -> Option<String> {
     let (path, reason) = errors.first()?;
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
     let msg = crate::t!("tags.cannot_write", name = name, reason = reason);
@@ -59,6 +59,13 @@ impl Controller {
     /// Hands tag edits to the writer. A file that is playing waits until the
     /// track changes (`Tag update queued (file in use)`).
     pub fn write_tags(&mut self, batch: Batch) {
+        self.note_external_writes(&batch);
+        self.write_tags_noted(batch);
+    }
+
+    /// [`Self::write_tags`] once the fields written to files with external
+    /// tags are noted (Faz 47).
+    pub(super) fn write_tags_noted(&mut self, batch: Batch) {
         let mut now = Vec::new();
         let mut queued = false;
         for (path, edits) in batch {
@@ -178,8 +185,14 @@ impl Controller {
     }
 
     /// Results of the tag writer: the new tags reach the open playlists and the
-    /// library; failures are reported in the status bar.
-    pub fn tags_written(&mut self, results: Vec<(String, Result<TrackInfo, String>)>) {
+    /// library; failures are reported in the status bar. Files that cannot be
+    /// tagged at all (`unwritable`, with their edits) go to external tags as
+    /// `[tagging] when_unwritable` says (Faz 47).
+    pub fn tags_written(
+        &mut self,
+        results: Vec<(String, Result<TrackInfo, String>)>,
+        unwritable: Vec<(String, Vec<crate::tags::write::Edit>)>,
+    ) {
         let mut fresh = Vec::new();
         let mut errors = Vec::new();
         for (path, r) in results {
@@ -188,9 +201,18 @@ impl Controller {
                 Err(e) => errors.push((path, e)),
             }
         }
+        let ok: Vec<String> = fresh.iter().map(|t| t.path.clone()).collect();
+        let failed: Vec<String> = errors.iter().map(|(p, _)| p.clone()).collect();
+        let mut routed = self.external_after_write(&ok, &failed, unwritable);
+        if self.ext.mode == crate::config::settings::WhenUnwritable::Never {
+            routed.clear();
+        }
+        routed.retain(|(_, _, e)| e.iter().any(crate::library::external::keeps));
+        errors.retain(|(p, _)| !routed.iter().any(|(r, _, _)| r.eq_ignore_ascii_case(p)));
         if let Some(msg) = cannot_write(&errors) {
             self.message(msg);
         }
+        self.unwritable(routed);
         if fresh.is_empty() {
             return;
         }

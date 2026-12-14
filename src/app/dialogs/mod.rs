@@ -102,6 +102,9 @@ pub enum Action {
     SetWatch(bool),
     /// Write tag edits (Properties OK / Apply, Format from file name).
     WriteTags(crate::app::tagger::Batch),
+    /// Tag edits of tracks that cannot be tagged, for the library to keep
+    /// (Properties, Faz 47): (path, subsong, edits).
+    StoreExternal(Vec<crate::app::controller::Unwritable>),
     /// Properties › Tools › Format from file name…: open the pattern dialog for
     /// the window's files.
     OpenFormat(Vec<String>),
@@ -204,6 +207,21 @@ pub struct PrefsValues {
     /// Playback › keep "Stop after current" on after it has stopped playback
     /// (and across restarts) instead of clearing it.
     pub keep_stop_after_current: bool,
+    /// Tagging › the quick tag preset being edited (Faz 45): window state,
+    /// never kept and never a change ([`UiIndex`] values are all equal).
+    pub quick_sel: UiIndex,
+}
+
+/// An index the pages keep with the values (the preset being edited) that
+/// never makes two [`PrefsValues`] differ: OK / Apply and the dirty check
+/// see only what is kept.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UiIndex(pub usize);
+
+impl PartialEq for UiIndex {
+    fn eq(&self, _: &UiIndex) -> bool {
+        true
+    }
 }
 
 /// Preferences buttons that act at once (§17.2).
@@ -239,6 +257,13 @@ pub enum PrefsCmd {
     /// Display › Formatting › Reset: the format string back to its default
     /// (done by the window itself, Faz 36).
     ResetFormat(crate::ui::formats::FormatKind),
+    /// Tagging › quick tags (Faz 45): a new preset, removing or moving the
+    /// one being edited. The window does these itself (the list is kept with
+    /// OK / Apply).
+    QuickAdd,
+    QuickRemove,
+    QuickUp,
+    QuickDown,
 }
 
 /// The Radio browser's left list (§14.2).

@@ -338,6 +338,8 @@ pub struct Settings {
     pub output: OutputSettings,
     pub dsp: DspSettings,
     pub library: LibrarySettings,
+    /// `[tagging]` (Faz 45): the quick tag presets.
+    pub tagging: TaggingSettings,
     pub lyrics: LyricsSettings,
     pub art: ArtSettings,
     pub lastfm: LastFmSettings,
@@ -863,6 +865,64 @@ impl Default for LibrarySettings {
     }
 }
 
+/// Most quick tag presets (`[[tagging.quick]]`, Faz 45): one bindable
+/// command each (`tags.quick.1` … `tags.quick.20`).
+pub const QUICK_TAGS_MAX: usize = 20;
+
+config_enum! {
+    /// `[[tagging.quick]] mode` (Faz 45): what a quick tag preset does to its
+    /// field. `set` replaces the values, `add` appends the values a
+    /// multi-value field lacks (a single-value field is replaced), `toggle`
+    /// removes the values when every selected track has them and adds them
+    /// otherwise, `clear` removes the field.
+    pub enum QuickMode {
+        #[default]
+        Set = "set",
+        Add = "add",
+        Toggle = "toggle",
+        Clear = "clear",
+    }
+}
+
+/// One quick tag preset (`[[tagging.quick]]`, Faz 45): `Mood: Calm`,
+/// `Rating: 5`, `Clear mood`. `field` is a tag field as Properties names it
+/// (`Genre`, `Mood`, a custom name) or `Rating` (the library rating, 0–5);
+/// `value` may hold several values separated by `; `.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuickTag {
+    pub name: String,
+    pub field: String,
+    pub value: String,
+    pub mode: QuickMode,
+}
+
+config_enum! {
+    /// `tagging.when_unwritable` (Faz 47): what happens to tag edits of a
+    /// file that cannot be tagged (a format without a tag writer, a
+    /// read-only file or medium, a CUE sheet track): ask each time, keep them
+    /// in the library as external tags, or report them and keep nothing.
+    pub enum WhenUnwritable {
+        #[default]
+        Ask = "ask",
+        Library = "library",
+        Never = "never",
+    }
+}
+
+/// `[tagging]`
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaggingSettings {
+    /// Faz 47: tag edits of files that cannot be tagged.
+    pub when_unwritable: WhenUnwritable,
+    /// The quick tag presets in menu order (at most [`QUICK_TAGS_MAX`]); not
+    /// written while empty, so a hand-added `[[tagging.quick]]` list stays
+    /// valid TOML next to the section.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub quick: Vec<QuickTag>,
+}
+
 /// `[lyrics]`
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1084,6 +1144,11 @@ const SHORTCUTS: &str = "shortcuts";
 /// The `[plugins]` section: lists of tables, checked by [`fix_plugins`].
 const PLUGINS: &str = "plugins";
 
+/// The `[tagging]` section; its `quick` list (absent by default) is checked
+/// by [`fix_quick_tags`].
+const TAGGING: &str = "tagging";
+const QUICK: &str = "quick";
+
 impl Settings {
     /// Reads `config.toml`; never fails.
     ///
@@ -1220,7 +1285,7 @@ impl Settings {
                 needs_write = true;
             }
             section.retain(|key, _| {
-                let known = defaults.contains_key(key);
+                let known = defaults.contains_key(key) || (name == TAGGING && key == QUICK);
                 if !known {
                     let setting = format!("{name}.{key}");
                     warnings.push(Warning::new(
@@ -1241,6 +1306,7 @@ impl Settings {
         fix_chain(&mut doc, &mut warnings);
         fix_chain_presets(&mut doc, &mut warnings);
         fix_plugins(&mut doc, &mut warnings);
+        fix_quick_tags(&mut doc, &mut warnings);
         file::drop_invalid::<Settings>(&mut doc, |section, key, value| {
             warnings.push(invalid_value(&schema, section, key, value));
         });
@@ -1677,6 +1743,75 @@ fn fix_plugins(doc: &mut Table, warnings: &mut Vec<Warning>) {
     });
 }
 
+/// `[[tagging.quick]]` (Faz 45): a list of tables with string `name`,
+/// `field`, `value` and a `mode`; unknown keys, values of the wrong type and
+/// unknown modes are dropped with a warning each (the entry keeps its other
+/// keys). Entries that are no table and those past [`QUICK_TAGS_MAX`] are
+/// dropped; an entry without a field stays (in its place: the shortcuts
+/// `tags.quick.N` follow positions) and says so when it is used.
+fn fix_quick_tags(doc: &mut Table, warnings: &mut Vec<Warning>) {
+    let Some(Value::Table(section)) = doc.get_mut(TAGGING) else {
+        return;
+    };
+    let setting = format!("{TAGGING}.{QUICK}");
+    let Some(value) = section.get_mut(QUICK) else {
+        return;
+    };
+    let Value::Array(entries) = value else {
+        warnings.push(Warning::new(
+            "config_load.expected_list",
+            &[("setting", &setting)],
+        ));
+        section.remove(QUICK);
+        return;
+    };
+    let Ok(Value::Table(keys)) = Value::try_from(QuickTag::default()) else {
+        return;
+    };
+    let mut index = 0;
+    let mut kept = 0;
+    entries.retain_mut(|entry| {
+        let name = format!("{setting}[{index}]");
+        index += 1;
+        let Value::Table(fields) = entry else {
+            warnings.push(Warning::new(
+                "config_load.value_ignored",
+                &[("setting", &name)],
+            ));
+            return false;
+        };
+        let mut schema = Table::new();
+        schema.insert(name.clone(), Value::Table(keys.clone()));
+        fields.retain(|key, v| {
+            if !keys.contains_key(key) {
+                let field = format!("{name}.{key}");
+                warnings.push(Warning::new(
+                    "config_load.unknown_setting",
+                    &[("name", &field)],
+                ));
+                return false;
+            }
+            let ok = match v.as_str() {
+                Some(text) => key != "mode" || QuickMode::parse(text).is_some(),
+                None => false,
+            };
+            if !ok {
+                warnings.push(invalid_value(&schema, &name, Some(key), v));
+            }
+            ok
+        });
+        if kept == QUICK_TAGS_MAX {
+            warnings.push(Warning::new(
+                "config_load.value_ignored",
+                &[("setting", &name)],
+            ));
+            return false;
+        }
+        kept += 1;
+        true
+    });
+}
+
 /// Whether a table deserializes as an entry of one `[plugins]` list.
 type EntryCheck = fn(Table) -> bool;
 
@@ -1843,13 +1978,14 @@ client_id = ""
 # "Ctrl+O" = "file.open"  … bütün komut kimlikleri; global = ["Ctrl+Alt+P:playback.playpause"]
 "##;
 
-    const SECTIONS: [&str; 13] = [
+    const SECTIONS: [&str; 14] = [
         "general",
         "display",
         "playback",
         "output",
         "dsp",
         "library",
+        "tagging",
         "lyrics",
         "art",
         "lastfm",
@@ -1890,9 +2026,9 @@ client_id = ""
         assert_eq!(r.needs_write, !BEYOND_README.is_empty());
     }
 
-    /// Keys added after README §17.1 by the user-requested phases (Faz 19–43):
+    /// Keys added after README §17.1 by the user-requested phases (Faz 19–47):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 29] = [
+    const BEYOND_README: [(&str, &str); 31] = [
         // Faz 36: the window title, status bar, tray and mini player formats.
         (
             "year_album | folder\n",
@@ -1958,6 +2094,10 @@ client_id = ""
         ("resume = true\n", "stop_on_error = false\n"),
         ("stop_on_error = false\n", "intro_scan_s = 10\n"),
         ("intro_scan_s = 10\n", "keep_display_awake = false\n"),
+        // Faz 45: the quick tag presets, none by default (only the header).
+        ("watch = true\n", "\n[tagging]\n"),
+        // Faz 47: external tags for files that cannot be tagged.
+        ("\n[tagging]\n", "when_unwritable = \"ask\"\n"),
     ];
 
     /// The README schema with the later keys in place.
@@ -1968,6 +2108,81 @@ client_id = ""
             s = s.replacen(after, &format!("{after}{line}"), 1);
         }
         s
+    }
+
+    /// Faz 45: `[[tagging.quick]]` presets are read with their modes; bad
+    /// keys, values and modes are dropped one by one, entries past 20 go, and
+    /// a saved list reads back the same.
+    #[test]
+    fn quick_tag_presets_are_read_checked_and_written() {
+        let r = from_text(
+            "[tagging]\n\
+             [[tagging.quick]]\nname = \"Calm\"\nfield = \"Mood\"\nvalue = \"Calm\"\nmode = \"toggle\"\n\
+             [[tagging.quick]]\nname = \"Five\"\nfield = \"Rating\"\nvalue = \"5\"\n",
+        );
+        assert!(r.warnings.is_empty(), "{:?}", texts(&r));
+        let q = &r.settings.tagging.quick;
+        assert_eq!(q.len(), 2);
+        assert_eq!(q[0].mode, QuickMode::Toggle);
+        assert_eq!(q[1].mode, QuickMode::Set);
+        assert_eq!(q[1].field, "Rating");
+        let r = from_text(
+            "[[tagging.quick]]\nname = \"A\"\nfield = \"Mood\"\nmode = \"flip\"\ncolor = 3\nvalue = 7\n\
+             [[tagging.quick]]\nname = \"B\"\n",
+        );
+        let w = texts(&r);
+        assert!(
+            w.iter().any(|t| t.contains("tagging.quick[0].color")),
+            "{w:?}"
+        );
+        assert!(
+            w.iter()
+                .any(|t| t.contains("tagging.quick[0]") && t.contains("mode")),
+            "{w:?}"
+        );
+        assert!(
+            w.iter()
+                .any(|t| t.contains("tagging.quick[0]") && t.contains("value")),
+            "{w:?}"
+        );
+        let q = &r.settings.tagging.quick;
+        assert_eq!(q.len(), 2, "an entry without a field keeps its place");
+        assert_eq!(
+            (q[0].name.as_str(), q[0].mode, q[0].value.as_str()),
+            ("A", QuickMode::Set, "")
+        );
+        assert_eq!(q[1].field, "");
+        let r = from_text("[tagging]\nquick = 3\n");
+        assert!(texts(&r).iter().any(|t| t.contains("tagging.quick")));
+        assert!(r.settings.tagging.quick.is_empty());
+        let many: String = (0..25)
+            .map(|i| format!("[[tagging.quick]]\nname = \"P{i}\"\nfield = \"Mood\"\n"))
+            .collect();
+        let r = from_text(&many);
+        assert_eq!(r.settings.tagging.quick.len(), QUICK_TAGS_MAX);
+        assert_eq!(r.warnings.len(), 5);
+        // Written and read back.
+        let mut s = Settings::default();
+        s.tagging.quick = crate::app::quick_tags::demo();
+        let text = toml::to_string(&s).expect("serialize");
+        assert!(text.contains("[[tagging.quick]]"), "{text}");
+        let r = from_text(&text);
+        assert!(r.warnings.is_empty(), "{:?}", texts(&r));
+        assert_eq!(r.settings, s);
+        // None by default: only the header.
+        let text = toml::to_string(&Settings::default()).expect("serialize");
+        assert!(
+            text.contains("\n[tagging]\nwhen_unwritable = \"ask\"\n\n[lyrics]"),
+            "{text}"
+        );
+        // Faz 47: the three answers, anything else the default with a warning.
+        let r = from_text("[tagging]\nwhen_unwritable = \"library\"\n");
+        assert_eq!(r.settings.tagging.when_unwritable, WhenUnwritable::Library);
+        let r = from_text("[tagging]\nwhen_unwritable = \"sometimes\"\n");
+        assert_eq!(r.settings.tagging.when_unwritable, WhenUnwritable::Ask);
+        assert!(texts(&r)
+            .iter()
+            .any(|t| t.contains("tagging.when_unwritable")));
     }
 
     /// Faz 32: `display.vis_refresh_hz` takes 30 or 60; anything else is an
@@ -2494,6 +2709,10 @@ client_id = ""
             library: LibrarySettings {
                 folders: vec![r"C:\Music".to_owned(), r"D:\Müzik\Arşiv".to_owned()],
                 watch: false,
+            },
+            tagging: TaggingSettings {
+                when_unwritable: WhenUnwritable::Never,
+                quick: crate::app::quick_tags::demo(),
             },
             lyrics: LyricsSettings {
                 lrclib: false,

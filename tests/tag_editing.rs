@@ -153,10 +153,13 @@ fn written_tags_reach_the_playlist_and_the_library() {
         play_count: 0,
         ..old.clone()
     };
-    c.tags_written(vec![
-        (old.path.clone(), Ok(fresh)),
-        ("C:\\Music\\gone.flac".into(), Err("File not found".into())),
-    ]);
+    c.tags_written(
+        vec![
+            (old.path.clone(), Ok(fresh)),
+            ("C:\\Music\\gone.flac".into(), Err("File not found".into())),
+        ],
+        Vec::new(),
+    );
     let t = c.m.store.get(id).expect("track");
     assert_eq!(t.title, "Paper Boats (Remastered)");
     assert_eq!((t.rating, t.play_count), (4, 7));
@@ -276,7 +279,7 @@ fn tag_writer_writes_and_rereads_real_files() {
         ),
     ]);
     let results = wait_for(&t, |e| match e {
-        TagEvent::Written { results } => Some(results),
+        TagEvent::Written { results, .. } => Some(results),
         _ => None,
     });
     assert_eq!(results.len(), 2);
@@ -320,7 +323,7 @@ fn tag_writer_writes_and_rereads_real_files() {
         }],
     )]);
     let results = wait_for(&t, |e| match e {
-        TagEvent::Written { results } => Some(results),
+        TagEvent::Written { results, .. } => Some(results),
         _ => None,
     });
     assert_eq!(results[0].1.as_ref().expect("written").genre, "");

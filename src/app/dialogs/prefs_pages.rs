@@ -12,8 +12,9 @@ use super::prefs_form::{text, AppInfo, Choices, Row, Slider, TextBox, CHECK_INDE
 use super::{PrefsCmd, PrefsValues};
 use crate::audio::asio::Mode as AsioMode;
 use crate::config::settings::{
-    limits, DsdMode, IntroScan, Language, Layout, LyricsAlign, LyricsFont, OutputSettings, Render,
-    ReplayGainMode, Theme, TreeView, VisRefresh,
+    limits, DsdMode, IntroScan, Language, Layout, LyricsAlign, LyricsFont, OutputSettings,
+    QuickMode, QuickTag, Render, ReplayGainMode, Theme, TreeView, VisRefresh, WhenUnwritable,
+    QUICK_TAGS_MAX,
 };
 use crate::i18n::{self, Lang};
 use crate::library::track::TrackInfo;
@@ -26,6 +27,10 @@ pub const LYRICS_FOLDER_ID: u16 = 281;
 pub const ART_CACHE_ID: u16 = 282;
 /// Display › Formatting, in the order of [`FormatKind::ALL`].
 pub const FORMAT_IDS: [u16; 6] = [283, 284, 285, 286, 287, 288];
+/// Tagging › the quick tag preset's name, field and value (Faz 45).
+pub const QUICK_NAME_ID: u16 = 294;
+pub const QUICK_FIELD_ID: u16 = 295;
+pub const QUICK_VALUE_ID: u16 = 296;
 
 /// General › Rendering: the renderer is chosen when the program starts.
 pub const RESTART_NOTE: &str = "prefs.general.restart_note";
@@ -886,6 +891,231 @@ pub fn radio() -> Vec<Row> {
     ]
 }
 
+/// Tagging › Mode, in the order of [`QuickMode::ALL`].
+/// `[tagging] when_unwritable` (Faz 47), in `WhenUnwritable::ALL` order.
+const UNWRITABLE: &[&str] = &[
+    "prefs.tagging.unwritable_ask",
+    "prefs.tagging.unwritable_library",
+    "prefs.tagging.unwritable_never",
+];
+
+const QUICK_MODES: &[&str] = &[
+    "prefs.tagging.mode_set",
+    "prefs.tagging.mode_add",
+    "prefs.tagging.mode_toggle",
+    "prefs.tagging.mode_clear",
+];
+
+/// The preset being edited (none while the list is empty).
+fn quick_preset(v: &PrefsValues) -> Option<&QuickTag> {
+    v.settings.tagging.quick.get(v.quick_sel.0)
+}
+
+fn quick_preset_mut(v: &mut PrefsValues) -> Option<&mut QuickTag> {
+    let i = v.quick_sel.0;
+    v.settings.tagging.quick.get_mut(i)
+}
+
+fn has_quick_preset(v: &PrefsValues) -> bool {
+    quick_preset(v).is_some()
+}
+
+/// Tagging › Preset: `1. Mood: Calm` …, or `(none)`.
+pub fn quick_preset_names(lang: Lang, v: &PrefsValues, _: &AppInfo) -> Vec<String> {
+    let list = &v.settings.tagging.quick;
+    if list.is_empty() {
+        return vec![text(lang, "prefs.tagging.none").to_string()];
+    }
+    list.iter()
+        .enumerate()
+        .map(|(i, p)| format!("{}. {}", i + 1, quick_label(lang, i, p)))
+        .collect()
+}
+
+/// A preset's menu label; `Quick tag N` while it has neither a name nor a
+/// field.
+pub fn quick_label(lang: Lang, i: usize, p: &QuickTag) -> String {
+    match crate::app::quick_tags::label(p) {
+        l if l.is_empty() => i18n::format(text(lang, "quick_tags.unnamed"), &[("n", &(i + 1))]),
+        l => l,
+    }
+}
+
+/// Tagging › Field: what the field is (or that it is none).
+fn quick_field_note(lang: Lang, v: &PrefsValues, _: &AppInfo) -> String {
+    use crate::app::quick_tags::{target, Target};
+    let Some(p) = quick_preset(v) else {
+        return String::new();
+    };
+    if p.field.trim().is_empty() {
+        return text(lang, "prefs.tagging.field_hint").into();
+    }
+    match target(p) {
+        None => text(lang, "prefs.tagging.field_invalid").into(),
+        Some(Target::Rating(_)) => text(lang, "prefs.tagging.field_rating").into(),
+        Some(Target::Field { name, .. }) if crate::tags::fields::is_multi(&name) => {
+            text(lang, "prefs.tagging.field_multi").into()
+        }
+        Some(Target::Field { .. }) => String::new(),
+    }
+}
+
+/// Tagging › Shortcut: the chord bound to the preset's command, or how to
+/// bind one.
+fn quick_shortcut_text(lang: Lang, v: &PrefsValues, _: &AppInfo) -> String {
+    use crate::app::commands::{Cmd, KeyMap};
+    let i = v.quick_sel.0;
+    if quick_preset(v).is_none() {
+        return String::new();
+    }
+    let (keys, _) = KeyMap::from_shortcuts(&v.settings.shortcuts);
+    let chord = keys.label_for(Cmd::QuickTag(i as u8));
+    if chord.is_empty() {
+        i18n::format(text(lang, "prefs.tagging.no_shortcut"), &[("n", &(i + 1))])
+    } else {
+        chord
+    }
+}
+
+/// Tagging: the quick tag presets (Faz 45) — the preset being edited, Add /
+/// Remove / Move up / Move down, its name, field, value and mode, and the
+/// shortcut bound to it.
+pub fn tagging() -> Vec<Row> {
+    vec![
+        Row::title("prefs.tagging.quick"),
+        Row::line("prefs.tagging.quick_help").secondary(),
+        Row::combo_with(
+            "prefs.tagging.preset",
+            Choices::Dynamic(quick_preset_names),
+            |v, _| v.quick_sel.0,
+            |v, _, i| v.quick_sel.0 = i.min(v.settings.tagging.quick.len().saturating_sub(1)),
+        )
+        .wide(),
+        Row::buttons(&[
+            ("prefs.tagging.add", PrefsCmd::QuickAdd),
+            ("prefs.tagging.remove", PrefsCmd::QuickRemove),
+            ("prefs.tagging.up", PrefsCmd::QuickUp),
+            ("prefs.tagging.down", PrefsCmd::QuickDown),
+        ]),
+        Row::text(
+            "prefs.tagging.name",
+            TextBox {
+                id: QUICK_NAME_ID,
+                cue: "prefs.tagging.name_cue",
+                limit: 80,
+                width: 0,
+                unit: "",
+                button: None,
+                get: |v| quick_preset(v).map(|p| p.name.clone()).unwrap_or_default(),
+                set: |v, s| {
+                    if let Some(p) = quick_preset_mut(v) {
+                        p.name = s.to_string();
+                    }
+                },
+            },
+        )
+        .enabled_if(has_quick_preset),
+        Row::text(
+            "prefs.tagging.field",
+            TextBox {
+                id: QUICK_FIELD_ID,
+                cue: "prefs.tagging.field_cue",
+                limit: 64,
+                width: 160,
+                unit: "",
+                button: None,
+                get: |v| quick_preset(v).map(|p| p.field.clone()).unwrap_or_default(),
+                set: |v, s| {
+                    if let Some(p) = quick_preset_mut(v) {
+                        p.field = s.trim().to_string();
+                    }
+                },
+            },
+        )
+        .enabled_if(has_quick_preset)
+        .note(quick_field_note),
+        Row::text(
+            "prefs.tagging.value",
+            TextBox {
+                id: QUICK_VALUE_ID,
+                cue: "prefs.tagging.value_cue",
+                limit: 256,
+                width: 0,
+                unit: "",
+                button: None,
+                get: |v| quick_preset(v).map(|p| p.value.clone()).unwrap_or_default(),
+                set: |v, s| {
+                    if let Some(p) = quick_preset_mut(v) {
+                        p.value = s.to_string();
+                    }
+                },
+            },
+        )
+        .enabled_if(has_quick_preset),
+        Row::combo(
+            "prefs.tagging.mode",
+            QUICK_MODES,
+            |v, _| quick_preset(v).map_or(0, |p| index_of(QuickMode::ALL, &p.mode)),
+            |v, _, i| {
+                if let Some(p) = quick_preset_mut(v) {
+                    p.mode = pick(QuickMode::ALL, i, p.mode);
+                }
+            },
+        )
+        .wide()
+        .enabled_if(has_quick_preset),
+        Row::info("prefs.tagging.shortcut", quick_shortcut_text).enabled_if(has_quick_preset),
+        // Faz 47: external tags.
+        Row::title("prefs.tagging.unwritable"),
+        Row::line("prefs.tagging.unwritable_help").secondary(),
+        Row::combo(
+            "prefs.tagging.unwritable_choice",
+            UNWRITABLE,
+            |v, _| index_of(WhenUnwritable::ALL, &v.settings.tagging.when_unwritable),
+            |v, _, i| {
+                let cur = v.settings.tagging.when_unwritable;
+                v.settings.tagging.when_unwritable = pick(WhenUnwritable::ALL, i, cur);
+            },
+        )
+        .wide(),
+    ]
+}
+
+/// Tagging's Add / Remove / Move up / Move down: the list and the preset
+/// being edited change; `false` for every other command.
+pub fn quick_command(c: &PrefsCmd, v: &mut PrefsValues) -> bool {
+    let list = &mut v.settings.tagging.quick;
+    let i = v.quick_sel.0.min(list.len().saturating_sub(1));
+    match c {
+        PrefsCmd::QuickAdd => {
+            if list.len() < QUICK_TAGS_MAX {
+                list.push(QuickTag::default());
+                v.quick_sel.0 = list.len() - 1;
+            }
+        }
+        PrefsCmd::QuickRemove => {
+            if i < list.len() {
+                list.remove(i);
+            }
+            v.quick_sel.0 = i.min(list.len().saturating_sub(1));
+        }
+        PrefsCmd::QuickUp => {
+            if i > 0 && i < list.len() {
+                list.swap(i - 1, i);
+                v.quick_sel.0 = i - 1;
+            }
+        }
+        PrefsCmd::QuickDown => {
+            if i + 1 < list.len() {
+                list.swap(i, i + 1);
+                v.quick_sel.0 = i + 1;
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Advanced: log level; data folder; reset.
 pub fn advanced() -> Vec<Row> {
     vec![
@@ -911,6 +1141,69 @@ pub fn advanced() -> Vec<Row> {
 mod tests {
     use super::super::prefs_form::{default_values, Effect, FormPage, Kind, Target};
     use super::*;
+
+    /// Faz 45: Add / Remove / Move up / Move down edit the list and keep the
+    /// preset being edited in view; the selection is never a change.
+    #[test]
+    fn quick_tag_list_commands() {
+        let mut v = default_values();
+        let base = v.clone();
+        assert!(quick_command(&PrefsCmd::QuickAdd, &mut v));
+        assert_eq!(v.settings.tagging.quick.len(), 1);
+        assert_ne!(v, base, "a new preset is a change");
+        v.settings.tagging.quick[0].name = "A".into();
+        quick_command(&PrefsCmd::QuickAdd, &mut v);
+        v.settings.tagging.quick[1].name = "B".into();
+        assert_eq!(v.quick_sel.0, 1);
+        assert!(quick_command(&PrefsCmd::QuickUp, &mut v));
+        let names = |v: &PrefsValues| -> Vec<String> {
+            v.settings
+                .tagging
+                .quick
+                .iter()
+                .map(|p| p.name.clone())
+                .collect()
+        };
+        assert_eq!(names(&v), ["B", "A"]);
+        assert_eq!(v.quick_sel.0, 0);
+        quick_command(&PrefsCmd::QuickUp, &mut v);
+        assert_eq!(names(&v), ["B", "A"], "the first stays first");
+        quick_command(&PrefsCmd::QuickDown, &mut v);
+        assert_eq!(
+            (names(&v), v.quick_sel.0),
+            (vec!["A".into(), "B".into()], 1)
+        );
+        quick_command(&PrefsCmd::QuickRemove, &mut v);
+        assert_eq!((names(&v), v.quick_sel.0), (vec!["A".to_string()], 0));
+        let mut w = v.clone();
+        w.quick_sel.0 = 5;
+        assert_eq!(v, w, "the selection is window state");
+        for _ in 0..30 {
+            quick_command(&PrefsCmd::QuickAdd, &mut v);
+        }
+        assert_eq!(v.settings.tagging.quick.len(), QUICK_TAGS_MAX);
+        assert!(!quick_command(&PrefsCmd::OpenDataFolder, &mut v));
+        let lang = Lang::En;
+        let info = AppInfo::default();
+        assert_eq!(
+            quick_preset_names(lang, &default_values(), &info),
+            ["(none)"]
+        );
+        let names = quick_preset_names(lang, &v, &info);
+        assert_eq!(names[0], "1. A");
+        assert_eq!(names[1], "2. Quick tag 2");
+        v.quick_sel.0 = 0;
+        v.settings.tagging.quick[0].field = "Mood".into();
+        assert!(quick_field_note(lang, &v, &info).contains("Several values"));
+        v.settings.tagging.quick[0].field = "Lyrics".into();
+        assert_eq!(quick_field_note(lang, &v, &info), "Not a tag field");
+        assert!(quick_shortcut_text(lang, &v, &info).contains("Quick tags \u{203A} 1"));
+        v.settings
+            .shortcuts
+            .keys
+            .insert("Ctrl+Alt+1".into(), "tags.quick.1".into());
+        assert_eq!(quick_shortcut_text(lang, &v, &info), "Ctrl+Alt+1");
+    }
     use crate::geom::Rect;
     use crate::i18n::text_in;
     use crate::sys::mmdevice::DeviceInfo;
