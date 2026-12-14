@@ -310,6 +310,9 @@ fn render_with_menu(
 ) -> crate::sys::SysResult<crate::sys::d2d::BitmapTarget> {
     let (w, h) = o.size;
     let mut ctl = Controller::new(m, u);
+    if o.plugins {
+        ctl.set_plugins(crate::app::plugins::demo_config().command, false);
+    }
     ctl.layout(gfx, w, h);
     ctl.take_effects();
     match spec {
@@ -1553,6 +1556,39 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-about-licenses-dark",
         "--theme dark --dialog about:licenses",
+    ),
+    // Faz 30: Preferences › Plugins and custom commands in the menus.
+    (
+        "dialog-preferences-plugins-light",
+        "--theme light --dialog preferences:plugins",
+    ),
+    (
+        "dialog-preferences-plugins-dark",
+        "--theme dark --dialog preferences:plugins",
+    ),
+    (
+        "dialog-preferences-plugins-tr-light",
+        "--theme light --lang tr --dialog preferences:plugins",
+    ),
+    (
+        "dialog-preferences-plugins-150",
+        "--theme dark --scale 1.5 --dialog preferences:plugins",
+    ),
+    (
+        "a-light-context-plugins",
+        "--layout a --theme light --plugins --menu context@700,224",
+    ),
+    (
+        "a-dark-context-plugins-tr",
+        "--layout a --theme dark --lang tr --plugins --menu context@700,224",
+    ),
+    (
+        "a-light-menu-plugins-playback",
+        "--layout a --theme light --state playing --plugins --menu menubar:Playback",
+    ),
+    (
+        "b-light-context-tree-plugins",
+        "--layout b --theme light --plugins --menu context@100,192",
     ),
 ];
 

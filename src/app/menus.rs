@@ -2,10 +2,11 @@
 //! The labels are the `[menu.*]` texts of the interface language (§18), read
 //! each time a menu is built.
 
-use super::commands::{Cmd, KeyMap};
+use super::commands::{Cmd, CommandPlace, KeyMap};
 use super::model::{Model, Order, PlayStatus};
 use crate::i18n::Lang;
 use crate::playlist::columns::CustomColumns;
+use crate::plugins::{CommandConfig, CommandMode, ShowIn};
 use crate::ui::menu::{Item, Menu};
 use crate::ui::state::{LayoutKind, UiState};
 use crate::ui::theme::ThemeMode;
@@ -649,6 +650,42 @@ pub fn tree_context(library: bool) -> Menu {
     ])
 }
 
+/// Custom commands (Faz 30: `[[plugins.command]]` entries whose `show_in`
+/// names `place`) appended to `menu` after a separator, in configuration
+/// order; nothing when there are none. Only entries that can run are listed
+/// (enabled and valid, `CommandConfig::shows_in`; Preferences › Plugins
+/// tells why another is missing). Names are shown as written: `&` is
+/// doubled, so they carry no access key and cannot take one of the menu's.
+/// `tracks`: the menu has tracks to give; without, only `mode = "none"`
+/// entries, which take none, are enabled.
+pub fn add_custom_commands(
+    menu: &mut Menu,
+    commands: &[CommandConfig],
+    place: CommandPlace,
+    tracks: bool,
+) {
+    let want = match place {
+        CommandPlace::Row => ShowIn::Row,
+        CommandPlace::Tree => ShowIn::Tree,
+        CommandPlace::Playback => ShowIn::Playback,
+    };
+    let items: Vec<Item> = commands
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.shows_in(&want))
+        .filter_map(|(i, c)| {
+            let i = u16::try_from(i).ok()?;
+            let label = c.name.trim().replace('&', "&&");
+            let enabled = tracks || c.mode == CommandMode::None;
+            Some(Item::cmd(&label, Cmd::CustomCommand(i, place)).enabled(enabled))
+        })
+        .collect();
+    if !items.is_empty() {
+        menu.items.push(Item::sep());
+        menu.items.extend(items);
+    }
+}
+
 /// Search box context menu: the tree view (§7.5), named as the library tree
 /// names its views (`View::label`).
 pub fn tree_view_menu(current: crate::library::tree::View) -> Menu {
@@ -777,8 +814,99 @@ mod tests {
                 ("tray playing".to_string(), tray(&m)),
                 ("tray stopped".to_string(), tray(&stopped)),
             ]);
+            // Faz 30: the menus with custom commands at their end.
+            let commands = demo_commands();
+            for (name, mut menu, place) in [
+                ("row + commands", row_context(&e), CommandPlace::Row),
+                ("tree + commands", tree_context(true), CommandPlace::Tree),
+                (
+                    "playback + commands",
+                    menubar(3, &e),
+                    CommandPlace::Playback,
+                ),
+            ] {
+                add_custom_commands(&mut menu, &commands, place, true);
+                out.push((name.to_string(), menu));
+            }
             out
         })
+    }
+
+    /// Custom commands as `config.toml` might list them (Faz 30): names with
+    /// `&` and letters the menus use as access keys, one taking no tracks,
+    /// one switched off and two invalid ones.
+    fn demo_commands() -> Vec<CommandConfig> {
+        let c = |name: &str, show_in: Vec<ShowIn>| CommandConfig {
+            name: name.into(),
+            program: "x.exe".into(),
+            show_in,
+            ..CommandConfig::default()
+        };
+        vec![
+            c("Open in tag editor", vec![ShowIn::Row, ShowIn::Tree]),
+            c("Copy & paste path", vec![ShowIn::Row, ShowIn::Playback]),
+            CommandConfig {
+                mode: CommandMode::None,
+                ..c("Open notes", vec![ShowIn::Playback, ShowIn::Row])
+            },
+            CommandConfig {
+                enabled: false,
+                ..c("Switched off", vec![ShowIn::Row])
+            },
+            c("", vec![ShowIn::Row]),
+            c(
+                "Toolbar",
+                vec![ShowIn::Row, ShowIn::Other("toolbar".into())],
+            ),
+        ]
+    }
+
+    #[test]
+    fn custom_commands_follow_show_in() {
+        let commands = demo_commands();
+        let labels =
+            |m: &Menu| -> Vec<String> { m.items.iter().map(|i| i.label.clone()).collect() };
+        let mut row = Menu::new(vec![Item::cmd("Play", Cmd::PlayFocused)]);
+        add_custom_commands(&mut row, &commands, CommandPlace::Row, true);
+        assert_eq!(
+            labels(&row),
+            [
+                "Play",
+                "",
+                "Open in tag editor",
+                "Copy && paste path",
+                "Open notes"
+            ]
+        );
+        assert_eq!(
+            row.items[2].action,
+            Action::Cmd(Cmd::CustomCommand(0, CommandPlace::Row))
+        );
+        assert_eq!(
+            row.items[4].action,
+            Action::Cmd(Cmd::CustomCommand(2, CommandPlace::Row))
+        );
+        assert!(row.items.iter().all(|i| i.enabled));
+        // Without tracks only the entry that takes none can run.
+        let mut row = Menu::new(Vec::new());
+        add_custom_commands(&mut row, &commands, CommandPlace::Row, false);
+        let enabled: Vec<bool> = row.items.iter().skip(1).map(|i| i.enabled).collect();
+        assert_eq!(enabled, [false, false, true]);
+        let mut tree = Menu::new(Vec::new());
+        add_custom_commands(&mut tree, &commands, CommandPlace::Tree, true);
+        assert_eq!(labels(&tree), ["", "Open in tag editor"]);
+        assert_eq!(
+            tree.items[1].action,
+            Action::Cmd(Cmd::CustomCommand(0, CommandPlace::Tree))
+        );
+        let mut playback = Menu::new(Vec::new());
+        add_custom_commands(&mut playback, &commands, CommandPlace::Playback, true);
+        assert_eq!(labels(&playback), ["", "Copy && paste path", "Open notes"]);
+        // Nothing to add: the menu stays as it was, without a separator.
+        let mut plain = Menu::new(vec![Item::cmd("Play", Cmd::PlayFocused)]);
+        add_custom_commands(&mut plain, &commands[3..], CommandPlace::Row, true);
+        add_custom_commands(&mut plain, &[], CommandPlace::Tree, true);
+        assert_eq!(labels(&plain), ["Play"]);
     }
 
     /// The access key of `label` in lower case (the Turkish rules for

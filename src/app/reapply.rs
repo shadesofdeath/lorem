@@ -67,6 +67,9 @@ pub enum Reapply {
     Scrobbler,
     /// `[discord]`: Rich Presence.
     Discord,
+    /// `[plugins]` (Faz 30): the hooks and the custom commands take the new
+    /// lists; plugin processes restart when their list changed.
+    Plugins,
 }
 
 /// What must be applied again for `new` to be in effect where `old` was.
@@ -124,6 +127,7 @@ pub fn reapply(old: &Settings, new: &Settings) -> Vec<Reapply> {
             Reapply::Scrobbler,
         ),
         (old.discord != new.discord, Reapply::Discord),
+        (old.plugins != new.plugins, Reapply::Plugins),
     ];
     changes
         .into_iter()
@@ -168,15 +172,17 @@ pub fn merge(base: &Settings, edited: &Settings, current: &Settings) -> Settings
 
 /// Preferences › Advanced › Reset all settings: every `config.toml` key back
 /// to its default, except the library (`[library]`: folders and watching,
-/// which belong with the library, like the database) and the accounts
+/// which belong with the library, like the database), the accounts
 /// (`[lastfm]`, `[listenbrainz]`, `[discord]`), which end with their own
-/// Disconnect / switch on the Integrations page rather than as a side effect.
+/// Disconnect / switch on the Integrations page rather than as a side effect,
+/// and `[plugins]`: lists written by hand that Preferences cannot recreate.
 pub fn reset(current: &Settings) -> Settings {
     Settings {
         library: current.library.clone(),
         lastfm: current.lastfm.clone(),
         listenbrainz: current.listenbrainz.clone(),
         discord: current.discord.clone(),
+        plugins: current.plugins.clone(),
         ..Settings::default()
     }
 }
@@ -486,6 +492,34 @@ mod tests {
     }
 
     #[test]
+    fn plugin_changes() {
+        use crate::plugins::{CommandConfig, HookConfig, ProcessConfig};
+        let old = Settings::default();
+        let mut new = old.clone();
+        new.plugins.command.push(CommandConfig {
+            name: "A".into(),
+            program: "a.exe".into(),
+            ..CommandConfig::default()
+        });
+        assert_eq!(reapply(&old, &new), [Reapply::Plugins]);
+        let mut new = old.clone();
+        new.plugins.hook.push(HookConfig::default());
+        assert_eq!(reapply(&old, &new), [Reapply::Plugins]);
+        let mut new = old.clone();
+        new.plugins.process.push(ProcessConfig::default());
+        assert_eq!(reapply(&old, &new), [Reapply::Plugins]);
+        // An edit of the file replaces a list as a whole and keeps what
+        // changed elsewhere meanwhile.
+        let mut current = old.clone();
+        current.playback.volume_db = -9.0;
+        let m = merge(&old, &new, &current);
+        assert_eq!(m.plugins, new.plugins);
+        assert_eq!(m.playback.volume_db, -9.0);
+        // A list the editor emptied is emptied.
+        assert_eq!(merge(&new, &old, &new).plugins, old.plugins);
+    }
+
+    #[test]
     fn several_changes_come_in_order() {
         let old = Settings::default();
         let mut new = old.clone();
@@ -565,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_keeps_the_library_and_the_accounts_only() {
+    fn reset_keeps_the_library_the_accounts_and_the_plugins_only() {
         let mut s = Settings::default();
         s.general.theme = Theme::Dark;
         s.general.layout = Layout::Advanced;
@@ -578,11 +612,17 @@ mod tests {
         s.lastfm.session_key = "session".into();
         s.listenbrainz.token = "token".into();
         s.discord.client_id = "123".into();
+        s.plugins.process.push(crate::plugins::ProcessConfig {
+            name: "p".into(),
+            program: "p.exe".into(),
+            ..Default::default()
+        });
         let r = reset(&s);
         assert_eq!(r.library, s.library);
         assert_eq!(r.lastfm, s.lastfm);
         assert_eq!(r.listenbrainz, s.listenbrainz);
         assert_eq!(r.discord, s.discord);
+        assert_eq!(r.plugins, s.plugins);
         let defaults = Settings::default();
         assert_eq!(
             Settings {
@@ -590,6 +630,7 @@ mod tests {
                 lastfm: defaults.lastfm.clone(),
                 listenbrainz: defaults.listenbrainz.clone(),
                 discord: defaults.discord.clone(),
+                plugins: defaults.plugins.clone(),
                 ..r
             },
             defaults

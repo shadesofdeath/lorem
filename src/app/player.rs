@@ -43,6 +43,10 @@ pub struct Outcome {
     pub messages: Vec<String>,
     /// Critical error for a message box (no audio device).
     pub device_error: Option<String>,
+    /// The playing track came to its end — the engine went on to the next one
+    /// or playback ended — rather than the user moving on (plugin events:
+    /// `track_finished` instead of `track_skipped`).
+    pub finished: bool,
 }
 
 pub struct Player {
@@ -62,6 +66,8 @@ pub struct Player {
     /// Latest stream metadata (README §14.1) of plays that are not current yet (a
     /// station prefetched for a gapless transition): applied when it starts.
     stream_meta: Vec<(u64, Option<String>, Option<String>)>,
+    /// Seeks so far (plugin `state` events follow position jumps).
+    seeks: u64,
 }
 
 /// Engine source of a track (CUE tracks are regions of their image file), without
@@ -272,7 +278,14 @@ impl Player {
             device_lost: false,
             lost_playing: false,
             stream_meta: Vec::new(),
+            seeks: 0,
         }
+    }
+
+    /// Number of seeks of the playing track so far: a plugin `state` event
+    /// follows each change.
+    pub fn seeks(&self) -> u64 {
+        self.seeks
     }
 
     /// Playback was paused because the device went away while it played: a new
@@ -385,6 +398,7 @@ impl Player {
         let (Some(cur), Some(n)) = (self.cur, m.now.as_ref()) else {
             return;
         };
+        self.seeks += 1;
         self.seek_hold = Some((n.position_ms, now_ms + SEEK_HOLD_MS));
         let mut src = source(&n.info);
         src.gain = rg_scale(m, &n.info, n.playlist, n.item);
@@ -585,6 +599,7 @@ impl Player {
                 self.stream_meta.retain(|(t, ..)| *t > token);
                 self.refresh_next(m, rng);
                 out.track_changed = true;
+                out.finished = true;
             }
             Event::Ended { token } => {
                 if !self.cur.is_some_and(|c| c.token == token) {
@@ -615,6 +630,7 @@ impl Player {
                     }
                 }
                 out.track_changed = true;
+                out.finished = true;
             }
             Event::DeviceError { reason } => {
                 out.device_error = Some(reason);
@@ -1149,6 +1165,7 @@ mod tests {
             .push(Event::TrackChanged { token: 2 });
         let out = p.poll(&mut m, &mut rng);
         assert!(out.track_changed);
+        assert!(out.finished, "the previous track played to its end");
         assert_eq!(item(&m), Some(9));
         assert!(m.queue.is_empty(), "queued item left the queue");
         assert_eq!(m.status, PlayStatus::Playing);
@@ -1183,6 +1200,7 @@ mod tests {
             )]
         );
         assert_eq!(item(&m), Some(last - 1));
+        assert!(!out.finished, "a track that failed did not finish");
         assert_eq!(
             take(&log),
             vec![
@@ -1202,7 +1220,7 @@ mod tests {
         m.stop_after_current = true;
         log.borrow_mut().events.push(Event::Ended { token: 3 });
         let out = p.poll(&mut m, &mut rng);
-        assert!(out.track_changed);
+        assert!(out.track_changed && out.finished);
         assert_eq!(m.status, PlayStatus::Stopped);
         assert!(m.now.is_none());
         assert!(!m.stop_after_current);
@@ -1289,7 +1307,9 @@ mod tests {
         p.tick(&mut m, 0);
         playback::seek_frac(&mut m, 0.5);
         let target = m.now.as_ref().map(|n| n.position_ms).unwrap_or(0);
+        assert_eq!(p.seeks(), 0);
         p.seek(&m, 100);
+        assert_eq!(p.seeks(), 1, "plugins see the jump");
         assert!(take(&log).contains(&Call::Seek(1, target)));
         // The old position is still reported: ignored.
         p.tick(&mut m, 200);

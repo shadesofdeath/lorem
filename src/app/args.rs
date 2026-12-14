@@ -43,6 +43,9 @@ pub struct SnapshotOpts {
     pub waveform: bool,
     /// `--chapters`: the playing demo track has chapter marks (Faz 24).
     pub chapters: bool,
+    /// `--plugins`: the demo `[plugins]` custom commands are in the menus
+    /// (Faz 30).
+    pub plugins: bool,
 }
 
 impl Default for SnapshotOpts {
@@ -73,6 +76,7 @@ impl Default for SnapshotOpts {
             alt: false,
             waveform: false,
             chapters: false,
+            plugins: false,
         }
     }
 }
@@ -277,6 +281,9 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Args {
             }
             "--chapters" => {
                 snap.get_or_insert_with(SnapshotOpts::default).chapters = true;
+            }
+            "--plugins" => {
+                snap.get_or_insert_with(SnapshotOpts::default).plugins = true;
             }
             "--alt" => {
                 snap.get_or_insert_with(SnapshotOpts::default).alt = true;

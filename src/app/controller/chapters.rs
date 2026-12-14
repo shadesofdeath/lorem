@@ -27,8 +27,8 @@ impl Controller {
         self.dirty_status();
     }
 
-    /// Moves playback to `ms` in the playing track.
-    fn seek_ms(&mut self, ms: u64) {
+    /// Moves playback to `ms` in the playing track (also a plugin's `seek`).
+    pub(super) fn seek_ms(&mut self, ms: u64) {
         if !playback::can_seek(&self.m) {
             return;
         }

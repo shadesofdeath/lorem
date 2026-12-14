@@ -3,9 +3,10 @@
 //! group titles), OK · Cancel · Apply at the bottom right. The twelve pages of
 //! §17.2 in README order: the settings pages are declarative forms
 //! ([`super::prefs_form`], rows in [`super::prefs_pages`]); Library manages the
-//! library folders; Integrations (§16, [`super::prefs_integrations`]) and
-//! Keyboard Shortcuts (§17.2, [`super::prefs_shortcuts`]) are components of
-//! their own. Click a page or press Ctrl+Tab to switch.
+//! library folders; Integrations (§16, [`super::prefs_integrations`]),
+//! Keyboard Shortcuts (§17.2, [`super::prefs_shortcuts`]) and Plugins
+//! (Faz 30, [`super::prefs_plugins`]) are components of their own. Click a
+//! page or press Ctrl+Tab to switch.
 //!
 //! The window keeps a working copy of [`PrefsValues`] and the copy last saved
 //! or sent by the application ([`PrefsWindow::set_values`]); Apply is enabled
@@ -23,6 +24,7 @@
 use super::prefs_form::{self as form, AppInfo, Effect, FormPage, FormPaint, Row, Target, Working};
 use super::prefs_integrations::{self as integ, IntegrationsPage, Item};
 use super::prefs_pages as pages;
+use super::prefs_plugins::{self as plugins_page, PluginItem, PluginsPage};
 use super::prefs_shortcuts::{KeyItem, ShortcutsPage};
 use super::{Action, Buttons, DialogMenu, DialogWin, Env, PrefsValues};
 use crate::app::commands::{Chord, Cmd};
@@ -62,7 +64,7 @@ const VK_RWIN: u32 = 0x5C;
 
 /// The pages in README order (§17.2), by their English names (the names
 /// `--dialog preferences:<page>` takes; shown translated, [`page_title`]).
-pub const PAGES: [&str; 12] = [
+pub const PAGES: [&str; 13] = [
     "General",
     "Display",
     "Playback",
@@ -74,10 +76,11 @@ pub const PAGES: [&str; 12] = [
     "Radio",
     "Integrations",
     "Keyboard Shortcuts",
+    "Plugins",
     "Advanced",
 ];
 /// Locale keys of the page names, in the order of [`PAGES`].
-const PAGE_KEYS: [&str; 12] = [
+const PAGE_KEYS: [&str; 13] = [
     "prefs.page.general",
     "prefs.page.display",
     "prefs.page.playback",
@@ -89,6 +92,7 @@ const PAGE_KEYS: [&str; 12] = [
     "prefs.page.radio",
     "prefs.page.integrations",
     "prefs.page.shortcuts",
+    "prefs.page.plugins",
     "prefs.page.advanced",
 ];
 
@@ -109,7 +113,9 @@ pub const RADIO: usize = 8;
 pub const INTEGRATIONS: usize = 9;
 /// A component of its own (`prefs_shortcuts`), plugged in like Integrations.
 pub const SHORTCUTS: usize = 10;
-pub const ADVANCED: usize = 11;
+/// What `[plugins]` holds (Faz 30, `prefs_plugins`): shown, not edited.
+pub const PLUGINS: usize = 11;
+pub const ADVANCED: usize = 12;
 
 /// Bottom row: OK · Cancel · Apply (read at layout time, §18).
 fn bottom_labels() -> [&'static str; 3] {
@@ -126,7 +132,7 @@ fn folder_labels() -> [&'static str; 3] {
 }
 
 /// The rows of a settings page (`None`: Library, Integrations, Keyboard
-/// Shortcuts).
+/// Shortcuts, Plugins).
 fn form_rows(page: usize) -> Option<Vec<Row>> {
     Some(match page {
         GENERAL => pages::general(),
@@ -168,6 +174,8 @@ enum Focus {
     Integ(Item),
     /// A control of the Keyboard Shortcuts page.
     Keys(KeyItem),
+    /// A control of the Plugins page.
+    Plugins(PluginItem),
     /// A control of the settings page shown.
     Form(Target),
 }
@@ -194,6 +202,8 @@ pub struct PrefsWindow {
     /// The Keyboard Shortcuts page (its `[shortcuts]` joins the working copy
     /// with OK / Apply).
     keys: ShortcutsPage,
+    /// The Plugins page.
+    plugins: PluginsPage,
     /// The settings pages, by page index (`None` for the other pages).
     forms: Vec<Option<FormPage>>,
     /// Working and saved copy of the settings pages' values.
@@ -226,6 +236,7 @@ impl PrefsWindow {
             env.t,
         )?;
         let integ = IntegrationsPage::new(d.win, env, d.scale);
+        let plugins = PluginsPage::new(d.win, env, d.scale);
         let work = Working::new(form::default_values());
         let forms = (0..PAGES.len())
             .map(|p| {
@@ -252,6 +263,7 @@ impl PrefsWindow {
             page: GENERAL,
             integ,
             keys: ShortcutsPage::new(),
+            plugins,
             forms,
             work,
             info: AppInfo::default(),
@@ -282,6 +294,7 @@ impl PrefsWindow {
         let (win, s) = (self.d.win, self.d.scale);
         // Also relabels the page (cue banners, button labels).
         self.integ.retheme(win, env, s);
+        self.plugins.retheme(win, env, s);
         for f in self.forms.iter_mut().flatten() {
             f.retheme(win, env, s);
         }
@@ -301,6 +314,7 @@ impl PrefsWindow {
     pub fn relabel(&mut self, env: &Env) {
         self.d.win.set_title(t!("prefs.title"));
         self.integ.relabel();
+        self.plugins.relabel();
         let lang = i18n::lang();
         for f in self.forms.iter_mut().flatten() {
             f.relabel(lang);
@@ -317,6 +331,7 @@ impl PrefsWindow {
         if !self.keys.is_dirty() {
             self.keys.set(&values.settings.shortcuts);
         }
+        self.plugins.set_config(&values.settings.plugins);
         self.work.rebase(values);
         for f in self.forms.iter().flatten() {
             f.sync_edits(&self.work.values);
@@ -381,6 +396,19 @@ impl PrefsWindow {
         Some(Some(0))
     }
 
+    /// Plugins page: the plugin processes' states (`PluginHost::status`).
+    pub fn set_plugin_status(&mut self, status: Vec<crate::plugins::PluginStatus>) {
+        self.plugins.set_status(status);
+        if self.page == PLUGINS {
+            self.d.win.invalidate();
+        }
+    }
+
+    /// Plugins page: the settings file's path.
+    pub fn set_config_path(&mut self, path: &str) {
+        self.plugins.set_path(path);
+    }
+
     /// Integrations page: the saved settings and the services' status.
     pub fn set_integrations(&mut self, values: integ::Values, status: integ::Status) {
         self.integ.set(values, status);
@@ -424,6 +452,7 @@ impl PrefsWindow {
         self.page = page;
         self.integ.show(page == INTEGRATIONS);
         self.keys.show(page == SHORTCUTS);
+        self.plugins.show(page == PLUGINS);
         if let Some(f) = self.form(page) {
             f.show(true);
         }
@@ -443,6 +472,7 @@ impl PrefsWindow {
                     .unwrap_or(Item::ListenBrainz),
             ),
             SHORTCUTS => Focus::Keys(KeyItem::List),
+            PLUGINS => Focus::Plugins(PluginItem::List),
             _ => self
                 .form(page)
                 .and_then(|f| f.focus_order(&self.work.values).first().copied())
@@ -455,6 +485,7 @@ impl PrefsWindow {
         self.focus = f;
         let edit = match f {
             Focus::Integ(i) => self.integ.focus_item(i),
+            Focus::Plugins(i) => self.plugins.focus_item(i),
             Focus::Form(t) => self.form(self.page).is_some_and(|form| form.focus_edit(t)),
             _ => false,
         };
@@ -546,6 +577,7 @@ impl PrefsWindow {
         );
         self.integ.layout(env.gfx, self.l.content, s);
         self.keys.layout(env.gfx, self.l.content, s);
+        self.plugins.layout(env.gfx, self.l.content, s);
         let measure = |t: &str, w: u16| env.gfx.measure(t, font(s, w)).ceil() as i32;
         for f in self.forms.iter_mut().flatten() {
             f.layout(&measure, self.l.content, s);
@@ -617,6 +649,7 @@ impl PrefsWindow {
         match self.page {
             INTEGRATIONS => order.extend(self.integ.focus_order().into_iter().map(Focus::Integ)),
             SHORTCUTS => order.extend(self.keys.focus_order().into_iter().map(Focus::Keys)),
+            PLUGINS => order.extend(self.plugins.focus_order().into_iter().map(Focus::Plugins)),
             LIBRARY => {
                 order.push(Focus::Folders);
                 for i in 0..self.folder_buttons.labels.len() {
@@ -777,6 +810,7 @@ impl PrefsWindow {
                 self.d.scale = dpi as f32 / 96.0;
                 let (win, s) = (self.d.win, self.d.scale);
                 self.integ.retheme(win, env, s);
+                self.plugins.retheme(win, env, s);
                 for f in self.forms.iter_mut().flatten() {
                     f.retheme(win, env, s);
                 }
@@ -788,6 +822,13 @@ impl PrefsWindow {
                     self.focus = Focus::Integ(item);
                 }
                 self.update_enabled();
+                self.d.win.invalidate();
+                Some(0)
+            }
+            Event::Command { id, code, .. } if id == plugins_page::PATH_ID => {
+                if let Some(item) = self.plugins.command(code) {
+                    self.focus = Focus::Plugins(item);
+                }
                 self.d.win.invalidate();
                 Some(0)
             }
@@ -869,6 +910,10 @@ impl PrefsWindow {
                 if mods.alt {
                     return None;
                 }
+                if self.focus == Focus::Plugins(PluginItem::List) && self.plugins.key(vk) {
+                    self.d.win.invalidate();
+                    return Some(0);
+                }
                 match vk {
                     VK_ESCAPE => out.push(Action::Close),
                     VK_TAB if mods.ctrl => self.cycle_page(mods.shift),
@@ -876,6 +921,9 @@ impl PrefsWindow {
                     VK_RETURN => match self.focus {
                         Focus::FolderButton(i) => self.folder_press(i, out),
                         Focus::Bottom(i) => self.bottom_press(i, out),
+                        Focus::Plugins(PluginItem::OpenFolder) => {
+                            out.push(Action::Prefs(super::PrefsCmd::OpenDataFolder))
+                        }
                         Focus::Integ(item @ (Item::Account | Item::Validate)) => {
                             self.integ_press(item, out)
                         }
@@ -893,7 +941,10 @@ impl PrefsWindow {
                             self.cues = true;
                             self.form_press(env, t, out)
                         }
-                        Focus::Folders | Focus::Keys(_) => {}
+                        Focus::Plugins(PluginItem::OpenFolder) => {
+                            out.push(Action::Prefs(super::PrefsCmd::OpenDataFolder))
+                        }
+                        Focus::Folders | Focus::Keys(_) | Focus::Plugins(_) => {}
                     },
                     VK_UP | VK_DOWN if self.focus == Focus::Folders && !self.folders.is_empty() => {
                         let n = self.folders.len();
@@ -943,6 +994,7 @@ impl PrefsWindow {
                 match self.page {
                     INTEGRATIONS => dirty |= self.integ.hover_at(x, y),
                     SHORTCUTS => dirty |= self.keys.hover_at(x, y),
+                    PLUGINS => dirty |= self.plugins.hover_at(x, y),
                     LIBRARY => {
                         dirty |= self.folder_buttons.hover_at(x, y);
                         let wh = self.l.watch.contains(x, y);
@@ -976,6 +1028,7 @@ impl PrefsWindow {
                 self.watch_hover = false;
                 self.integ.leave();
                 self.keys.leave();
+                self.plugins.leave();
                 for f in self.forms.iter_mut().flatten() {
                     f.leave();
                 }
@@ -1021,6 +1074,14 @@ impl PrefsWindow {
                         }
                     }
                     self.update_enabled();
+                } else if self.page == PLUGINS {
+                    if let Some((item, capture)) = self.plugins.mouse_down(x, y) {
+                        self.focus = Focus::Plugins(item);
+                        keep_focus = item == PluginItem::Path;
+                        if capture {
+                            self.d.win.set_capture();
+                        }
+                    }
                 } else if self.page == LIBRARY {
                     if let Some(i) = self.folder_buttons.at(x, y) {
                         self.folder_buttons.pressed = Some(i);
@@ -1079,6 +1140,11 @@ impl PrefsWindow {
                         self.keys.mouse_up(x, y);
                         self.update_enabled();
                     }
+                    PLUGINS => {
+                        if self.plugins.mouse_up(x, y) {
+                            out.push(Action::Prefs(super::PrefsCmd::OpenDataFolder));
+                        }
+                    }
                     LIBRARY => {
                         if let Some(i) = self.folder_buttons.release(x, y) {
                             self.folder_press(i, out);
@@ -1102,6 +1168,13 @@ impl PrefsWindow {
                 self.d.win.invalidate();
                 Some(0)
             }
+            Event::Wheel { delta, x, y, .. } if self.page == PLUGINS => {
+                self.plugins
+                    .wheel(delta, window::wheel_scroll_lines().clamp(1, 20));
+                self.plugins.hover_at(x, y);
+                self.d.win.invalidate();
+                Some(0)
+            }
             Event::Wheel { delta, x, y, .. } => {
                 let focus = match self.focus {
                     Focus::Form(t) => Some(t),
@@ -1121,6 +1194,7 @@ impl PrefsWindow {
                 self.folder_buttons.pressed = None;
                 self.integ.cancel_press();
                 self.keys.cancel_press();
+                self.plugins.cancel_press();
                 for f in self.forms.iter_mut().flatten() {
                     f.cancel();
                 }
@@ -1150,6 +1224,7 @@ impl PrefsWindow {
         let edit_focus = !has_focus
             && match self.focus {
                 Focus::Integ(Item::Token | Item::ClientId) => self.page == INTEGRATIONS,
+                Focus::Plugins(PluginItem::Path) => self.page == PLUGINS,
                 Focus::Form(_) => self.form(self.page).is_some_and(FormPage::edit_has_focus),
                 _ => false,
             };
@@ -1168,6 +1243,7 @@ impl PrefsWindow {
             page,
             integ,
             keys,
+            plugins,
             forms,
             work,
             info,
@@ -1189,6 +1265,7 @@ impl PrefsWindow {
             page: *page,
             integ,
             keys,
+            plugins,
             form: forms.get(*page).and_then(Option::as_ref),
             values: &work.values,
             info,
@@ -1281,6 +1358,7 @@ struct Paint<'a> {
     page: usize,
     integ: &'a IntegrationsPage,
     keys: &'a ShortcutsPage,
+    plugins: &'a PluginsPage,
     /// The settings page shown, if it is one.
     form: Option<&'a FormPage>,
     values: &'a PrefsValues,
@@ -1351,6 +1429,13 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
                 _ => None,
             };
             p.keys.paint(&cx, focus, p.cues);
+        }
+        PLUGINS => {
+            let focus = match p.focus {
+                Focus::Plugins(item) => Some(item),
+                _ => None,
+            };
+            p.plugins.paint(&cx, focus, p.cues, p.has_focus, p.texts);
         }
         _ => {
             if let Some(f) = p.form {
@@ -1443,7 +1528,8 @@ fn paint_library(cx: &Ctx, p: &Paint) {
 /// `preferences:Integrations:nokey`, `preferences:keyboard-shortcuts[:capture |
 /// :conflict]`): the window at its default size, focused, on page `page`
 /// (General when empty) with demo values — `folders` (the first one selected)
-/// on Library, the demo accounts on Integrations, the demo shortcuts, the first
+/// on Library, the demo accounts on Integrations, the demo shortcuts, the demo
+/// `[plugins]` with a plugin process in every state on Plugins, the first
 /// control of a settings page focused.
 pub fn snapshot(
     gfx: &Gfx,
@@ -1483,6 +1569,13 @@ pub fn snapshot(
         demo_shortcuts(&mut keys, variant.trim())?;
         bottom.disabled = vec![false, false, !keys.is_dirty()];
     }
+    let mut plugins = PluginsPage::detached();
+    if index == PLUGINS {
+        plugins.set_config(&crate::app::plugins::demo_config());
+        plugins.set_status(crate::app::plugins::demo_status());
+        plugins.set_path(crate::app::plugins::DEMO_CONFIG_PATH);
+        plugins.layout(gfx, l.content, scale);
+    }
     let values = demo_values();
     let info = demo_info();
     let form = form_rows(index).map(|rows| {
@@ -1494,6 +1587,7 @@ pub fn snapshot(
     let focus = match index {
         INTEGRATIONS => Focus::Integ(Item::LastFm),
         SHORTCUTS => Focus::Keys(KeyItem::List),
+        PLUGINS => Focus::Plugins(PluginItem::List),
         LIBRARY => Focus::Folders,
         _ => form
             .as_ref()
@@ -1515,6 +1609,7 @@ pub fn snapshot(
         page: index,
         integ: &integ,
         keys: &keys,
+        plugins: &plugins,
         form: form.as_ref(),
         values: &values,
         info: &info,
@@ -1661,11 +1756,13 @@ mod tests {
         assert_eq!(PAGES[LIBRARY], "Library");
         assert_eq!(PAGES[INTEGRATIONS], "Integrations");
         assert_eq!(PAGES[SHORTCUTS], "Keyboard Shortcuts");
+        assert_eq!(PAGES[PLUGINS], "Plugins");
         assert_eq!(PAGES[ALBUM_ART], "Album Art");
         assert_eq!(PAGES[ADVANCED], "Advanced");
-        // Every page but Library, Integrations and Keyboard Shortcuts is a form.
+        // Every page but Library, Integrations, Keyboard Shortcuts and
+        // Plugins is a form.
         for (p, name) in PAGES.iter().enumerate() {
-            let special = matches!(p, LIBRARY | INTEGRATIONS | SHORTCUTS);
+            let special = matches!(p, LIBRARY | INTEGRATIONS | SHORTCUTS | PLUGINS);
             assert_eq!(form_rows(p).is_none(), special, "{name}");
         }
     }
@@ -1679,7 +1776,9 @@ mod tests {
         assert_eq!(page_index(" Integrations "), Some(INTEGRATIONS));
         assert_eq!(page_index("keyboard-shortcuts"), Some(SHORTCUTS));
         assert_eq!(page_index("shortcuts"), Some(SHORTCUTS));
-        assert_eq!(page_index("Plugins"), None);
+        assert_eq!(page_index("Plugins"), Some(PLUGINS));
+        assert_eq!(page_index("plug-ins"), Some(PLUGINS));
+        assert_eq!(page_index("Extensions"), None);
         assert_eq!(page_index(""), None);
     }
 
@@ -1706,6 +1805,7 @@ mod tests {
             page_title(Lang::Tr, SHORTCUTS),
             "Klavye k\u{0131}sayollar\u{0131}"
         );
+        assert_eq!(page_title(Lang::Tr, PLUGINS), "Eklentiler");
         assert_eq!(page_title(Lang::En, PAGES.len()), "");
     }
 

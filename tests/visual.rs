@@ -282,9 +282,10 @@ fn pixels_dialogs() {
         }
     }
     assert!(ink > 50, "group title expected, {ink} pixels");
-    // An unknown page is an error, not a blank image.
+    // An unknown page is an error, not a blank image (Plugins is a page since
+    // Faz 30).
     let o = SnapshotOpts {
-        dialog: Some("preferences:Plugins".into()),
+        dialog: Some("preferences:Extensions".into()),
         ..Default::default()
     };
     let _com = ComGuard::mta();
