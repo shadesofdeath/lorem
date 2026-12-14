@@ -1048,6 +1048,176 @@ fn menu_seek_keys(c: &mut Controller, g: &Gfx) {
     playback_sub(c, g, "menu.playback.seek", 3, true);
 }
 
+/// Faz 41: the toolbar of `items` (large icons, labels) as Preferences sets it.
+fn toolbar(
+    c: &mut Controller,
+    g: &Gfx,
+    items: &[lorem::ui::tools::Tool],
+    large: bool,
+    labels: bool,
+) {
+    let toolbar = lorem::ui::tools::ToolbarConfig {
+        items: items.to_vec(),
+        large,
+        labels,
+    }
+    .to_settings();
+    let s = lorem::config::settings::Settings {
+        toolbar,
+        ..Default::default()
+    };
+    c.reapply_settings(g, &s, &[lorem::app::reapply::Reapply::Toolbar]);
+    c.take_effects();
+}
+
+/// The toolbar button of `tool` (its centre).
+fn tool_at(c: &Controller, tool: lorem::ui::tools::Tool) -> (i32, i32) {
+    let t = &c.f.toolbar;
+    let i = t.tools.iter().position(|x| *x == tool).unwrap_or(0);
+    let r = t.buttons.get(i).copied().unwrap_or_default();
+    (r.x + r.w / 2, r.y + r.h / 2)
+}
+
+/// Extra buttons: Play / Pause, Mute (on), Stop after current (on), A-B
+/// loop, order cycle, Equalizer, Lyrics, Preferences; the mouse over Mute.
+fn toolbar_extra(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::tools::Tool::*;
+    toolbar(
+        c,
+        g,
+        &[
+            Stop,
+            PlayPause,
+            Previous,
+            Next,
+            Separator,
+            Mute,
+            StopAfterCurrent,
+            AbLoop,
+            OrderCycle,
+            Separator,
+            Seekbar,
+            Separator,
+            Equalizer,
+            DspManager,
+            Lyrics,
+            Preferences,
+            Separator,
+            Volume,
+        ],
+        false,
+        false,
+    );
+    c.exec(g, Cmd::Mute);
+    c.exec(g, Cmd::StopAfterCurrent);
+    c.take_effects();
+    let (x, y) = tool_at(c, Mute);
+    c.mouse_move(g, x, y, Mods::NONE);
+    c.take_effects();
+}
+
+/// Large icons: the default items, Mute and the playlist buttons.
+fn toolbar_large(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::tools::Tool::*;
+    toolbar(
+        c,
+        g,
+        &[
+            Stop,
+            Play,
+            Pause,
+            Previous,
+            Next,
+            Random,
+            Separator,
+            PreviousPlaylist,
+            NextPlaylist,
+            Separator,
+            Order,
+            Separator,
+            Seekbar,
+            Separator,
+            Mute,
+            Volume,
+        ],
+        true,
+        false,
+    );
+}
+
+/// Labels right of the icons; no seekbar, a flexible space before the volume.
+fn toolbar_labels(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::tools::Tool::*;
+    toolbar(
+        c,
+        g,
+        &[
+            PlayPause, Stop, Separator, Previous, Next, Separator, Search, AlbumGrid, MiniPlayer,
+            Spacer, Volume,
+        ],
+        false,
+        true,
+    );
+}
+
+/// Large icons with labels and a seekbar.
+fn toolbar_large_labels(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::tools::Tool::*;
+    toolbar(
+        c,
+        g,
+        &[
+            Stop,
+            PlayPause,
+            Next,
+            Separator,
+            Seekbar,
+            Separator,
+            Equalizer,
+            Preferences,
+            Separator,
+            Volume,
+        ],
+        true,
+        true,
+    );
+}
+
+/// View › Toolbar off.
+fn toolbar_hidden(c: &mut Controller, g: &Gfx) {
+    c.exec(g, Cmd::ToolbarVisible);
+    c.take_effects();
+}
+
+/// Faz 41: File with Add location…, Load / Save playlist and Exit hidden
+/// (the separators collapse).
+fn menu_file_hidden(c: &mut Controller, g: &Gfx) {
+    c.menu_hidden = [
+        "file.add_location",
+        "file.load_playlist",
+        "file.save_playlist",
+        "file.exit",
+    ]
+    .map(String::from)
+    .to_vec();
+    c.open_menubar(g, 0, false);
+    c.take_effects();
+}
+
+/// The row menu without Add to queue, Send to, Convert and Organize.
+fn menu_row_hidden(c: &mut Controller, g: &Gfx) {
+    c.menu_hidden = [
+        "row.add_to_queue",
+        "row.send_to",
+        "row.convert",
+        "row.organize",
+    ]
+    .map(String::from)
+    .to_vec();
+    right_click(c, g, 700, row(5));
+    c.take_effects();
+}
+
 pub const SCRIPTS: &[(&str, &str, Script)] = &[
     (
         "a-light-script-ctrl-shift",
@@ -1406,6 +1576,69 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
         "a-light-script-plman-view-menu",
         "a-light-playing",
         plman_view_menu,
+    ),
+    // Faz 41: customized toolbars and menus.
+    (
+        "faz41-toolbar-extra-light",
+        "a-light-playing",
+        toolbar_extra,
+    ),
+    ("faz41-toolbar-extra-dark", "a-dark-playing", toolbar_extra),
+    (
+        "faz41-toolbar-large-light",
+        "a-light-playing",
+        toolbar_large,
+    ),
+    ("faz41-toolbar-large-dark", "a-dark-playing", toolbar_large),
+    (
+        "faz41-toolbar-labels-light",
+        "a-light-playing",
+        toolbar_labels,
+    ),
+    (
+        "faz41-toolbar-labels-dark",
+        "a-dark-playing",
+        toolbar_labels,
+    ),
+    (
+        "faz41-toolbar-labels-tr-dark",
+        "faz44-base-tr-dark",
+        toolbar_labels,
+    ),
+    (
+        "faz41-toolbar-large-labels-light",
+        "a-light-playing",
+        toolbar_large_labels,
+    ),
+    (
+        "faz41-toolbar-large-labels-150",
+        "faz44-base-scale-1.5-light",
+        toolbar_large_labels,
+    ),
+    (
+        "faz41-toolbar-hidden-light",
+        "a-light-playing",
+        toolbar_hidden,
+    ),
+    (
+        "faz41-menu-file-hidden-light",
+        "a-light-playing",
+        menu_file_hidden,
+    ),
+    (
+        "faz41-menu-file-hidden-tr-dark",
+        "faz44-base-tr-dark",
+        menu_file_hidden,
+    ),
+    (
+        "faz41-menu-row-hidden-light",
+        "a-light-playing",
+        menu_row_hidden,
+    ),
+    (
+        "faz41-menu-row-hidden-dark",
+        "a-dark-playing",
+        menu_row_hidden,
     ),
 ];
 

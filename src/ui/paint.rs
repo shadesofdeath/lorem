@@ -83,20 +83,25 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         u.mnemonics,
     );
 
-    // Toolbar.
-    let enabled = button_enabled(m);
-    let mut buttons = [BtnState::Normal; 6];
-    for (i, b) in buttons.iter_mut().enumerate() {
-        *b = if !enabled.get(i).copied().unwrap_or(false) {
-            BtnState::Disabled
-        } else if u.pressed == Hit::Button(i) && u.hover == Hit::Button(i) {
-            BtnState::Pressed
-        } else if u.hover == Hit::Button(i) && u.pressed == Hit::None {
-            BtnState::Hover
-        } else {
-            BtnState::Normal
-        };
-    }
+    // Toolbar (Faz 41: the configured items; none while it is hidden).
+    let buttons: Vec<BtnState> = f
+        .toolbar
+        .tools
+        .iter()
+        .enumerate()
+        .map(|(i, tool)| {
+            if !tool.enabled(m) {
+                BtnState::Disabled
+            } else if u.pressed == Hit::Button(i) && u.hover == Hit::Button(i) {
+                BtnState::Pressed
+            } else if u.hover == Hit::Button(i) && u.pressed == Hit::None {
+                BtnState::Hover
+            } else {
+                BtnState::Normal
+            }
+        })
+        .collect();
+    let checked: Vec<bool> = f.toolbar.tools.iter().map(|t| t.checked(m, u)).collect();
     let stopped = m.status == PlayStatus::Stopped;
     let seek_frac = match (&m.now, u.seek_drag) {
         (_, Some(fr)) => fr,
@@ -122,6 +127,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
     let order_label = m.order.label();
     let tv = ToolbarView {
         buttons,
+        checked,
         focused_button: u.focused_button.filter(|_| u.window_focused),
         combo_text: order_label,
         combo_hover: u.hover == Hit::Combo,
@@ -135,7 +141,9 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         chapters: &chapter_fracs(m),
         ab: crate::app::playmodes::ab_fracs(m),
     };
-    toolbar::draw(&cx, f.chrome.toolbar, &f.toolbar, &tv);
+    if f.chrome.toolbar.h > 0 {
+        toolbar::draw(&cx, f.chrome.toolbar, &f.toolbar, &tv);
+    }
 
     // Body.
     c.fill(f.chrome.body, t.chrome_bg);

@@ -85,6 +85,10 @@ pub struct UiState {
     /// Main window has keyboard focus (snapshots: true).
     pub window_focused: bool,
     pub status_visible: bool,
+    /// View › Toolbar (Faz 41; `[view] toolbar` in `state.toml`).
+    pub toolbar_visible: bool,
+    /// The toolbar's items, icon size and labels (Faz 41, `[toolbar]`).
+    pub toolbar: crate::ui::tools::ToolbarConfig,
     pub maximized: bool,
     pub group_format: String,
     pub lists: Vec<ListCache>,
@@ -180,6 +184,8 @@ impl UiState {
             pane: Pane::List,
             window_focused: true,
             status_visible: true,
+            toolbar_visible: true,
+            toolbar: crate::ui::tools::ToolbarConfig::default(),
             maximized: false,
             group_format: "%album artist% \u{2013} %album%[ (%date%)]".to_string(),
             lists: Vec::new(),
@@ -231,6 +237,7 @@ impl UiState {
             scale: self.scale,
             status_visible: self.status_visible,
             dock: self.dock_width(LayoutKind::Advanced),
+            toolbar: self.toolbar_content_h(),
             ..self.b
         }
     }
@@ -240,7 +247,17 @@ impl UiState {
         layout_c::State {
             scale: self.scale,
             status_visible: self.status_visible,
+            toolbar: self.toolbar_content_h(),
             ..self.c
+        }
+    }
+
+    /// Toolbar content height at 96 DPI: 0 while View › Toolbar is off.
+    pub fn toolbar_content_h(&self) -> i32 {
+        if self.toolbar_visible {
+            self.toolbar.content_h()
+        } else {
+            0
         }
     }
 
@@ -250,6 +267,7 @@ impl UiState {
             scale: self.scale,
             status_visible: self.status_visible,
             dock: self.dock_width(LayoutKind::Classic),
+            toolbar: self.toolbar_content_h(),
             ..self.a
         }
     }

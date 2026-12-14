@@ -487,6 +487,7 @@ impl Controller {
                 if playback::set_volume_db(&mut self.m, *db) {
                     self.player.set_volume(self.m.engine_volume_db());
                     self.dirty(self.f.toolbar.volume);
+                    self.dirty_mute();
                 }
                 Ok(Value::Null)
             }

@@ -2234,10 +2234,14 @@ impl Gui {
                         AutoplaylistDialog::open_edit(self.main, &env, id, &query, &sort);
                 }
             }
-            Cmd::ConfigureFolders | Cmd::Preferences | Cmd::EditQuickTags => {
+            Cmd::ConfigureFolders
+            | Cmd::Preferences
+            | Cmd::EditQuickTags
+            | Cmd::CustomizeToolbar => {
                 let page = match cmd {
                     Cmd::ConfigureFolders => Some(dlg::prefs::LIBRARY),
                     Cmd::EditQuickTags => Some(dlg::prefs::TAGGING),
+                    Cmd::CustomizeToolbar => Some(dlg::prefs::TOOLBAR),
                     _ => None,
                 };
                 if let Some(w) = &mut self.prefs {

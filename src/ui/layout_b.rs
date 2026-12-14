@@ -41,6 +41,8 @@ pub struct State {
     pub right_w: i32,
     pub art_h: i32,
     pub status_visible: bool,
+    /// Toolbar content height at 96 DPI; 0 while it is hidden (Faz 41).
+    pub toolbar: i32,
     /// View › Lyrics: the lyrics panel under the art (hidden: the art fills the pane).
     pub lyrics_visible: bool,
     pub scale: f32,
@@ -55,6 +57,7 @@ impl Default for State {
             right_w: RIGHT_DEFAULT,
             art_h: ART_DEFAULT,
             status_visible: true,
+            toolbar: crate::ui::layout::m::TOOLBAR_CONTENT_H,
             lyrics_visible: true,
             scale: 1.0,
             dock: 0,
@@ -149,7 +152,7 @@ fn art_height(body_h: i32, st: &State) -> i32 {
 
 pub fn compute(w: i32, h: i32, st: &State) -> Rects {
     let s = st.scale;
-    let c = chrome(w, h, s, st.status_visible);
+    let c = chrome(w, h, s, st.status_visible, st.toolbar);
     let body = c.body;
     let (lib_d, dock_d, right_d) = widths(w, st);
     let split = px(m::SPLITTER, s);
@@ -333,7 +336,7 @@ pub fn right_from_drag(w: i32, x: i32, st: &State) -> i32 {
 /// Art splitter drag: new art height (design units) for a mouse y.
 pub fn art_from_drag(h: i32, y: i32, st: &State) -> i32 {
     let s = st.scale;
-    let c = chrome(1, h, s, st.status_visible);
+    let c = chrome(1, h, s, st.status_visible, st.toolbar);
     let design = ((y - c.body.y) as f32 / s).round() as i32;
     let probe = State {
         art_h: design,

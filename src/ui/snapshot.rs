@@ -2393,6 +2393,57 @@ pub const MATRIX: &[(&str, &str)] = &[
         "a-light-menu-tagging-external-tr",
         "--layout a --theme light --lang tr --state playing --external-tags --select 0 --menu menubar:Library --hover 240,246",
     ),
+    // Faz 41: Preferences › Display › Toolbar and › Menus (customized; the
+    // `default` variant as installed); View with Toolbar and Customize
+    // toolbar… (scripts `faz41-*`: the customized toolbars and menus).
+    (
+        "faz41-preferences-toolbar-light",
+        "--theme light --dialog preferences:Toolbar",
+    ),
+    (
+        "faz41-preferences-toolbar-dark",
+        "--theme dark --dialog preferences:Toolbar",
+    ),
+    (
+        "faz41-preferences-toolbar-tr-light",
+        "--theme light --lang tr --dialog preferences:Toolbar",
+    ),
+    (
+        "faz41-preferences-toolbar-150",
+        "--theme dark --scale 1.5 --dialog preferences:Toolbar",
+    ),
+    (
+        "faz41-preferences-toolbar-default-light",
+        "--theme light --dialog preferences:Toolbar:default",
+    ),
+    (
+        "faz41-preferences-menus-light",
+        "--theme light --dialog preferences:Menus",
+    ),
+    (
+        "faz41-preferences-menus-dark",
+        "--theme dark --dialog preferences:Menus",
+    ),
+    (
+        "faz41-preferences-menus-tr-dark",
+        "--theme dark --lang tr --dialog preferences:Menus",
+    ),
+    (
+        "faz41-preferences-menus-row-light",
+        "--theme light --dialog preferences:Menus:row",
+    ),
+    (
+        "faz41-preferences-menus-150",
+        "--theme light --scale 1.5 --dialog preferences:Menus",
+    ),
+    (
+        "faz41-menu-view-light",
+        "--layout a --theme light --state playing --menu menubar:View --hover 120,129",
+    ),
+    (
+        "faz41-menu-view-tr-dark",
+        "--layout a --theme dark --lang tr --state playing --menu menubar:View --hover 150,129",
+    ),
 ];
 
 /// Snapshots kept as golden images in `tests/golden/` (§20.3).

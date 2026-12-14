@@ -283,6 +283,8 @@ pub struct State {
     /// panel of its column takes the space, as in layout B).
     pub lyrics_visible: bool,
     pub status_visible: bool,
+    /// Toolbar content height at 96 DPI; 0 while it is hidden (Faz 41).
+    pub toolbar: i32,
     pub scale: f32,
 }
 
@@ -296,6 +298,7 @@ impl Default for State {
             right_top_h: TOP_DEFAULT,
             lyrics_visible: true,
             status_visible: true,
+            toolbar: crate::ui::layout::m::TOOLBAR_CONTENT_H,
             scale: 1.0,
         }
     }
@@ -513,7 +516,7 @@ fn place_library(r: &mut Rects, a: Rect, s: f32) {
 
 pub fn compute(w: i32, h: i32, st: &State) -> Rects {
     let s = st.scale;
-    let c = chrome(w, h, s, st.status_visible);
+    let c = chrome(w, h, s, st.status_visible, st.toolbar);
     let body = c.body;
     let (left_d, right_d) = column_widths(w, st);
     let split = px(m::SPLITTER, s);
@@ -597,7 +600,7 @@ pub fn right_from_drag(w: i32, x: i32, st: &State) -> i32 {
 /// Column splitter drag: new upper panel height (design units) for a mouse y.
 pub fn top_from_drag(h: i32, y: i32, st: &State) -> i32 {
     let s = st.scale;
-    let c = chrome(1, h, s, st.status_visible);
+    let c = chrome(1, h, s, st.status_visible, st.toolbar);
     let design = ((y - c.body.y) as f32 / s).round() as i32;
     top_height(c.body.h, design, s)
 }

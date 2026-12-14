@@ -170,6 +170,8 @@ impl Gui {
                 }
                 // The controller took these.
                 Reapply::Theme
+                | Reapply::Toolbar
+                | Reapply::Menus
                 | Reapply::Layout
                 | Reapply::GroupFormat
                 | Reapply::CursorFollows

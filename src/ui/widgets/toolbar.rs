@@ -1,13 +1,14 @@
-//! Toolbar (§6.2, §7.3, §7.6): transport buttons, order combo, seekbar, volume.
+//! Toolbar (§6.2, §7.3, §7.6): transport buttons, order combo, seekbar, volume;
+//! since Faz 41 any items of [`crate::ui::tools`], with large icons and text
+//! labels on request.
 //! With the playing track's waveform (Faz 25) the seekbar shows it instead of
 //! the slider track: a still picture, redrawn only as the position moves.
 
 use crate::audio::waveform::{amplitude, Waveform};
 use crate::geom::Rect;
 use crate::ui::draw::Ctx;
-use crate::ui::hit::{Button, BUTTONS};
 use crate::ui::icons;
-use crate::ui::layout::{ToolbarLayout, SLIDER_THUMB};
+use crate::ui::layout::{ToolbarLayout, ICON_LARGE, SLIDER_THUMB};
 pub use crate::ui::widgets::controls::ThumbState;
 use crate::ui::widgets::controls::{self, ComboLook, SliderLook};
 
@@ -21,7 +22,11 @@ pub enum BtnState {
 }
 
 pub struct ToolbarView<'a> {
-    pub buttons: [BtnState; 6],
+    /// One per button of the layout.
+    pub buttons: Vec<BtnState>,
+    /// Buttons whose setting is on (Mute, Stop after current, …): drawn
+    /// pressed.
+    pub checked: Vec<bool>,
     /// Button with keyboard focus (1 px `accent` ring 2 px inside).
     pub focused_button: Option<usize>,
     pub combo_text: &'a str,
@@ -42,17 +47,6 @@ pub struct ToolbarView<'a> {
     pub ab: Option<(f32, Option<f32>)>,
 }
 
-fn icon_for(b: Button) -> &'static [crate::sys::d2d::Shape] {
-    match b {
-        Button::Stop => icons::STOP,
-        Button::Play => icons::PLAY,
-        Button::Pause => icons::PAUSE,
-        Button::Previous => icons::PREVIOUS,
-        Button::Next => icons::NEXT,
-        Button::Random => icons::RANDOM,
-    }
-}
-
 /// The volume glyph for a slider position: muted at zero, one wave up to
 /// half way (−12 dB), two waves above.
 pub fn volume_icon(frac: f32) -> &'static [crate::sys::d2d::Shape] {
@@ -71,34 +65,67 @@ pub fn draw(cx: &Ctx, bar: Rect, l: &ToolbarLayout, v: &ToolbarView) {
     // 1 px bottom border, always one physical pixel.
     cx.c.hline(bar.x, bar.bottom() - 1, bar.w, t.line);
     let rad = cx.radius();
-    for (i, (r, b)) in l.buttons.iter().zip(BUTTONS.iter()).enumerate() {
+    for (i, (r, tool)) in l.buttons.iter().zip(l.tools.iter()).enumerate() {
         let st = v.buttons.get(i).copied().unwrap_or_default();
+        let checked = v.checked.get(i).copied().unwrap_or(false);
+        let pressed = (t.pressed, t.pressed_border);
         let (bg, ic) = match st {
-            BtnState::Normal => (None, t.icon),
+            BtnState::Normal => (checked.then_some(pressed), t.icon),
+            BtnState::Hover if checked => (Some(pressed), t.icon),
             BtnState::Hover => (Some((t.hover_chrome, t.hover_chrome_border)), t.icon),
-            BtnState::Pressed => (Some((t.pressed, t.pressed_border)), t.icon),
+            BtnState::Pressed => (Some(pressed), t.icon),
             BtnState::Disabled => (None, t.icon_disabled),
         };
         if let Some((fill, border)) = bg {
             cx.round_box(*r, rad, fill, border);
         }
-        cx.icon(icon_for(*b), *r, ic);
+        let ir = l.icons.get(i).copied().unwrap_or(*r);
+        if l.large {
+            let size = cx.px(ICON_LARGE);
+            let x = ir.x + (ir.w - size) / 2;
+            let y = ir.y + (ir.h - size) / 2;
+            let scale = size as f32 / 16.0;
+            cx.c.shapes(tool.icon(), x as f32, y as f32, scale, ic);
+        } else {
+            cx.icon(tool.icon(), ir, ic);
+        }
+        if let Some(lr) = l.labels.get(i).filter(|lr| lr.w > 0) {
+            let color = if st == BtnState::Disabled {
+                t.text_disabled
+            } else {
+                t.text
+            };
+            cx.text(tool.label(), *lr, color);
+        }
         if v.focused_button == Some(i) {
             let inset = cx.px(2);
             controls::draw_focus_ring(cx, r.inset_all(inset), rad - inset as f32);
         }
     }
-    for s in [l.sep1, l.sep2, l.sep3] {
-        cx.c.fill(s, t.line_toolbar);
+    for s in &l.seps {
+        cx.c.fill(*s, t.line_toolbar);
     }
-    draw_combo(
-        cx,
-        l.combo,
-        v.combo_text,
-        v.combo_hover,
-        v.combo_open,
-        v.combo_focus,
-    );
+    if l.combo.w > 0 {
+        draw_combo(
+            cx,
+            l.combo,
+            v.combo_text,
+            v.combo_hover,
+            v.combo_open,
+            v.combo_focus,
+        );
+    }
+    if l.seek.w > 0 {
+        draw_seek(cx, l, v);
+    }
+    if l.volume.w > 0 {
+        cx.icon(volume_icon(v.volume_frac), l.volume_icon, t.icon);
+        draw_slider(cx, l.volume, v.volume_frac, v.volume);
+    }
+}
+
+/// The seekbar: the waveform or the slider, chapter gaps and the A-B loop.
+fn draw_seek(cx: &Ctx, l: &ToolbarLayout, v: &ToolbarView) {
     let ab = v.ab.filter(|_| v.seek != ThumbState::Disabled);
     match v.waveform {
         Some(w) if v.seek != ThumbState::Disabled && !w.is_empty() => {
@@ -131,8 +158,6 @@ pub fn draw(cx: &Ctx, bar: Rect, l: &ToolbarLayout, v: &ToolbarView) {
             }
         }
     }
-    cx.icon(volume_icon(v.volume_frac), l.volume_icon, t.icon);
-    draw_slider(cx, l.volume, v.volume_frac, v.volume);
 }
 
 /// Combo box (§7.3: text inset 6, arrow 16×16 at right 3 / top 3, 1 px border).
@@ -376,7 +401,8 @@ mod tests {
                     c.clear(t.chrome_bg);
                     let cx = Ctx::new(c, &t, 1.0);
                     let v = ToolbarView {
-                        buttons: [BtnState::Normal; 6],
+                        buttons: vec![BtnState::Normal; 6],
+                        checked: Vec::new(),
                         focused_button: None,
                         combo_text: "Default",
                         combo_hover: false,

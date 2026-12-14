@@ -88,6 +88,10 @@ pub enum Reapply {
     Plugins,
     /// `[tagging]` (Faz 45): the quick tag presets of the menus and shortcuts.
     Tagging,
+    /// `[toolbar]` (Faz 41): the toolbar is laid out again with its new items.
+    Toolbar,
+    /// `[menus]` (Faz 41): the menus leave out the newly hidden items.
+    Menus,
 }
 
 /// What must be applied again for `new` to be in effect where `old` was.
@@ -166,6 +170,8 @@ pub fn reapply(old: &Settings, new: &Settings) -> Vec<Reapply> {
         (old.discord != new.discord, Reapply::Discord),
         (old.plugins != new.plugins, Reapply::Plugins),
         (old.tagging != new.tagging, Reapply::Tagging),
+        (old.toolbar != new.toolbar, Reapply::Toolbar),
+        (old.menus != new.menus, Reapply::Menus),
     ];
     changes
         .into_iter()
@@ -775,6 +781,45 @@ mod tests {
         let mut listed: Vec<String> = CHANGES.iter().map(|(k, ..)| k.to_string()).collect();
         listed.sort();
         assert_eq!(listed, keys);
+    }
+
+    /// Faz 41: `[toolbar]` and `[menus]` have no keys by default (so they are
+    /// not in the schema the list above covers).
+    #[test]
+    fn toolbar_and_menu_changes() {
+        use crate::config::settings::IconSize;
+        let old = Settings::default();
+        let changes: [Change; 4] = [
+            (
+                "toolbar.items",
+                |s| s.toolbar.items = Some(vec!["play".into()]),
+                &[Reapply::Toolbar],
+            ),
+            (
+                "toolbar.icon_size",
+                |s| s.toolbar.icon_size = IconSize::Large,
+                &[Reapply::Toolbar],
+            ),
+            (
+                "toolbar.labels",
+                |s| s.toolbar.labels = true,
+                &[Reapply::Toolbar],
+            ),
+            (
+                "menus.hidden",
+                |s| s.menus.hidden = vec!["file.exit".into()],
+                &[Reapply::Menus],
+            ),
+        ];
+        for (key, change, want) in changes {
+            let mut new = old.clone();
+            change(&mut new);
+            assert_eq!(reapply(&old, &new), want, "{key}");
+            assert_eq!(reapply(&new, &old), want, "{key} back");
+            // Preferences' edit survives a merge with the settings in effect.
+            assert_eq!(merge(&old, &new, &old), new);
+            assert_eq!(merge(&new, &old, &new), old);
+        }
     }
 
     #[test]

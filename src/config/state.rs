@@ -494,10 +494,17 @@ pub struct ViewState {
     /// (Faz 40); written only when on.
     #[serde(skip_serializing_if = "is_false")]
     pub playlist_manager: bool,
+    /// View › Toolbar (Faz 41): written only while the toolbar is hidden.
+    #[serde(skip_serializing_if = "is_true")]
+    pub toolbar: bool,
 }
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 impl Default for ViewState {
@@ -511,6 +518,7 @@ impl Default for ViewState {
             mini_player: false,
             album_grid: false,
             playlist_manager: false,
+            toolbar: true,
         }
     }
 }
@@ -602,6 +610,7 @@ mod tests {
             mini_player: true,
             album_grid: true,
             playlist_manager: true,
+            toolbar: false,
         };
         s.mini_player.set_rect(Rect::new(1500, 900, 570, 176), 144);
         s.resume = ResumeState {

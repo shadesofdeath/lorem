@@ -61,7 +61,7 @@ fn lang() -> Lang {
 }
 
 /// The text of `key` (a `[menu.*]` label) in the menus' language.
-fn tx(key: &'static str) -> &'static str {
+pub(crate) fn tx(key: &'static str) -> &'static str {
     crate::i18n::text_in(lang(), key)
 }
 
@@ -237,6 +237,8 @@ fn view(e: &MenuEnv) -> Menu {
             .checked(e.lyrics_visible),
         e.item(tx("menu.view.mini_player"), Cmd::MiniPlayer)
             .checked(e.u.mini_player),
+        e.item(tx("menu.view.toolbar"), Cmd::ToolbarVisible)
+            .checked(e.u.toolbar_visible),
         e.item(tx("menu.view.status_bar"), Cmd::StatusBar)
             .checked(e.u.status_visible),
         e.item(tx("menu.view.waveform_seekbar"), Cmd::WaveformSeekbar)
@@ -250,6 +252,8 @@ fn view(e: &MenuEnv) -> Menu {
             .enabled(e.u.layout != LayoutKind::Custom),
         e.item(tx("menu.view.always_on_top"), Cmd::AlwaysOnTop)
             .checked(e.always_on_top),
+        Item::sep(),
+        e.item(tx("menu.view.customize_toolbar"), Cmd::CustomizeToolbar),
     ])
 }
 
@@ -1123,7 +1127,7 @@ pub fn tray(m: &Model) -> Menu {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::app::model::PlayStatus;
     use crate::ui::menu::{Action, Check};
@@ -1651,7 +1655,7 @@ mod tests {
     }
 
     /// Checks one menu level and its submenus; `path` names it in messages.
-    fn check_unique(menu: &Menu, lang: Lang, path: &str) {
+    pub(crate) fn check_unique(menu: &Menu, lang: Lang, path: &str) {
         let mut seen: Vec<(String, &str)> = Vec::new();
         for item in &menu.items {
             if let Some(k) = access_key(&item.label, lang) {

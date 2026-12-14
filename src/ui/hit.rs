@@ -5,7 +5,7 @@ pub enum Hit {
     #[default]
     None,
     MenuBar(usize),
-    /// Toolbar button 0..6: Stop, Play, Pause, Previous, Next, Random.
+    /// Toolbar button `i` (`Frame::toolbar.buttons`; Faz 41: any items).
     Button(usize),
     Combo,
     Seek,
