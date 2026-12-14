@@ -2631,6 +2631,11 @@ impl Controller {
                 self.fx.art = true;
                 self.fx.platform.push(cmd);
             }
+            Cmd::MiniPlayer => {
+                // The window layer opens / closes the window to match.
+                self.u.mini_player = !self.u.mini_player;
+                self.fx.save_state = true;
+            }
             Cmd::WaveformSeekbar => {
                 self.u.waveform_seekbar = !self.u.waveform_seekbar;
                 // The window asks for the playing track's waveform (or drops it).

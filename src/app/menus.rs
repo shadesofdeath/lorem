@@ -200,6 +200,8 @@ fn view(e: &MenuEnv) -> Menu {
         Item::sep(),
         e.item(tx("menu.view.lyrics"), Cmd::Lyrics)
             .checked(e.lyrics_visible),
+        e.item(tx("menu.view.mini_player"), Cmd::MiniPlayer)
+            .checked(e.u.mini_player),
         e.item(tx("menu.view.status_bar"), Cmd::StatusBar)
             .checked(e.u.status_visible),
         e.item(tx("menu.view.waveform_seekbar"), Cmd::WaveformSeekbar)

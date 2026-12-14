@@ -298,7 +298,7 @@ impl Gui {
     }
 
     /// Shows the window again (restored, in front) with the dialogs hidden with it.
-    fn show_from_tray(&mut self) {
+    pub(super) fn show_from_tray(&mut self) {
         tray::show_window(self.main);
         if self.desktop.hidden {
             self.desktop.hidden = false;

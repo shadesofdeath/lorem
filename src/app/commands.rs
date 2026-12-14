@@ -46,6 +46,8 @@ pub enum Cmd {
     ThemeLight,
     ThemeDark,
     Lyrics,
+    /// View › Mini player (Faz 24): the mini player window.
+    MiniPlayer,
     StatusBar,
     /// View › Waveform seekbar (Faz 25).
     WaveformSeekbar,
@@ -230,6 +232,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::ThemeLight, "view.theme_light"),
     (Cmd::ThemeDark, "view.theme_dark"),
     (Cmd::Lyrics, "view.lyrics"),
+    (Cmd::MiniPlayer, "view.mini_player"),
     (Cmd::StatusBar, "view.status_bar"),
     (Cmd::WaveformSeekbar, "view.waveform_seekbar"),
     (Cmd::AlwaysOnTop, "view.always_on_top"),

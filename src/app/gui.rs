@@ -31,6 +31,7 @@ use super::library::{LibEvent, Library, APP_LIBRARY};
 use super::loader::{AddMode, Loader};
 use super::lyricist::{LyricsEvent, LyricsLoader, APP_LYRICS};
 use super::lyrics_window::LyricsWindow;
+use super::mini_player::{self, Click, MiniPlayer, Part};
 use super::model::{Model, PlayStatus};
 use super::organizer::{APP_ORGANIZE, ORGANIZE_SEQ};
 use super::player::Player;
@@ -329,6 +330,9 @@ pub struct Gui {
     lyrics_win: Option<LyricsWindow>,
     /// Its last rect, kept for `state.toml` (also after it is gone).
     lyrics_rect: Option<crate::config::state::WindowState>,
+    /// The mini player (View › Mini player, Faz 24) and its last rect.
+    mini: Option<MiniPlayer>,
+    mini_rect: Option<crate::config::state::WindowState>,
     /// Search lyrics… and Edit lyrics… dialogs, and the track they act on
     /// (the lyrics panel's when they opened).
     lyrics_search: Option<LyricsSearchDialog>,
@@ -395,6 +399,8 @@ enum DialogKind {
     Format,
     /// Layout A's Lyrics window.
     Lyrics,
+    /// The mini player (Faz 24).
+    MiniPlayer,
     LyricsSearch,
     LyricsEditor,
     Eq,
@@ -1195,6 +1201,9 @@ impl Gui {
             w.retheme(&env);
         }
         if let Some(w) = &self.lyrics_win {
+            w.retheme(&self.ctl.u.t);
+        }
+        if let Some(w) = &self.mini {
             w.retheme(&self.ctl.u.t);
         }
     }
@@ -2080,6 +2089,7 @@ impl Gui {
 
     fn apply(&mut self) {
         self.sync_lyrics_window();
+        self.sync_mini_player();
         if let Some(p) = &mut self.presence {
             p.update(&self.ctl.m);
         }
@@ -2248,6 +2258,10 @@ impl Gui {
         // The media flyout / media keys and the taskbar button follow playback.
         let want = self.art_want.as_ref().map(|(r, _)| r.path.as_path());
         self.shell.sync(&self.gfx, &self.ctl, want);
+        // The mini player follows playback and the cover.
+        if let Some(w) = &mut self.mini {
+            w.update(&self.ctl.m, self.ctl.u.art.as_ref());
+        }
         if !demo.is_empty() {
             for (seq, key, res) in demo {
                 self.ctl.lyrics_shown(seq, &key, &res, 0);
@@ -2790,6 +2804,123 @@ impl Gui {
         }
     }
 
+    /// Opens or closes the mini player to match View › Mini player.
+    fn sync_mini_player(&mut self) {
+        if self.closing {
+            return;
+        }
+        match (self.ctl.u.mini_player, self.mini.is_some()) {
+            (true, false) => {
+                let saved = self.mini_rect.unwrap_or(self.state.mini_player);
+                match MiniPlayer::open(&self.ctl.u.t, &saved, self.main.window_rect()) {
+                    Some(w) => self.mini = Some(w),
+                    None => self.ctl.u.mini_player = false,
+                }
+            }
+            (false, true) => {
+                if let Some(w) = self.mini.take() {
+                    self.mini_rect = w.placement().or(self.mini_rect);
+                    w.close();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Events of the mini player: drawing, size, its buttons and seek bar,
+    /// playback shortcuts.
+    fn mini_player_event(&mut self, ev: Event) -> Option<isize> {
+        let w = self.mini.as_mut()?;
+        match ev {
+            Event::Paint => {
+                w.paint(
+                    &self.gfx,
+                    self.software,
+                    &self.ctl.u.t,
+                    self.ctl.u.art.as_ref(),
+                );
+                Some(0)
+            }
+            Event::Size {
+                w: cw,
+                h: ch,
+                minimized,
+                ..
+            } => {
+                if !minimized {
+                    w.resized(cw, ch);
+                    self.mini_rect = w.placement().or(self.mini_rect);
+                }
+                None
+            }
+            Event::Moved => {
+                self.mini_rect = w.placement().or(self.mini_rect);
+                None
+            }
+            Event::DpiChanged { .. } => {
+                w.dpi_changed();
+                None
+            }
+            Event::MouseMove { x, y, .. } => {
+                w.mouse_move(x, y);
+                Some(0)
+            }
+            Event::MouseLeave => {
+                w.mouse_leave();
+                Some(0)
+            }
+            Event::MouseDown {
+                button: window::MouseButton::Left,
+                x,
+                y,
+                double,
+                ..
+            } => {
+                // A double click on the cover brings the main window back
+                // (restored, in front), as the tray icon does.
+                if w.mouse_down(x, y) == Some(Part::Cover) && double {
+                    self.show_from_tray();
+                }
+                Some(0)
+            }
+            Event::MouseUp {
+                button: window::MouseButton::Left,
+                x,
+                y,
+                ..
+            } => {
+                match w.mouse_up(x, y) {
+                    Some(Click::Command(cmd)) => self.ctl.exec(&self.gfx, cmd),
+                    Some(Click::Seek(ms)) => {
+                        crate::app::shell_media::seek_to(&mut self.ctl, ms);
+                    }
+                    None => {}
+                }
+                Some(0)
+            }
+            Event::CaptureLost => {
+                w.capture_lost();
+                None
+            }
+            Event::KeyDown { vk, mods, .. } => {
+                let cmd = mini_player::key_command(&self.ctl.keys, vk, mods)?;
+                self.ctl.exec(&self.gfx, cmd);
+                Some(0)
+            }
+            Event::Close => {
+                // Closing the window turns View › Mini player off.
+                self.ctl.u.mini_player = false;
+                self.save_state();
+                Some(0)
+            }
+            Event::Destroy => {
+                self.mini = None;
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// Update check results (§16): the status bar notice, and the answer to
     /// Help › Check for updates….
     fn update_events(&mut self) {
@@ -2870,6 +3001,12 @@ impl Gui {
         }
         if let Some(p) = self.lyrics_rect {
             st.lyrics_window = p;
+        }
+        if let Some(p) = self.mini.as_ref().and_then(|w| w.placement()) {
+            self.mini_rect = Some(p);
+        }
+        if let Some(p) = self.mini_rect {
+            st.mini_player = p;
         }
         if let Some(u) = &self.updater {
             st.update = u.state().clone();
@@ -3004,6 +3141,8 @@ impl Gui {
             Some(DialogKind::Format)
         } else if self.lyrics_win.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Lyrics)
+        } else if self.mini.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::MiniPlayer)
         } else if self.lyrics_search.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::LyricsSearch)
         } else if self.lyrics_editor.as_ref().is_some_and(|w| w.win() == id) {
@@ -3095,6 +3234,11 @@ impl Gui {
             self.apply();
             return r;
         }
+        if which == DialogKind::MiniPlayer {
+            let r = self.mini_player_event(ev);
+            self.apply();
+            return r;
+        }
         if let Event::Destroy = ev {
             match which {
                 DialogKind::Search => self.search = None,
@@ -3140,6 +3284,7 @@ impl Gui {
                 DialogKind::PropsPopup
                 | DialogKind::PrefsPopup
                 | DialogKind::Lyrics
+                | DialogKind::MiniPlayer
                 | DialogKind::EqPopup
                 | DialogKind::PeqPopup
                 | DialogKind::RadioPopup => {}
@@ -3227,6 +3372,7 @@ impl Gui {
             DialogKind::PropsPopup
             | DialogKind::PrefsPopup
             | DialogKind::Lyrics
+            | DialogKind::MiniPlayer
             | DialogKind::EqPopup
             | DialogKind::PeqPopup
             | DialogKind::RadioPopup => None,
@@ -4050,6 +4196,9 @@ impl Gui {
                     self.format.as_ref().map(|w| w.win()),
                     self.props.as_ref().map(|w| w.win()),
                     self.lyrics_win.take().map(|w| w.win()),
+                    // Not owned by the main window: closed here (still open
+                    // in `state.toml` when it was).
+                    self.mini.take().map(|w| w.win()),
                     self.lyrics_search.as_ref().map(|w| w.win()),
                     self.lyrics_editor.as_ref().map(|w| w.win()),
                     self.radio.as_ref().map(|w| w.win()),
@@ -4252,6 +4401,8 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         radio_svc: None,
         lyrics_win: None,
         lyrics_rect: None,
+        mini: None,
+        mini_rect: None,
         lyrics_search: None,
         lyrics_editor: None,
         equalizer: None,
