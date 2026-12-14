@@ -2667,7 +2667,7 @@ unsafe extern "system" fn editor_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             // SAFETY: `lp` is the CREATESTRUCTW whose parameter is the boxed state.
             unsafe {
                 let cs = &*(lp.0 as *const CREATESTRUCTW);
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as _);
             }
         }
         WM_SIZE => {
