@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use windows::core::{w, Interface};
 use windows::Foundation::Numerics::Matrix3x2;
@@ -1217,7 +1218,7 @@ pub struct HwndTarget {
     /// Areas every drawing covers completely ([`HwndTarget::set_opaque`]).
     opaque: RefCell<Vec<Rect>>,
     /// The target of paints inside `opaque`.
-    off: RefCell<Option<Offscreen>>,
+    off: RefCell<Option<Rc<Offscreen>>>,
 }
 
 impl HwndTarget {
@@ -1272,12 +1273,24 @@ impl HwndTarget {
         let update = rects.iter().fold(Rect::ZERO, |a, r| a.union(r));
         let mut out = DrawOutcome::Ok;
         if !hdc.is_invalid() && !update.is_empty() {
+            // Inside the opaque areas the memory target draws; the drawing is
+            // recorded on it too, so that its bitmaps belong to it.
+            let opaque = crate::geom::all_within(&rects, &self.opaque.borrow());
+            let off = if opaque {
+                self.offscreen(gfx, bands(update, cw).next().unwrap_or(update))
+            } else {
+                None
+            };
+            let (rt, brush, images) = match &off {
+                Some(o) => (o.rt.clone(), &o.brush, &o.images),
+                None => (self.rt.clone(), &self.brush, &self.images),
+            };
             let rec = RefCell::new(Vec::new());
             let canvas = Canvas {
                 gfx,
-                rt: self.rt.clone(),
-                brush: &self.brush,
-                images: Some(&self.images),
+                rt,
+                brush,
+                images: Some(images),
                 base: IDENTITY,
                 rec: Some(&rec),
                 region: Some(&rects),
@@ -1285,7 +1298,6 @@ impl HwndTarget {
             f(&canvas);
             drop(canvas);
             let cmds = rec.into_inner();
-            let opaque = crate::geom::all_within(&rects, &self.opaque.borrow());
             for band in bands(update, cw) {
                 // Only the region's parts inside the band reach the screen.
                 let area = rects
@@ -1295,13 +1307,21 @@ impl HwndTarget {
                 if area.is_empty() {
                     continue;
                 }
-                let drawn = if opaque {
-                    self.band_offscreen(gfx, hdc, &cmds, band, area)
-                } else {
-                    None
+                let drawn = match &off {
+                    Some(o) => match o.draw(gfx, hdc, &cmds, band, area) {
+                        Ok(d) => d,
+                        // Drawn directly; a new memory target next time.
+                        Err(_) => {
+                            self.off.borrow_mut().take();
+                            self.band(gfx, hdc, band, &cmds, area)
+                        }
+                    },
+                    None => self.band(gfx, hdc, band, &cmds, area),
                 };
-                let drawn = drawn.unwrap_or_else(|| self.band(gfx, hdc, band, &cmds, area));
                 if drawn == DrawOutcome::Recreate {
+                    if off.is_some() {
+                        self.off.borrow_mut().take();
+                    }
                     out = DrawOutcome::Recreate;
                     break;
                 }
@@ -1316,31 +1336,17 @@ impl HwndTarget {
         out
     }
 
-    /// Draws `band` (client pixels) in memory and copies its part `area`
-    /// (painted completely by `cmds`) to `hdc`; `None` without a memory target.
-    fn band_offscreen(
-        &self,
-        gfx: &Gfx,
-        hdc: HDC,
-        cmds: &[Cmd],
-        band: Rect,
-        area: Rect,
-    ) -> Option<DrawOutcome> {
+    /// The memory target, at least `band`'s size (`None` if it cannot be made).
+    fn offscreen(&self, gfx: &Gfx, band: Rect) -> Option<Rc<Offscreen>> {
         let mut off = self.off.borrow_mut();
         if off.as_ref().is_none_or(|o| o.w < band.w || o.h < band.h) {
             let (w, h) = off.as_ref().map_or((0, 0), |o| (o.w, o.h));
             off.take();
-            *off = Offscreen::new(gfx, w.max(band.w), h.max(band.h)).ok();
+            *off = Offscreen::new(gfx, w.max(band.w), h.max(band.h))
+                .ok()
+                .map(Rc::new);
         }
-        let out = off.as_ref()?.draw(gfx, hdc, cmds, band, area);
-        match out {
-            Ok(DrawOutcome::Ok) => Some(DrawOutcome::Ok),
-            // Drawn again directly; the memory target is made anew next time.
-            _ => {
-                off.take();
-                None
-            }
-        }
+        off.clone()
     }
 
     /// Binds the DC target to `band` (client pixels) of `hdc` and replays the
