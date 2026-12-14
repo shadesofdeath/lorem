@@ -12,7 +12,7 @@ use super::prefs_form::{text, AppInfo, Choices, Row, Slider, TextBox, CHECK_INDE
 use super::{PrefsCmd, PrefsValues};
 use crate::config::settings::{
     limits, DsdMode, Language, Layout, LyricsAlign, LyricsFont, OutputSettings, Render,
-    ReplayGainMode, Theme, TreeView,
+    ReplayGainMode, Theme, TreeView, VisRefresh,
 };
 use crate::i18n::Lang;
 use crate::library::track::TrackInfo;
@@ -62,6 +62,9 @@ const FONT_SIZES: &[&str] = &[
 const ALIGNS: &[&str] = &["prefs.display.left", "prefs.display.center"];
 /// The library tree's grouping names (`library::tree::View::label`, in the
 /// order of [`TreeView::ALL`]).
+/// The visualization panels' refresh rates (Faz 32, the order of
+/// [`VisRefresh::ALL`]).
+const VIS_REFRESH: &[&str] = &["vis.prefs_30", "vis.prefs_60"];
 const TREE_VIEWS: &[&str] = &[
     "prefs.display.view_artist_album",
     "prefs.display.view_genre_artist_album",
@@ -341,6 +344,16 @@ pub fn display() -> Vec<Row> {
             |v, _| index_of(TreeView::ALL, &v.settings.display.tree_view),
             |v, _, i| {
                 v.settings.display.tree_view = pick(TreeView::ALL, i, v.settings.display.tree_view)
+            },
+        ),
+        Row::title("vis.prefs_title"),
+        Row::combo(
+            "vis.prefs_refresh",
+            VIS_REFRESH,
+            |v, _| index_of(VisRefresh::ALL, &v.settings.display.vis_refresh_hz),
+            |v, _, i| {
+                v.settings.display.vis_refresh_hz =
+                    pick(VisRefresh::ALL, i, v.settings.display.vis_refresh_hz)
             },
         ),
     ]

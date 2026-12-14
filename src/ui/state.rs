@@ -148,6 +148,8 @@ pub struct UiState {
     pub lyrics: crate::ui::lyrics::LyricsPanel,
     /// The custom layout's filter panel (Faz 32b).
     pub filter: super::widgets::facets::FilterPanel,
+    /// The visualization panels of the custom layout (Faz 32).
+    pub vis: crate::ui::vis::VisState,
 }
 
 /// Cover thumbnails kept for layout B group headers.
@@ -205,6 +207,7 @@ impl UiState {
             thumbs: Vec::new(),
             lyrics: crate::ui::lyrics::LyricsPanel::default(),
             filter: Default::default(),
+            vis: crate::ui::vis::VisState::default(),
         }
     }
 
@@ -333,7 +336,7 @@ impl UiState {
             LayoutKind::Advanced => match p {
                 Panel::Library | Panel::Art => true,
                 Panel::Lyrics => self.b.lyrics_visible,
-                Panel::Properties | Panel::Filter => false,
+                _ => false,
             },
             LayoutKind::Custom => self.c.shows(p),
         }

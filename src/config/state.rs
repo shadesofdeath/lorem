@@ -41,6 +41,10 @@ pub struct State {
     /// while unset.
     #[serde(skip_serializing_if = "FilterPanelState::is_empty")]
     pub filter_panel: FilterPanelState,
+    /// `[visualization]`: the visualization panels' options (Faz 32); left out
+    /// while unset.
+    #[serde(skip_serializing_if = "VisualizationState::is_empty")]
+    pub visualization: VisualizationState,
     /// `[converter]`: the converter window's choices (Faz 21); left out while unset.
     #[serde(skip_serializing_if = "ConverterState::is_empty")]
     pub converter: ConverterState,
@@ -229,6 +233,38 @@ pub struct FilterListState {
     pub field: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub selected: Vec<String>,
+}
+
+/// `[visualization]`: the options of the custom layout's visualization panels
+/// (Faz 32, their context menus): spectrum bars (0 follows the width, else 16,
+/// 32, 64 or 128), held peaks and ranges in dB of the spectrum, the peak meter and
+/// the spectrogram, the oscilloscope's channels (`mono` / `stereo`) and time span
+/// in milliseconds. Values the menus do not offer fall back to the defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisualizationState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spectrum_bars: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spectrum_peaks: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spectrum_range_db: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meter_peaks: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meter_range_db: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spectrogram_range_db: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_channels: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_ms: Option<u8>,
+}
+
+impl VisualizationState {
+    fn is_empty(&self) -> bool {
+        *self == VisualizationState::default()
+    }
 }
 
 config_enum! {
@@ -671,6 +707,40 @@ mod tests {
         // Files written before the section existed read as unset.
         std::fs::write(&path, "[view]\nstatus_bar = false\n").expect("write");
         assert!(State::load(&path).filter_panel.is_empty());
+    }
+
+    #[test]
+    fn visualization_section_round_trips() {
+        let dir = TempDir::new("state-visualization");
+        let path = dir.path("state.toml");
+        State::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("visualization"), "{text}");
+        let s = State {
+            visualization: VisualizationState {
+                spectrum_bars: Some(64),
+                spectrum_peaks: Some(false),
+                spectrum_range_db: Some(120),
+                meter_peaks: Some(true),
+                meter_range_db: Some(40),
+                spectrogram_range_db: Some(60),
+                scope_channels: Some("stereo".into()),
+                scope_ms: Some(40),
+            },
+            ..State::default()
+        };
+        s.save(&path).expect("save");
+        assert_eq!(State::load(&path), s);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("[visualization]"), "{text}");
+        // A value of the wrong type is dropped, the others stay.
+        std::fs::write(
+            &path,
+            "[visualization]\nspectrum_bars = \"many\"\nscope_ms = 10\n",
+        )
+        .expect("write");
+        let v = State::load(&path).visualization;
+        assert_eq!((v.spectrum_bars, v.scope_ms), (None, Some(10)));
     }
 
     #[test]

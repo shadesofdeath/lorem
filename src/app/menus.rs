@@ -10,6 +10,7 @@ use crate::plugins::{CommandConfig, CommandMode, ShowIn};
 use crate::ui::menu::{Item, Menu};
 use crate::ui::state::{LayoutKind, UiState};
 use crate::ui::theme::ThemeMode;
+use crate::ui::vis::{Options as VisOptions, VisCmd, VisKind};
 use crate::ui::widgets::listview::Col;
 
 /// What the menus need to know besides the model.
@@ -776,6 +777,76 @@ pub fn art_context(has_art: bool, has_selection: bool) -> Menu {
     ])
 }
 
+/// Context menu of a visualization panel (Faz 32): its options, then the
+/// Customize Layout window.
+pub fn vis_context(kind: VisKind, o: &VisOptions) -> Menu {
+    use crate::ui::vis::{BAR_CHOICES, METER_RANGES, RANGE_CHOICES, SCOPE_SPANS};
+    let fill = |key: &'static str, n: u8| crate::i18n::format(tx(key), &[("n", &n)]);
+    let range = |current: u8, choices: &[u8]| {
+        Menu::new(
+            choices
+                .iter()
+                .map(|d| {
+                    Item::cmd(&fill("vis.menu_db", *d), Cmd::Vis(VisCmd::Range(kind, *d)))
+                        .checked(current == *d)
+                })
+                .collect(),
+        )
+    };
+    let mut items = match kind {
+        VisKind::Spectrum => {
+            let bars = BAR_CHOICES
+                .iter()
+                .map(|n| {
+                    let label = match n {
+                        0 => tx("vis.menu_bars_auto").to_string(),
+                        n => n.to_string(),
+                    };
+                    Item::cmd(&label, Cmd::Vis(VisCmd::Bars(*n))).checked(o.bars == *n)
+                })
+                .collect();
+            vec![
+                Item::sub(tx("vis.menu_bars"), Menu::new(bars)),
+                Item::cmd(tx("vis.menu_peak_hold"), Cmd::Vis(VisCmd::SpectrumPeaks))
+                    .checked(o.spectrum_peaks),
+                Item::sub(
+                    tx("vis.menu_range"),
+                    range(o.spectrum_range, &RANGE_CHOICES),
+                ),
+            ]
+        }
+        VisKind::PeakMeter => vec![
+            Item::cmd(tx("vis.menu_peak_hold"), Cmd::Vis(VisCmd::MeterPeaks))
+                .checked(o.meter_peaks),
+            Item::sub(tx("vis.menu_range"), range(o.meter_range, &METER_RANGES)),
+        ],
+        VisKind::Spectrogram => vec![Item::sub(
+            tx("vis.menu_range"),
+            range(o.spectrogram_range, &RANGE_CHOICES),
+        )],
+        VisKind::Oscilloscope => {
+            let spans = SCOPE_SPANS
+                .iter()
+                .map(|ms| {
+                    Item::cmd(&fill("vis.menu_ms", *ms), Cmd::Vis(VisCmd::ScopeSpan(*ms)))
+                        .checked(o.scope_ms == *ms)
+                })
+                .collect();
+            vec![
+                Item::cmd(tx("vis.menu_mono"), Cmd::Vis(VisCmd::ScopeStereo(false)))
+                    .checked(!o.scope_stereo),
+                Item::cmd(tx("vis.menu_stereo"), Cmd::Vis(VisCmd::ScopeStereo(true)))
+                    .checked(o.scope_stereo),
+                Item::sep(),
+                Item::sub(tx("vis.menu_span"), Menu::new(spans)),
+            ]
+        }
+    };
+    items.push(Item::sep());
+    items.push(Item::cmd(tx("vis.menu_customize"), Cmd::CustomizeLayout));
+    Menu::new(items)
+}
+
 /// Notification area menu (§16 "Tepsi"), shown as a native menu by `app::tray`.
 /// Enabled states follow the Playback menu.
 pub fn tray(m: &Model) -> Menu {
@@ -880,6 +951,10 @@ mod tests {
                 ("tray playing".to_string(), tray(&m)),
                 ("tray stopped".to_string(), tray(&stopped)),
             ]);
+            // Faz 32: the visualization panels.
+            for k in VisKind::ALL {
+                out.push((format!("vis {k:?}"), vis_context(k, &VisOptions::default())));
+            }
             // Faz 30: the menus with custom commands at their end.
             let commands = demo_commands();
             for (name, mut menu, place) in [
@@ -925,6 +1000,69 @@ mod tests {
                 vec![ShowIn::Row, ShowIn::Other("toolbar".into())],
             ),
         ]
+    }
+
+    /// The visualization panels' context menus: each panel's options, the
+    /// current ones checked, then Customize layout….
+    #[test]
+    fn visualization_menus_offer_their_options() {
+        let cmds = |m: &Menu| -> Vec<(Cmd, bool)> {
+            let mut out = Vec::new();
+            fn walk(m: &Menu, out: &mut Vec<(Cmd, bool)>) {
+                for i in &m.items {
+                    match &i.action {
+                        Action::Cmd(c) => out.push((*c, i.check == Check::Checked)),
+                        Action::Submenu(s) => walk(s, out),
+                        Action::Separator => {}
+                    }
+                }
+            }
+            walk(m, &mut out);
+            out
+        };
+        let o = VisOptions::default();
+        let spectrum = cmds(&vis_context(VisKind::Spectrum, &o));
+        let checked: Vec<Cmd> = spectrum.iter().filter(|c| c.1).map(|c| c.0).collect();
+        assert_eq!(
+            checked,
+            vec![
+                Cmd::Vis(VisCmd::Bars(0)),
+                Cmd::Vis(VisCmd::SpectrumPeaks),
+                Cmd::Vis(VisCmd::Range(VisKind::Spectrum, 90)),
+            ]
+        );
+        // Automatic, 16, 32, 64, 128 bars; peak hold; 60, 90, 120 dB; customize.
+        assert_eq!(spectrum.len(), 5 + 1 + 3 + 1);
+        assert_eq!(spectrum.last().map(|c| c.0), Some(Cmd::CustomizeLayout));
+        let meter = cmds(&vis_context(VisKind::PeakMeter, &o));
+        assert!(meter.contains(&(Cmd::Vis(VisCmd::Range(VisKind::PeakMeter, 60)), true)));
+        assert!(meter.contains(&(Cmd::Vis(VisCmd::Range(VisKind::PeakMeter, 40)), false)));
+        let gram = cmds(&vis_context(VisKind::Spectrogram, &o));
+        assert_eq!(gram.len(), 3 + 1);
+        let o2 = VisOptions {
+            scope_stereo: true,
+            scope_ms: 40,
+            ..o
+        };
+        let scope = cmds(&vis_context(VisKind::Oscilloscope, &o2));
+        assert!(scope.contains(&(Cmd::Vis(VisCmd::ScopeStereo(true)), true)));
+        assert!(scope.contains(&(Cmd::Vis(VisCmd::ScopeStereo(false)), false)));
+        assert!(scope.contains(&(Cmd::Vis(VisCmd::ScopeSpan(40)), true)));
+        // The numbers in the labels: "90 dB", "20 ms".
+        let labels = |m: &Menu| -> Vec<String> {
+            m.items
+                .iter()
+                .filter_map(|i| match &i.action {
+                    Action::Submenu(s) => {
+                        Some(s.items.iter().map(|i| i.label.clone()).collect::<Vec<_>>())
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .collect()
+        };
+        assert!(labels(&vis_context(VisKind::Spectrogram, &o)).contains(&"90 dB".to_string()));
+        assert!(labels(&vis_context(VisKind::Oscilloscope, &o)).contains(&"20 ms".to_string()));
     }
 
     #[test]

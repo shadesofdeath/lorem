@@ -1380,6 +1380,8 @@ impl Gui {
             return;
         };
         let clip = window::paint_rect().filter(|r| !r.is_empty());
+        // The visualization panels paint every pixel of their rectangles.
+        target.set_opaque(&self.ctl.vis_rects());
         let (m, u, f) = (&self.ctl.m, &self.ctl.u, &self.ctl.f);
         let outcome = target.draw(&self.gfx, |c| {
             if let Some(r) = clip {
@@ -2320,6 +2322,9 @@ impl Gui {
         if let Some(p) = &mut self.presence {
             p.update(&self.ctl.m);
         }
+        // The visualization timer runs only while the window is on screen.
+        self.ctl
+            .set_window_shown(self.main.is_visible() && !self.main.is_minimized());
         let fx: Effects = self.ctl.take_effects();
         if fx.relayout {
             self.update_grip();

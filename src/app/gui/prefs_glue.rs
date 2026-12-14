@@ -162,6 +162,7 @@ impl Gui {
                 | Reapply::CursorFollows
                 | Reapply::LyricsView
                 | Reapply::TreeView
+                | Reapply::VisRefresh
                 | Reapply::Order
                 | Reapply::Volume
                 | Reapply::Speed

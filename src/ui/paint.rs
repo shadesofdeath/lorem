@@ -8,6 +8,7 @@ use super::icons;
 use super::layout_b;
 use super::layout_c;
 use super::state::{LayoutKind, Pane, UiState};
+use super::vis::VisKind;
 use super::widgets::listview::{self, ListStyle, ListView, ScrollState};
 use super::widgets::toolbar::{self, BtnState, ThumbState, ToolbarView};
 use super::widgets::{controls, facets, menubar, props, statusbar, tabs, tree};
@@ -38,6 +39,15 @@ pub fn button_enabled(m: &Model) -> [bool; 6] {
 pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
     let cx = Ctx::new(c, &u.t, u.scale);
     let t = &u.t;
+    // A visualization tick repaints only its panels (Faz 32): nothing else is
+    // recorded, so 30 ticks a second stay cheap.
+    if let Some(r) = &f.c {
+        let areas = VisKind::ALL.map(|k| k.rect(r));
+        if c.only_within(&areas) {
+            paint_vis(&cx, u, r);
+            return;
+        }
+    }
     // The rows show track metadata, so they are repainted whenever lengths may have
     // changed without a playlist revision (fresh tags, a library update, a length
     // found while playing): the cached playlist total is recomputed after that. A
@@ -357,6 +367,7 @@ fn paint_custom(cx: &Ctx, m: &Model, u: &UiState, r: &layout_c::Rects) {
     if !r.filter.is_empty() {
         paint_filter_panel(cx, u, r.filter);
     }
+    paint_vis(cx, u, r);
     cx.c.fill(r.playlist_area, t.surface);
 }
 
@@ -378,6 +389,16 @@ fn paint_filter_panel(cx: &Ctx, u: &UiState, area: Rect) {
             thumb_drag: u.filter.thumb_drag,
         },
     );
+}
+
+/// The visualization panels of the custom layout that this paint reaches.
+fn paint_vis(cx: &Ctx, u: &UiState, r: &layout_c::Rects) {
+    for k in VisKind::ALL {
+        let area = k.rect(r);
+        if !area.is_empty() && cx.c.painting(area) {
+            super::vis::paint::panel(cx, &u.vis, k, area);
+        }
+    }
 }
 
 /// Album art on a flat pane (layout B, custom layout).

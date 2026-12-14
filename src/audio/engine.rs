@@ -52,6 +52,7 @@ use super::dsp::resample::Resampler;
 use super::dsp::speed::{TimeStretch, MAX_SPEED, MIN_SPEED, SPEED_STEP};
 use super::output::{DeviceFormat, OutFormat, Output, OutputKind, StreamHint};
 use super::ring::{Marker, MarkerKind, Markers, Ring};
+use super::tap::{Tap, TapOutput};
 use crate::sys::com::ComGuard;
 use crate::sys::sync::Event as WakeEvent;
 use std::collections::VecDeque;
@@ -209,6 +210,11 @@ pub trait Backend {
     fn dsd_path(&self, _token: u64) -> Option<DsdPath> {
         None
     }
+    /// The copy of what reaches the device, for the visualization panels (Faz 32);
+    /// `None` without a device.
+    fn tap(&self) -> Option<Arc<Tap>> {
+        None
+    }
 }
 
 pub type Notifier = Arc<dyn Fn() + Send + Sync>;
@@ -254,6 +260,8 @@ struct Shared {
     refused: Mutex<Vec<(u32, u16, &'static str)>>,
     /// How the latest DSD tracks play, newest last ([`Backend::dsd_path`]).
     dsd_paths: Mutex<VecDeque<DsdPath>>,
+    /// Every device write is copied here (Faz 32, [`TapOutput`]).
+    tap: Arc<Tap>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -462,6 +470,7 @@ impl Engine {
             exclusive_kind: AtomicBool::new(kind.is_exclusive()),
             refused: Mutex::new(Vec::new()),
             dsd_paths: Mutex::new(VecDeque::new()),
+            tap: Arc::new(Tap::new()),
         });
         let (tx, rx) = mpsc::channel::<Cmd>();
         let (atx, arx) = mpsc::channel::<ACmd>();
@@ -615,6 +624,10 @@ impl Backend for Engine {
             .rev()
             .find(|p| p.token == token)
             .cloned()
+    }
+
+    fn tap(&self) -> Option<Arc<Tap>> {
+        Some(Arc::clone(&self.shared.tap))
     }
 }
 
@@ -2311,8 +2324,9 @@ impl AudioThread {
     }
 
     /// Makes `o` the open device and reports it (`warning`: why it is not the one
-    /// asked for).
+    /// asked for). Every write to it is copied into the visualization tap.
     fn install(&mut self, o: Box<dyn Output>, warning: Option<String>) {
+        let o: Box<dyn Output> = Box::new(TapOutput::new(o, Arc::clone(&self.shared.tap)));
         let f = o.format();
         self.vol.set_format(f.rate, f.channels as usize);
         self.fader.set_format(f.rate, f.channels as usize);

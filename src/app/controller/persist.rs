@@ -276,6 +276,7 @@ impl Controller {
         };
         self.u.lyrics.center = s.display.lyrics_align == LyricsAlign::Center;
         self.lyrics_prefetch_on = s.lyrics.prefetch_next;
+        self.set_vis_refresh(s.display.vis_refresh_hz.hz());
     }
 
     /// Settings changed while running (Preferences OK / Apply, an edited
@@ -355,6 +356,7 @@ impl Controller {
                     }
                 }
                 Reapply::Lyrics => self.lyrics_prefetch_on = s.lyrics.prefetch_next,
+                Reapply::VisRefresh => self.set_vis_refresh(s.display.vis_refresh_hz.hz()),
                 _ => {}
             }
         }
@@ -414,6 +416,7 @@ impl Controller {
         }
         self.apply_custom_layout_state(&st.custom_layout);
         self.apply_filter_state(&st.filter_panel);
+        self.apply_vis_state(&st.visualization);
         self.converter = converter_from_state(&st.converter);
         self.organizer = organizer_from_state(&st.organizer);
         self.bulk_ops = crate::app::dialogs::bulk_tags::from_state(&st.bulk_tags);
@@ -498,6 +501,7 @@ impl Controller {
             }
         };
         st.filter_panel = self.filter_state();
+        st.visualization = self.vis_state_out();
         st.converter = converter_to_state(&self.converter);
         st.organizer = organizer_to_state(&self.organizer);
         st.bulk_tags = crate::app::dialogs::bulk_tags::to_state(&self.bulk_ops);

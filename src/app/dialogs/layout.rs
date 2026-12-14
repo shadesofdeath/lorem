@@ -2,6 +2,7 @@
 //! of the custom layout goes (hidden, or the top / bottom of the left / right
 //! column), the playlist rows (compact or detailed) and three starting points.
 //! A schematic preview follows every change; OK switches to the custom layout.
+//! The visualization panels (Faz 32) are rows like the others.
 
 use super::{Action, Buttons, DialogWin, Env};
 use crate::geom::{px, Rect};
@@ -41,7 +42,8 @@ fn button_labels() -> [&'static str; 2] {
     [t!("common.ok"), t!("common.cancel")]
 }
 
-/// Library, Album art, Properties, Lyrics, Filter (the order of [`Panel::ALL`]).
+/// Library, Album art, Properties, Lyrics, Filter, then the visualization panels
+/// (the order of [`Panel::ALL`]).
 pub fn panel_label(p: Panel) -> &'static str {
     match p {
         Panel::Library => t!("dialog.layout.library"),
@@ -49,6 +51,10 @@ pub fn panel_label(p: Panel) -> &'static str {
         Panel::Properties => t!("dialog.layout.properties"),
         Panel::Lyrics => t!("dialog.layout.lyrics"),
         Panel::Filter => t!("dialog.layout.filter"),
+        Panel::Spectrum => t!("vis.spectrum"),
+        Panel::PeakMeter => t!("vis.peak_meter"),
+        Panel::Spectrogram => t!("vis.spectrogram"),
+        Panel::Oscilloscope => t!("vis.oscilloscope"),
     }
 }
 
@@ -763,6 +769,46 @@ mod tests {
         let only = preset(&spec, 2);
         assert!(Panel::ALL.iter().all(|p| !only.contains(*p)));
         assert_eq!(only.density, Density::Compact);
+    }
+
+    #[test]
+    fn visualization_panels_have_rows() {
+        let mut spec = Spec::default();
+        let row = Panel::ALL
+            .iter()
+            .position(|p| *p == Panel::Spectrum)
+            .expect("spectrum row");
+        assert_eq!(selected(&spec, row), 0, "hidden by default");
+        // Into the left top: the library is hidden (it had no old place to take).
+        choose(&mut spec, row, 1);
+        assert_eq!(spec.panel_at(Slot::LeftTop), Some(Panel::Spectrum));
+        assert!(!spec.contains(Panel::Library));
+        // Each panel at most once: moved onto the album art, the two swap.
+        choose(&mut spec, row, 3);
+        assert_eq!(spec.panel_at(Slot::LeftTop), Some(Panel::Art));
+        assert_eq!(spec.slot_of(Panel::Spectrum), Some(Slot::RightTop));
+        assert_eq!(spec.panel_at(Slot::LeftBottom), Some(Panel::Properties));
+        // The window grows by one row per panel; every row fits above the buttons.
+        // Five since Faz 20: the filter and the four visualization panels.
+        assert_eq!(SIZE.1, 420 + 5 * (BUTTON_H + ROW_GAP));
+        let (_com, gfx) = (crate::sys::com::ComGuard::mta(), Gfx::new().expect("gfx"));
+        for s in [1.0, 1.5] {
+            let mut buttons = Buttons::new(&button_labels(), Some(0));
+            let (w, h) = (px(SIZE.0, s), px(SIZE.1, s));
+            let l = compute_layout(&gfx, (w, h), s, &mut buttons);
+            let ok = buttons_top(&buttons);
+            assert!(
+                l.presets[0].bottom() < ok,
+                "{s}: {:?} vs {ok}",
+                l.presets[0]
+            );
+            assert!(l.rows[DENSITY_ROW][1].right() <= w);
+        }
+    }
+
+    /// Top of the OK / Cancel buttons.
+    fn buttons_top(b: &Buttons) -> i32 {
+        b.rects.iter().map(|r| r.y).min().unwrap_or(i32::MAX)
     }
 
     #[test]

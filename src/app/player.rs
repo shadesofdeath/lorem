@@ -309,6 +309,11 @@ impl Player {
         self.backend.is_some()
     }
 
+    /// The engine's copy of what reaches the device (Faz 32, visualization panels).
+    pub fn tap(&self) -> Option<std::sync::Arc<crate::audio::tap::Tap>> {
+        self.backend.as_ref().and_then(|b| b.tap())
+    }
+
     /// DSD playback (Faz 27): tracks opened from now on; a following
     /// [`Player::set_output`] restarts a loaded track with it.
     pub fn set_dsd_output(&mut self, mode: crate::audio::dop::DsdOutput) {

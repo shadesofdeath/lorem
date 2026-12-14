@@ -40,6 +40,8 @@ pub enum Reapply {
     LyricsView,
     /// `display.tree_view`: the library tree.
     TreeView,
+    /// `display.vis_refresh_hz`: the visualization panels' timer (Faz 32).
+    VisRefresh,
     /// `playback.order`.
     Order,
     /// `playback.volume_db`.
@@ -103,6 +105,7 @@ pub fn reapply(old: &Settings, new: &Settings) -> Vec<Reapply> {
             Reapply::LyricsView,
         ),
         (d.tree_view != e.tree_view, Reapply::TreeView),
+        (d.vis_refresh_hz != e.vis_refresh_hz, Reapply::VisRefresh),
         (p.order != q.order, Reapply::Order),
         (p.volume_db != q.volume_db, Reapply::Volume),
         (p.speed != q.speed, Reapply::Speed),
@@ -205,7 +208,7 @@ mod tests {
     use crate::audio::dsp::peq::{Band, BandKind};
     use crate::config::settings::{
         Language, Layout, LyricsAlign, LyricsFont, PlaybackOrder, Render, ReplayGainMode, Theme,
-        TreeView,
+        TreeView, VisRefresh,
     };
     use crate::config::state::{LogLevel, ResumeStatus};
 
@@ -273,6 +276,11 @@ mod tests {
             "display.tree_view",
             |s| s.display.tree_view = TreeView::Folder,
             &[Reapply::TreeView],
+        ),
+        (
+            "display.vis_refresh_hz",
+            |s| s.display.vis_refresh_hz = VisRefresh::Hz60,
+            &[Reapply::VisRefresh],
         ),
         (
             "playback.order",

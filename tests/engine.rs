@@ -213,6 +213,82 @@ fn seek_restarts_output_at_the_target() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Faz 32: the visualization tap holds exactly what the device received (after
+/// DSP and volume): its newest frames equal the capture's last frames, and its
+/// frame count is the capture's length.
+#[test]
+fn the_tap_copies_what_the_device_receives() {
+    let dir = temp_dir("tap");
+    let rate = 44100;
+    let frames = rate as usize; // 1 s
+    let signal: Vec<f32> = sweep(rate, 2, frames, 0.8)
+        .into_iter()
+        .map(|s| quantize(s, Pcm::I16))
+        .collect();
+    let a = dir.join("a.wav");
+    write_wav(&a, rate, 2, Pcm::I16, &signal).expect("write");
+    let (mut e, sink) = capture(rate);
+    let tap = e.tap().expect("tap");
+    tap.enable(true);
+    e.set_volume_db(-6.0);
+    e.play(1, Source::file(&a), 0, false);
+    run_until(&mut e, |ev| matches!(ev, Event::Ended { token: 1 }));
+    let got = sink.lock().expect("sink").clone();
+    let st = tap.status().expect("device open");
+    assert_eq!(st.written as usize * 2, got.len());
+    assert_eq!((st.rate, st.channels, st.dop), (rate, 2, false));
+    let n = 4096;
+    let mut buf = vec![0.0f32; n * 2];
+    assert_eq!(tap.read(&st, st.written, &mut buf), n);
+    assert_eq!(&buf[..], &got[got.len() - n * 2..]);
+    // The volume is in the copy: quieter than the file.
+    let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(peak > 0.1 && peak < 0.5, "{peak}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Faz 32: with the silent null output the frame being heard advances with the
+/// wall clock, behind what was written.
+#[test]
+fn the_tap_follows_the_null_output() {
+    let dir = temp_dir("tap-null");
+    let rate = 48000;
+    let signal: Vec<f32> = sweep(rate, 2, rate as usize * 3, 0.5)
+        .into_iter()
+        .map(|s| quantize(s, Pcm::I16))
+        .collect();
+    let a = dir.join("a.wav");
+    write_wav(&a, rate, 2, Pcm::I16, &signal).expect("write");
+    let kind = OutputKind::Null {
+        format: OutFormat {
+            rate,
+            channels: 2,
+            mask: 0x3,
+        },
+    };
+    let mut e = Engine::new(kind, Arc::new(|| {})).expect("engine");
+    let tap = e.tap().expect("tap");
+    tap.enable(true);
+    e.play(1, Source::file(&a), 0, false);
+    run_until(&mut e, |ev| matches!(ev, Event::TrackChanged { token: 1 }));
+    std::thread::sleep(Duration::from_millis(400));
+    let a1 = tap.status().expect("status");
+    std::thread::sleep(Duration::from_millis(300));
+    let a2 = tap.status().expect("status");
+    assert!(a1.running && a2.running);
+    assert!(a1.heard <= a1.written && a2.heard <= a2.written);
+    assert!(a2.heard > a1.heard, "{a1:?} {a2:?}");
+    // About 300 ms of frames later (generous bounds for a busy machine).
+    let moved = a2.heard - a1.heard;
+    assert!(moved > 4_800 && moved < 48_000, "{moved}");
+    // The window that ends at the heard frame is real audio.
+    let mut buf = vec![0.0f32; 2048 * 2];
+    assert_eq!(tap.read(&a2, a2.heard, &mut buf), 2048);
+    assert!(buf.iter().any(|s| s.abs() > 0.01));
+    e.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Opens the default device in shared mode and fills its buffer with silence without
 /// ever starting the stream: checks the WASAPI path without producing any sound.
 #[test]

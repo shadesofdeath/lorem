@@ -53,6 +53,8 @@ pub enum Hit {
     FilterTrack(usize),
     /// The filter panel's search box (Faz 32c), where its EDIT does not cover it.
     FilterSearch,
+    /// A visualization panel of the custom layout (Faz 32).
+    Vis(crate::ui::vis::VisKind),
 }
 
 /// Toolbar button identities in drawing order.

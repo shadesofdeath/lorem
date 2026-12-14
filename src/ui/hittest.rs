@@ -136,6 +136,12 @@ pub fn hit_test(m: &Model, u: &UiState, f: &Frame, x: i32, y: i32) -> Hit {
         if let Some(h) = filter_hit(u, c.filter, x, y) {
             return h;
         }
+        if let Some(k) = crate::ui::vis::VisKind::ALL
+            .into_iter()
+            .find(|k| k.rect(c).contains(x, y))
+        {
+            return Hit::Vis(k);
+        }
     }
     if f.tab_strip.contains(x, y) {
         // The active tab is drawn on top, so test it first.
