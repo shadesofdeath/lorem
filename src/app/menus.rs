@@ -24,6 +24,9 @@ pub struct MenuEnv<'a> {
     /// Output device names (index = `Cmd::OutputDevice`), `None` selected = follow default.
     pub devices: &'a [String],
     pub device: Option<usize>,
+    /// Installed ASIO drivers (index = `Cmd::OutputAsio`) and the chosen one (Faz 34).
+    pub asio: &'a [String],
+    pub asio_device: Option<usize>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub lyrics_visible: bool,
@@ -234,14 +237,26 @@ fn playback(e: &MenuEnv) -> Menu {
         e.item(tx("menu.playback.speed_custom"), Cmd::SpeedCustom)
             .checked(custom),
     );
+    let asio = e.asio_device.is_some();
     let mut dev_items = vec![e
         .item(tx("menu.playback.output_default"), Cmd::OutputDefault)
-        .checked(e.device.is_none())];
+        .checked(e.device.is_none() && !asio)];
     for (i, name) in e.devices.iter().enumerate() {
         let label = name.replace('&', "&&");
         dev_items.push(
             e.item(&label, Cmd::OutputDevice(i as u16))
-                .checked(e.device == Some(i)),
+                .checked(e.device == Some(i) && !asio),
+        );
+    }
+    // ASIO drivers: a group of their own (Faz 34).
+    if !e.asio.is_empty() {
+        dev_items.push(Item::sep());
+    }
+    for (i, name) in e.asio.iter().enumerate() {
+        let label = crate::i18n::format(tx("asio.device"), &[("name", name)]).replace('&', "&&");
+        dev_items.push(
+            e.item(&label, Cmd::OutputAsio(i as u16))
+                .checked(e.asio_device == Some(i)),
         );
     }
     let seek_ok = !stopped
@@ -285,8 +300,10 @@ fn playback(e: &MenuEnv) -> Menu {
             .checked(e.crossfeed),
         Item::sep(),
         Item::sub(tx("menu.playback.output_device"), Menu::new(dev_items)),
+        // An ASIO driver has no exclusive mode of its own to choose.
         e.item(tx("menu.playback.exclusive"), Cmd::Exclusive)
-            .checked(e.exclusive),
+            .checked(e.exclusive && !asio)
+            .enabled(!asio),
         Item::sep(),
         Item::sub(
             tx("menu.playback.seek"),
@@ -780,6 +797,70 @@ mod tests {
         }
     }
 
+    /// Faz 34: the ASIO drivers follow the devices after a separator; the
+    /// chosen one is checked and exclusive mode cannot be switched for it.
+    #[test]
+    fn asio_drivers_are_a_group_of_the_output_menu() {
+        use crate::ui::menu::{Action, Check};
+        let m = Model::demo(PlayStatus::Stopped);
+        let u = UiState::new(ThemeMode::Light, SystemTheme::default());
+        let keys = KeyMap::defaults();
+        let devices = vec!["Speakers".to_string()];
+        let asio = vec!["Generic".to_string(), "USB & Co".to_string()];
+        let env = |asio_device| MenuEnv {
+            m: &m,
+            u: &u,
+            keys: &keys,
+            always_on_top: false,
+            exclusive: true,
+            crossfeed: false,
+            devices: &devices,
+            device: None,
+            asio: &asio,
+            asio_device,
+            can_undo: false,
+            can_redo: false,
+            lyrics_visible: false,
+            sleep_left_ms: None,
+        };
+        let output = |e: &MenuEnv| {
+            let bar = in_lang(Lang::En, || menubar(3, e));
+            let at = bar
+                .items
+                .iter()
+                .position(|i| plain_label(&i.label) == "Output device")
+                .expect("output device");
+            let Action::Submenu(sub) = &bar.items[at].action else {
+                panic!("submenu");
+            };
+            (sub.clone(), bar.items[at + 1].clone())
+        };
+        let (sub, exclusive) = output(&env(None));
+        let labels: Vec<String> = sub.items.iter().map(|i| i.label.clone()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Follow &default",
+                "Speakers",
+                "",
+                "ASIO: Generic",
+                "ASIO: USB && Co"
+            ]
+        );
+        assert!(sub.items[2].is_separator());
+        assert_eq!(sub.items[4].action, Action::Cmd(Cmd::OutputAsio(1)));
+        assert_eq!(sub.items[0].check, Check::Checked);
+        assert!(exclusive.enabled && exclusive.check == Check::Checked);
+        let (sub, exclusive) = output(&env(Some(1)));
+        let checked: Vec<bool> = sub
+            .items
+            .iter()
+            .map(|i| i.check == Check::Checked)
+            .collect();
+        assert_eq!(checked, [false, false, false, false, true]);
+        assert!(!exclusive.enabled && exclusive.check == Check::None);
+    }
+
     /// The menus as the tests see them: everything enabled or not, a device
     /// with `&` in its name.
     fn all_menus(lang: Lang) -> Vec<(String, Menu)> {
@@ -787,6 +868,7 @@ mod tests {
         let u = UiState::new(ThemeMode::Light, SystemTheme::default());
         let keys = KeyMap::defaults();
         let devices = vec!["Speakers & Headphones".to_string()];
+        let asio = vec!["Driver & Co".to_string()];
         let e = MenuEnv {
             m: &m,
             u: &u,
@@ -796,6 +878,8 @@ mod tests {
             crossfeed: true,
             devices: &devices,
             device: None,
+            asio: &asio,
+            asio_device: None,
             can_undo: true,
             can_redo: true,
             lyrics_visible: true,

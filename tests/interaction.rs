@@ -595,6 +595,8 @@ fn view_mini_player_toggles_and_is_saved() {
             crossfeed: false,
             devices: &[],
             device: None,
+            asio: &[],
+            asio_device: None,
             can_undo: false,
             can_redo: false,
             lyrics_visible: false,

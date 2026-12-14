@@ -346,6 +346,16 @@ mod tests {
             &[Reapply::Output],
         ),
         (
+            "output.asio_channel_offset",
+            |s| s.output.asio_channel_offset = 2,
+            &[Reapply::Output],
+        ),
+        (
+            "output.asio_mono",
+            |s| s.output.asio_mono = true,
+            &[Reapply::Output],
+        ),
+        (
             "dsp.eq_enabled",
             |s| s.dsp.eq_enabled = true,
             &[Reapply::Dsp, Reapply::Equalizer],

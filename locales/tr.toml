@@ -1047,6 +1047,31 @@ buffer = "Arabellek:"
 signal_path = "Sinyal yolu"
 bit_perfect_unknown = "Bit-perfect: bilinmiyor"
 
+# ASIO output (Faz 34): the Output page, the device lists and the messages.
+[asio]
+group = "ASIO"
+device = "ASIO: {name}"
+channels = "Çıkış kanalları:"
+mono = "Mono (tek çıkış kanalı)"
+buffer = "Sürücü arabelleği:"
+format = "Örnek biçimi:"
+buffer_value = "{frames} örnek ({ms} ms), gecikme {latency} ms"
+dop_format = "{type} üzerinden DoP"
+native_dsd = "yerel DSD"
+not_selected = "Aygıt listesinden bir ASIO sürücüsü seçin"
+not_active = "Sürücü çalarken gösterilir"
+none_installed = "Yüklü ASIO sürücüsü yok"
+control_panel = "Kontrol paneli…"
+unavailable = "ASIO kullanılamıyor ({reason}): varsayılan aygıtta çalınıyor"
+driver_failed = "sürücü başlatılamadı"
+rate_unsupported = "örnekleme hızı desteklenmiyor"
+device_in_use = "aygıt başka bir program tarafından kullanılıyor"
+not_installed = "sürücü yüklü değil"
+unsupported_format = "desteklenmeyen örnek biçimi"
+channels_unavailable = "çıkış kanalları kullanılamıyor"
+not_responding = "sürücü yanıt vermiyor"
+reset = "sürücü sıfırlama istedi"
+
 # Preferences › DSP.
 [prefs.dsp]
 equalizer = "Ekolayzer"

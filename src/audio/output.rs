@@ -12,7 +12,12 @@
 //! A DSD stream sent as DoP (Faz 27) opens with [`OutputKind::open_dop`] at the exact
 //! DoP rate in a 24/32-bit integer format; such an output ([`Output::dop`]) packs the
 //! engine's payload samples under DoP markers instead of converting them.
+//!
+//! An ASIO driver (Faz 34, [`OutputKind::Asio`], [`super::asio`]) behaves like an
+//! exclusive device: it follows the source rate and converts the same way; when it
+//! cannot be used, playback goes on in shared mode on the default WASAPI device.
 
+use super::asio::{AsioOutput, AsioTarget};
 use super::decoder::Spec;
 use super::dop::{self, DopPacker};
 use super::dsp::convert::{convert, needs_dither, Dither, SampleFormat};
@@ -77,7 +82,8 @@ pub struct OutputError {
     pub device_lost: bool,
     /// Exclusive mode cannot be used on this device (in use, not allowed, no supported
     /// format, …) but shared mode may work; `message` reads
-    /// `Exclusive mode unavailable: <reason>`.
+    /// `Exclusive mode unavailable: <reason>` (an ASIO driver:
+    /// `ASIO unavailable: <reason>`, shared mode on the default WASAPI device).
     pub exclusive: bool,
 }
 
@@ -198,6 +204,8 @@ pub enum OutputKind {
     },
     /// Simulated exclusive-mode device (tests, null runs with exclusive mode on).
     Simulated(SimDevice),
+    /// An ASIO driver (Faz 34); `buffer_ms` is for the WASAPI fallback.
+    Asio { target: AsioTarget, buffer_ms: u32 },
 }
 
 fn null_env() -> bool {
@@ -229,16 +237,27 @@ impl OutputKind {
         }
     }
 
-    /// The output for the `[output]` settings (device, exclusive mode, buffer). With
-    /// `LOREM_NULL_OUTPUT=1` nothing is opened: the null output, or a real-time
-    /// [`SimDevice`] accepting every format when exclusive mode is on (so the
-    /// bit-perfect state can be checked without sound).
+    /// The output for the `[output]` settings (device, exclusive mode, buffer, ASIO
+    /// driver). With `LOREM_NULL_OUTPUT=1` nothing is opened: the null output, or a
+    /// real-time [`SimDevice`] accepting every format when exclusive mode is on or an
+    /// ASIO driver is chosen (so the bit-perfect state can be checked without sound;
+    /// no driver is ever loaded).
     pub fn configured(s: &OutputSettings) -> OutputKind {
         OutputKind::configured_with(s, null_env())
     }
 
     fn configured_with(s: &OutputSettings, null: bool) -> OutputKind {
-        match (null, s.exclusive) {
+        if let (Some(driver), false) = (s.asio_driver(), null) {
+            return OutputKind::Asio {
+                target: AsioTarget {
+                    driver: driver.to_owned(),
+                    first_channel: s.asio_channel_offset,
+                    mono: s.asio_mono,
+                },
+                buffer_ms: s.buffer_ms,
+            };
+        }
+        match (null, s.exclusive || s.asio_driver().is_some()) {
             (true, true) => OutputKind::Simulated(SimDevice {
                 format: NULL_FORMAT,
                 formats: Vec::new(),
@@ -253,7 +272,7 @@ impl OutputKind {
         }
     }
 
-    /// True when [`OutputKind::open_for`] tries exclusive mode.
+    /// True when [`OutputKind::open_for`] tries exclusive mode (an ASIO driver too).
     pub fn is_exclusive(&self) -> bool {
         matches!(
             self,
@@ -261,7 +280,15 @@ impl OutputKind {
                 exclusive: true,
                 ..
             } | OutputKind::Simulated(_)
+                | OutputKind::Asio { .. }
         )
+    }
+
+    /// The device's channels do not follow the source (an ASIO driver plays on the
+    /// chosen pair or channel): only the rate and DoP decide whether it reopens, so
+    /// tracks of one rate stay gapless.
+    pub fn fixed_layout(&self) -> bool {
+        matches!(self, OutputKind::Asio { .. })
     }
 
     /// Opens the output without a source hint (exclusive mode negotiates from the
@@ -306,6 +333,10 @@ impl OutputKind {
                     true,
                 )))
             }
+            OutputKind::Asio { target, .. } => match AsioOutput::open(target, hint, false) {
+                Ok(o) => Ok(Box::new(o)),
+                Err(e) => Err(OutputError::asio(&e)),
+            },
             _ => self.open_shared(),
         }
     }
@@ -344,6 +375,11 @@ impl OutputKind {
                     true,
                 )))
             }
+            // Native DSD when the driver can, else DoP over PCM (Faz 34).
+            OutputKind::Asio { target, .. } => match AsioOutput::open(target, Some(hint), true) {
+                Ok(o) => Ok(Box::new(o)),
+                Err(e) => Err(e.reason),
+            },
             _ => Err(dop::REASON_SHARED),
         }
     }
@@ -363,9 +399,14 @@ impl OutputKind {
     }
 
     /// The shared-mode output of this kind (a simulated device becomes a float device
-    /// at its `format`, still capturing the bytes it receives).
+    /// at its `format`, still capturing the bytes it receives; an ASIO driver the
+    /// default WASAPI device).
     fn open_shared(&self) -> Result<Box<dyn Output>, OutputError> {
         match self {
+            OutputKind::Asio { buffer_ms, .. } => {
+                let s = SharedStream::open(None, *buffer_ms)?;
+                Ok(Box::new(WasapiOutput(s)))
+            }
             OutputKind::Wasapi {
                 buffer_ms, device, ..
             } => {
@@ -1195,6 +1236,23 @@ mod tests {
             OutputKind::configured_with(&s, true),
             OutputKind::Null { .. }
         ));
+        // An ASIO driver (Faz 34): its channels; never loaded in null runs.
+        s.device = "asio:USB Audio ASIO Driver".to_owned();
+        s.asio_channel_offset = 2;
+        s.asio_mono = true;
+        let kind = OutputKind::configured_with(&s, false);
+        assert!(kind.is_exclusive() && kind.fixed_layout());
+        match kind {
+            OutputKind::Asio { target, buffer_ms } => {
+                assert_eq!(target.driver, "USB Audio ASIO Driver");
+                assert_eq!((target.first_channel, target.mono), (2, true));
+                assert_eq!(buffer_ms, 250);
+            }
+            _ => panic!("expected ASIO"),
+        }
+        let kind = OutputKind::configured_with(&s, true);
+        assert!(matches!(kind, OutputKind::Simulated(_)));
+        assert!(!kind.fixed_layout());
     }
 
     fn path(sample: SampleFormat, bits: u32) -> PathState {

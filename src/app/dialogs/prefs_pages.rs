@@ -10,11 +10,12 @@
 
 use super::prefs_form::{text, AppInfo, Choices, Row, Slider, TextBox, CHECK_INDENT};
 use super::{PrefsCmd, PrefsValues};
+use crate::audio::asio::Mode as AsioMode;
 use crate::config::settings::{
     limits, DsdMode, Language, Layout, LyricsAlign, LyricsFont, OutputSettings, Render,
     ReplayGainMode, Theme, TreeView,
 };
-use crate::i18n::Lang;
+use crate::i18n::{self, Lang};
 use crate::library::track::TrackInfo;
 use crate::util::log::Level;
 
@@ -439,32 +440,58 @@ pub fn playback() -> Vec<Row> {
     ]
 }
 
-/// Output › Device entries: Follow default, the devices, and the stored
-/// device when it is not connected.
+/// Output › Device entries: Follow default, the devices, the ASIO drivers as
+/// a group of their own (`ASIO: <name>` after an empty entry, a separator,
+/// Faz 34), and the stored device when it is not there.
 pub fn device_names(lang: Lang, v: &PrefsValues, info: &AppInfo) -> Vec<String> {
     let mut names = vec![text(lang, FOLLOW_DEFAULT).to_string()];
     names.extend(info.devices.iter().map(|d| d.name.clone()));
+    if !info.asio.is_empty() {
+        names.push(String::new());
+        names.extend(info.asio.iter().map(|n| asio_label(lang, n)));
+    }
     if device_missing(v, info) {
         names.push(text(lang, UNAVAILABLE_DEVICE).into());
     }
     names
 }
 
+/// `ASIO: <name>`.
+pub fn asio_label(lang: Lang, name: &str) -> String {
+    i18n::format(text(lang, "asio.device"), &[("name", &name)])
+}
+
+/// Index of the first ASIO driver in [`device_names`].
+fn asio_base(info: &AppInfo) -> usize {
+    info.devices.len() + 2
+}
+
 fn device_missing(v: &PrefsValues, info: &AppInfo) -> bool {
-    v.settings
-        .output
-        .device_id()
+    let out = &v.settings.output;
+    if let Some(name) = out.asio_driver() {
+        return !info.asio.iter().any(|n| n.eq_ignore_ascii_case(name));
+    }
+    out.device_id()
         .is_some_and(|id| !info.devices.iter().any(|d| d.id.eq_ignore_ascii_case(id)))
 }
 
 pub fn device_index(v: &PrefsValues, info: &AppInfo) -> usize {
-    match v.settings.output.device_id() {
+    let last = device_names(Lang::En, v, info).len() - 1;
+    let out = &v.settings.output;
+    if let Some(name) = out.asio_driver() {
+        return info
+            .asio
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(name))
+            .map_or(last, |i| asio_base(info) + i);
+    }
+    match out.device_id() {
         None => 0,
         Some(id) => info
             .devices
             .iter()
             .position(|d| d.id.eq_ignore_ascii_case(id))
-            .map_or(info.devices.len() + 1, |i| i + 1),
+            .map_or(last, |i| i + 1),
     }
 }
 
@@ -474,6 +501,95 @@ pub fn set_device(v: &mut PrefsValues, info: &AppInfo, i: usize) {
         v.settings.output.device = OutputSettings::DEFAULT_DEVICE.to_string();
     } else if let Some(d) = info.devices.get(i - 1) {
         v.settings.output.device = d.id.clone();
+    } else if let Some(name) = i
+        .checked_sub(asio_base(info))
+        .and_then(|k| info.asio.get(k))
+        .filter(|_| !info.asio.is_empty())
+    {
+        v.settings.output.device = OutputSettings::asio_device(name);
+    }
+}
+
+/// An ASIO driver is chosen as the device.
+fn asio_chosen(v: &PrefsValues) -> bool {
+    v.settings.output.asio_driver().is_some()
+}
+
+/// The chosen driver's status, when it is the loaded one.
+fn asio_status<'a>(v: &PrefsValues, info: &'a AppInfo) -> Option<&'a crate::audio::asio::Status> {
+    let name = v.settings.output.asio_driver()?;
+    info.asio_status
+        .as_ref()
+        .filter(|s| s.driver.eq_ignore_ascii_case(name))
+}
+
+/// Output › ASIO › Output channels: the first channel of each entry — pairs
+/// (1/2, 3/4, …) or single channels (mono) of the driver's outputs (8 until it
+/// has played), and the stored one when it is not among them.
+fn asio_offsets(v: &PrefsValues, info: &AppInfo) -> Vec<u32> {
+    let out = &v.settings.output;
+    let n = asio_status(v, info)
+        .map(|s| s.outputs)
+        .filter(|&n| n > 0)
+        .unwrap_or(8);
+    let mut list: Vec<u32> = if out.asio_mono {
+        (0..n).collect()
+    } else {
+        (0..n / 2).map(|k| 2 * k).collect()
+    };
+    if !list.contains(&out.asio_channel_offset) {
+        list.push(out.asio_channel_offset);
+    }
+    list
+}
+
+fn asio_channel_names(_: Lang, v: &PrefsValues, info: &AppInfo) -> Vec<String> {
+    let mono = v.settings.output.asio_mono;
+    asio_offsets(v, info)
+        .into_iter()
+        .map(|c| {
+            if mono {
+                format!("{}", c + 1)
+            } else {
+                format!("{}/{}", c + 1, c + 2)
+            }
+        })
+        .collect()
+}
+
+/// Output › ASIO › Driver buffer: frames, milliseconds and output latency of
+/// the running driver.
+pub fn asio_buffer_text(lang: Lang, v: &PrefsValues, info: &AppInfo) -> String {
+    if info.asio.is_empty() && !asio_chosen(v) {
+        return text(lang, "asio.none_installed").into();
+    }
+    if !asio_chosen(v) {
+        return text(lang, "asio.not_selected").into();
+    }
+    let Some(s) = asio_status(v, info).filter(|s| s.buffer_frames > 0) else {
+        return text(lang, "asio.not_active").into();
+    };
+    let ms = |frames: u32| format!("{:.1}", s.ms(frames));
+    i18n::format(
+        text(lang, "asio.buffer_value"),
+        &[
+            ("frames", &s.buffer_frames),
+            ("ms", &ms(s.buffer_frames)),
+            ("latency", &ms(s.output_latency)),
+        ],
+    )
+}
+
+/// Output › ASIO › Sample format: the driver's sample type, DoP over it or
+/// native DSD; a dash until the driver plays.
+pub fn asio_format_text(lang: Lang, v: &PrefsValues, info: &AppInfo) -> String {
+    let Some(s) = asio_status(v, info).filter(|s| s.buffer_frames > 0) else {
+        return "\u{2014}".into();
+    };
+    match s.mode {
+        AsioMode::Pcm => s.sample_type.to_string(),
+        AsioMode::Dop => i18n::format(text(lang, "asio.dop_format"), &[("type", &s.sample_type)]),
+        AsioMode::NativeDsd => text(lang, "asio.native_dsd").to_string(),
     }
 }
 
@@ -498,11 +614,13 @@ pub fn output() -> Vec<Row> {
             set_device,
         )
         .wide(),
+        // ASIO drivers have no exclusive mode and set their own buffer.
         Row::check(
             "prefs.output.exclusive",
             |v| v.settings.output.exclusive,
             |v, on| v.settings.output.exclusive = on,
-        ),
+        )
+        .enabled_if(|v| !asio_chosen(v)),
         // Faz 27: DSD files straight to the DAC (DoP needs exclusive mode).
         Row::check(
             "prefs.output.dop",
@@ -525,7 +643,36 @@ pub fn output() -> Vec<Row> {
                 set: |v, x| v.settings.output.buffer_ms = x.max(0) as u32,
                 text: |_, ms| ms_text(ms),
             },
-        ),
+        )
+        .enabled_if(|v| !asio_chosen(v)),
+        // Faz 34: the ASIO driver's channels, buffer and control panel.
+        Row::title("asio.group"),
+        Row::combo_with(
+            "asio.channels",
+            Choices::Dynamic(asio_channel_names),
+            |v, info| {
+                let cur = v.settings.output.asio_channel_offset;
+                asio_offsets(v, info)
+                    .iter()
+                    .position(|&c| c == cur)
+                    .unwrap_or(0)
+            },
+            |v, info, i| {
+                if let Some(&c) = asio_offsets(v, info).get(i) {
+                    v.settings.output.asio_channel_offset = c;
+                }
+            },
+        )
+        .enabled_if(asio_chosen),
+        Row::check(
+            "asio.mono",
+            |v| v.settings.output.asio_mono,
+            |v, on| v.settings.output.asio_mono = on,
+        )
+        .enabled_if(asio_chosen),
+        Row::info("asio.buffer", asio_buffer_text),
+        Row::info("asio.format", asio_format_text),
+        Row::buttons(&[("asio.control_panel", PrefsCmd::AsioControlPanel)]).enabled_if(asio_chosen),
         Row::title("prefs.output.signal_path"),
         Row::info("", |lang, _, info| bit_perfect_text(lang, info)),
     ]
@@ -735,6 +882,8 @@ mod tests {
     const VK_LEFT: u32 = 0x25;
     const VK_END: u32 = 0x23;
     const VK_HOME: u32 = 0x24;
+    const VK_UP: u32 = 0x26;
+    const VK_DOWN: u32 = 0x28;
 
     #[test]
     fn general_maps_to_the_settings() {
@@ -954,6 +1103,7 @@ mod tests {
             ],
             bit_perfect: "Bit-perfect: no (shared mode)".into(),
             file_types: None,
+            ..AppInfo::default()
         };
         assert_eq!(
             device_names(Lang::En, &v, &info),
@@ -996,6 +1146,149 @@ mod tests {
         assert_eq!(
             bit_perfect_text(Lang::En, &AppInfo::default()),
             "Bit-perfect: unknown"
+        );
+    }
+
+    /// Faz 34: the ASIO drivers as a group of the device list; their channels,
+    /// buffer line and control panel; exclusive mode and the buffer slider off.
+    #[test]
+    fn output_lists_and_configures_asio_drivers() {
+        use crate::audio::asio::{Mode, Status};
+        let mut v = default_values();
+        let mut info = AppInfo {
+            devices: vec![DeviceInfo {
+                id: "{dev-a}".into(),
+                name: "Speakers".into(),
+            }],
+            asio: vec!["Generic Low Latency".into(), "USB Audio".into()],
+            ..AppInfo::default()
+        };
+        assert_eq!(
+            device_names(Lang::En, &v, &info),
+            [
+                "Follow default",
+                "Speakers",
+                "",
+                "ASIO: Generic Low Latency",
+                "ASIO: USB Audio"
+            ]
+        );
+        assert_eq!(device_names(Lang::Tr, &v, &info)[4], "ASIO: USB Audio");
+        // The separator picks nothing; a driver is stored by name.
+        choose(output, "Device:", 2, &mut v, &info);
+        assert_eq!(v.settings.output.device, OutputSettings::DEFAULT_DEVICE);
+        choose(output, "Device:", 4, &mut v, &info);
+        assert_eq!(v.settings.output.device, "asio:USB Audio");
+        assert_eq!(device_index(&v, &info), 4);
+        v.settings.output.device = "asio:usb audio".into();
+        assert_eq!(device_index(&v, &info), 4);
+        // Keys step over the separator.
+        let mut f = FormPage::new(output());
+        let row = row_named(f.rows(), "Device:");
+        v.settings.output.device = "{dev-a}".into();
+        f.key(Target::row(row), VK_DOWN, Mods::NONE, &mut v, &info);
+        assert_eq!(v.settings.output.device, "asio:Generic Low Latency");
+        f.key(Target::row(row), VK_UP, Mods::NONE, &mut v, &info);
+        assert_eq!(v.settings.output.device, "{dev-a}");
+        // The list shows the separator as one.
+        v.settings.output.device = "asio:USB Audio".into();
+        let menu = f.combo_menu(row, &v, &info).expect("menu");
+        assert!(menu.items[2].is_separator());
+        // A driver that is gone: the unavailable entry, kept.
+        v.settings.output.device = "asio:Removed".into();
+        let names = device_names(Lang::En, &v, &info);
+        assert_eq!(names.last().map(String::as_str), Some("Unavailable device"));
+        assert_eq!(device_index(&v, &info), names.len() - 1);
+        choose(output, "Device:", names.len() - 1, &mut v, &info);
+        assert_eq!(v.settings.output.device, "asio:Removed");
+        // No ASIO driver: exclusive mode and the buffer work, the ASIO rows not.
+        let f = FormPage::new(output());
+        let enabled =
+            |label: &str, v: &PrefsValues| f.rows()[row_named(f.rows(), label)].is_enabled(v);
+        let mut w = default_values();
+        assert_eq!(
+            asio_buffer_text(Lang::En, &w, &AppInfo::default()),
+            "No ASIO driver is installed"
+        );
+        assert!(enabled("Exclusive mode", &w) && enabled("Buffer:", &w));
+        assert!(!enabled("Output channels:", &w) && !enabled("Mono (one output channel)", &w));
+        assert_eq!(
+            asio_buffer_text(Lang::En, &w, &info),
+            "Choose an ASIO driver under Device"
+        );
+        w.settings.output.device = "asio:USB Audio".into();
+        assert!(!enabled("Exclusive mode", &w) && !enabled("Buffer:", &w));
+        assert!(enabled("Output channels:", &w) && enabled("Mono (one output channel)", &w));
+        // Channels: pairs of 8 outputs until the driver says how many it has.
+        assert_eq!(
+            asio_channel_names(Lang::En, &w, &info),
+            ["1/2", "3/4", "5/6", "7/8"]
+        );
+        choose(output, "Output channels:", 1, &mut w, &info);
+        assert_eq!(w.settings.output.asio_channel_offset, 2);
+        assert_eq!(shown(output, "Output channels:", &w, &info), 1);
+        toggle(output, "Mono (one output channel)", &mut w);
+        assert!(w.settings.output.asio_mono);
+        assert_eq!(asio_channel_names(Lang::En, &w, &info).len(), 8);
+        assert_eq!(shown(output, "Output channels:", &w, &info), 2);
+        assert_eq!(
+            asio_buffer_text(Lang::En, &w, &info),
+            "Shown while the driver plays"
+        );
+        info.asio_status = Some(Status {
+            driver: "USB Audio".into(),
+            buffer_frames: 256,
+            rate: 48000,
+            input_latency: 300,
+            output_latency: 320,
+            sample_type: "Int24LSB",
+            outputs: 4,
+            first_channel: 2,
+            channels: 1,
+            mode: Mode::Pcm,
+            running: true,
+        });
+        assert_eq!(
+            asio_buffer_text(Lang::En, &w, &info),
+            "256 samples (5.3 ms), latency 6.7 ms"
+        );
+        assert_eq!(asio_format_text(Lang::En, &w, &info), "Int24LSB");
+        assert_eq!(
+            asio_channel_names(Lang::En, &w, &info),
+            ["1", "2", "3", "4"]
+        );
+        w.settings.output.asio_mono = false;
+        w.settings.output.asio_channel_offset = 3;
+        // A stored odd start stays listed.
+        assert_eq!(
+            asio_channel_names(Lang::En, &w, &info),
+            ["1/2", "3/4", "4/5"]
+        );
+        if let Some(s) = info.asio_status.as_mut() {
+            s.mode = Mode::NativeDsd;
+        }
+        assert_eq!(asio_format_text(Lang::En, &w, &info), "native DSD");
+        if let Some(s) = info.asio_status.as_mut() {
+            s.mode = Mode::Dop;
+        }
+        assert_eq!(asio_format_text(Lang::En, &w, &info), "DoP over Int24LSB");
+        assert_eq!(
+            asio_format_text(Lang::Tr, &w, &info),
+            "Int24LSB üzerinden DoP"
+        );
+        // Another driver than the loaded one: nothing known yet.
+        w.settings.output.device = "asio:Generic Low Latency".into();
+        assert_eq!(asio_format_text(Lang::En, &w, &info), "\u{2014}");
+        // The control panel button sends its command.
+        let mut f = FormPage::new(output());
+        let row = f
+            .rows()
+            .iter()
+            .position(|r| matches!(r.kind, Kind::Buttons(_)))
+            .expect("button");
+        assert_eq!(
+            f.press(Target::row(row), &mut w),
+            Effect::Command(PrefsCmd::AsioControlPanel)
         );
     }
 
@@ -1207,14 +1500,38 @@ mod tests {
                 name: "Headphones (USB Audio Device)".into(),
             },
         ];
-        [None, Some(true), Some(false)]
+        let mut out: Vec<AppInfo> = [None, Some(true), Some(false)]
             .into_iter()
             .map(|file_types| AppInfo {
                 devices: devices.clone(),
                 bit_perfect: String::new(),
                 file_types,
+                ..AppInfo::default()
             })
-            .collect()
+            .collect();
+        // Faz 34: ASIO drivers, the chosen one playing DoP (the longest line).
+        out.push(AppInfo {
+            devices,
+            asio: vec![
+                "Generic Low Latency ASIO Driver".into(),
+                "USB Audio ASIO Driver".into(),
+            ],
+            asio_status: Some(crate::audio::asio::Status {
+                driver: "USB Audio ASIO Driver".into(),
+                buffer_frames: 2048,
+                rate: 176_400,
+                input_latency: 2100,
+                output_latency: 2200,
+                sample_type: "Float32LSB",
+                outputs: 18,
+                first_channel: 16,
+                channels: 2,
+                mode: crate::audio::asio::Mode::Dop,
+                running: true,
+            }),
+            ..AppInfo::default()
+        });
+        out
     }
 
     /// Values that bring out every text: a stored device that is gone, a
@@ -1225,7 +1542,10 @@ mod tests {
         gone.settings.playback.crossfade_s = 10.0;
         gone.settings.lyrics.global_folder = "D:\\Lyrics".into();
         gone.settings.display.group_format = String::new();
-        vec![default_values(), gone]
+        let mut asio = default_values();
+        asio.settings.output.device = "asio:USB Audio ASIO Driver".into();
+        asio.settings.output.asio_channel_offset = 16;
+        vec![default_values(), gone, asio]
     }
 
     /// Every text a page shows, in `lang`: labels, entries, values, notes,
@@ -1279,6 +1599,13 @@ mod tests {
             "prefs.output.bit_perfect_unknown",
             "prefs.art.cache_off_note",
             "prefs.radio.export_note",
+            "asio.device",
+            "asio.buffer_value",
+            "asio.dop_format",
+            "asio.native_dsd",
+            "asio.not_selected",
+            "asio.not_active",
+            "asio.none_installed",
         ];
         for key in keys {
             assert_ne!(text_in(Lang::En, key), key, "{key} missing in en.toml");
@@ -1288,7 +1615,10 @@ mod tests {
             let f = FormPage::new(rows());
             for lang in [Lang::En, Lang::Tr] {
                 for s in shown_texts(&f, lang) {
-                    assert!(!s.starts_with("prefs."), "{name} {lang:?}: key {s:?}");
+                    assert!(
+                        !s.starts_with("prefs.") && !s.starts_with("asio."),
+                        "{name} {lang:?}: key {s:?}"
+                    );
                 }
             }
             // A Turkish text differs from the English one somewhere on every page.

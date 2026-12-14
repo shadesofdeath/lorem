@@ -90,6 +90,10 @@ const VK_F4: u32 = 0x73;
 pub struct AppInfo {
     /// Output › Device: the active render endpoints.
     pub devices: Vec<DeviceInfo>,
+    /// Output › Device: the installed ASIO drivers (Faz 34), by name.
+    pub asio: Vec<String>,
+    /// Output › ASIO: the loaded driver's buffer, latency and format.
+    pub asio_status: Option<crate::audio::asio::Status>,
     /// Output › the bit-perfect status line (`Bit-perfect: no (shared mode)`).
     pub bit_perfect: String,
     /// General › File types: whether Lorem's associations are registered.
@@ -879,8 +883,15 @@ impl FormPage {
                 if mods.any() {
                     return None;
                 }
-                let n = c.choices.labels(self.lang, v, info).len();
-                let next = combo_step((c.get)(v, info), n, vk)?;
+                let labels = c.choices.labels(self.lang, v, info);
+                let cur = (c.get)(v, info);
+                let mut next = combo_step(cur, labels.len(), vk)?;
+                // An empty entry separates groups (Output › Device): skipped.
+                if labels.get(next).is_some_and(String::is_empty) {
+                    next = combo_step(next, labels.len(), vk)
+                        .filter(|&k| k != next)
+                        .unwrap_or(cur);
+                }
                 Some(choose(r, self.lang, next, v, info))
             }
             Kind::Slider(sl) if !mods.ctrl && !mods.alt => {
@@ -928,6 +939,9 @@ impl FormPage {
             .enumerate()
             .filter_map(|(i, label)| {
                 let id = u16::try_from(i).ok()?;
+                if label.is_empty() {
+                    return Some(Item::sep());
+                }
                 // `&` marks mnemonics in menu labels.
                 let label = label.replace('&', "&&");
                 Some(Item::cmd(&label, Cmd::PrefsChoice(id)).checked(i == cur))

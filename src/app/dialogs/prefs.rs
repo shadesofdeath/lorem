@@ -36,7 +36,7 @@ use crate::sys::mmdevice::DeviceInfo;
 use crate::sys::window::{self, Event, Mods, MouseButton, WindowId};
 use crate::t;
 use crate::ui::draw::{font, Ctx, W_SEMIBOLD};
-use crate::ui::menu::Outcome;
+use crate::ui::menu::{Anchor, Outcome, Stack};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, CheckLook, BUTTON_H, CHECK_ROW};
 use crate::util::text::format_thousands;
@@ -355,6 +355,33 @@ impl PrefsWindow {
     pub fn set_devices(&mut self, devices: Vec<DeviceInfo>) {
         self.info.devices = devices;
         self.d.win.invalidate();
+    }
+
+    /// Output › Device: the installed ASIO drivers (Faz 34).
+    pub fn set_asio(&mut self, drivers: Vec<String>) {
+        if self.info.asio != drivers {
+            self.info.asio = drivers;
+            self.d.win.invalidate();
+        }
+    }
+
+    /// Output › ASIO: the loaded driver's buffer and latency (redrawn on a change).
+    pub fn set_asio_status(&mut self, status: Option<crate::audio::asio::Status>) {
+        if self.info.asio_status != status {
+            self.info.asio_status = status;
+            self.d.win.invalidate();
+        }
+    }
+
+    /// The ASIO driver chosen on the Output page (applied or not): the one
+    /// Control panel… opens.
+    pub fn asio_driver(&self) -> Option<String> {
+        self.work
+            .values
+            .settings
+            .output
+            .asio_driver()
+            .map(str::to_owned)
     }
 
     /// Output › the bit-perfect status line (`Model::bit_perfect_text`).
@@ -1530,7 +1557,9 @@ fn paint_library(cx: &Ctx, p: &Paint) {
 /// (General when empty) with demo values — `folders` (the first one selected)
 /// on Library, the demo accounts on Integrations, the demo shortcuts, the demo
 /// `[plugins]` with a plugin process in every state on Plugins, the first
-/// control of a settings page focused.
+/// control of a settings page focused; `preferences:Output:asio` with demo
+/// ASIO drivers, one chosen and playing, `preferences:Output:asio-list` with
+/// the device list open on them (Faz 34).
 pub fn snapshot(
     gfx: &Gfx,
     t: &Tokens,
@@ -1576,14 +1605,36 @@ pub fn snapshot(
         plugins.set_path(crate::app::plugins::DEMO_CONFIG_PATH);
         plugins.layout(gfx, l.content, scale);
     }
-    let values = demo_values();
-    let info = demo_info();
+    let variant = variant.trim().to_ascii_lowercase();
+    let asio = index == OUTPUT && variant.starts_with("asio");
+    let (values, info) = if asio {
+        demo_asio()
+    } else {
+        (demo_values(), demo_info())
+    };
     let form = form_rows(index).map(|rows| {
         let mut f = FormPage::new(rows);
         let measure = |s: &str, wt: u16| gfx.measure(s, font(scale, wt)).ceil() as i32;
         f.layout(&measure, l.content, scale);
         f
     });
+    // `asio-list`: the Device list open below its combo, on the chosen driver.
+    let list = form
+        .as_ref()
+        .filter(|_| variant == "asio-list")
+        .and_then(|f| {
+            let row = f
+                .rows()
+                .iter()
+                .position(|r| r.label_in(Lang::En) == "Device:")?;
+            let menu = f.combo_menu(row, &values, &info)?;
+            let measure = |t: &str, wt: u16| gfx.measure(t, font(scale, wt));
+            let bounds = Rect::new(0, 0, w, h);
+            let mut stack = Stack::open(menu, Anchor::Below(f.rect(row)), bounds, scale, &measure);
+            let level = stack.levels.first_mut()?;
+            level.hot = f.combo_index(row, &values, &info);
+            Some((row, level.clone()))
+        });
     let focus = match index {
         INTEGRATIONS => Focus::Integ(Item::LastFm),
         SHORTCUTS => Focus::Keys(KeyItem::List),
@@ -1613,7 +1664,7 @@ pub fn snapshot(
         form: form.as_ref(),
         values: &values,
         info: &info,
-        open_combo: None,
+        open_combo: list.as_ref().map(|(row, _)| *row),
         active: true,
         texts: true,
         size: (w, h),
@@ -1623,9 +1674,53 @@ pub fn snapshot(
         .bitmap_target(w as u32, h as u32)
         .map_err(|e| e.to_string())?;
     target
-        .draw(gfx, |c| paint(c, t, &p))
+        .draw(gfx, |c| {
+            paint(c, t, &p);
+            if let Some((_, level)) = &list {
+                let cx = Ctx::new(c, t, scale);
+                crate::ui::menu::draw(&cx, &level.menu, &level.layout, level.hot, false);
+            }
+        })
         .map_err(|e| e.to_string())?;
     Ok(target)
+}
+
+/// Snapshot data of the ASIO variants (Faz 34): the demo devices and two demo
+/// drivers (placeholders), the second chosen on its third and fourth outputs
+/// and playing at 48 kHz with a 256-sample buffer.
+fn demo_asio() -> (PrefsValues, AppInfo) {
+    use crate::audio::asio::{Mode, Status};
+    use crate::audio::{dsp::convert::SampleFormat, output::DeviceFormat};
+    const DRIVERS: [&str; 2] = ["Generic Low Latency ASIO Driver", "USB Audio ASIO Driver"];
+    let mut info = demo_info();
+    let driver = crate::app::model::Model {
+        device: Some(DeviceFormat {
+            rate: 48_000,
+            channels: 2,
+            sample: SampleFormat::I32,
+            exclusive: true,
+        }),
+        ..Default::default()
+    };
+    info.bit_perfect = driver.bit_perfect_text(false);
+    info.asio = DRIVERS.iter().map(|d| d.to_string()).collect();
+    info.asio_status = Some(Status {
+        driver: DRIVERS[1].into(),
+        buffer_frames: 256,
+        rate: 48_000,
+        input_latency: 288,
+        output_latency: 320,
+        sample_type: "Int32LSB",
+        outputs: 8,
+        first_channel: 2,
+        channels: 2,
+        mode: Mode::Pcm,
+        running: true,
+    });
+    let mut v = demo_values();
+    v.settings.output.device = crate::config::settings::OutputSettings::asio_device(DRIVERS[1]);
+    v.settings.output.asio_channel_offset = 2;
+    (v, info)
 }
 
 /// Snapshot values of the settings pages: the defaults, minimized to the
@@ -1666,6 +1761,7 @@ fn demo_info() -> AppInfo {
         ],
         bit_perfect: shared.bit_perfect_text(false),
         file_types: Some(false),
+        ..AppInfo::default()
     }
 }
 
@@ -1789,6 +1885,11 @@ mod tests {
         assert_eq!(pages::device_index(&v, &info), 1);
         // The application's text for shared mode (unit tests run in English).
         assert_eq!(info.bit_perfect, "Bit-perfect: no (shared mode)");
+        // Faz 34: the chosen demo driver is listed in its group, and loaded.
+        let (v, info) = demo_asio();
+        assert_eq!(pages::device_index(&v, &info), 5);
+        assert!(pages::asio_buffer_text(Lang::En, &v, &info).starts_with("256 samples (5.3 ms)"));
+        assert_eq!(info.bit_perfect, "Bit-perfect: no (nothing is playing)");
     }
 
     /// The page list shows the English names in English (the names the

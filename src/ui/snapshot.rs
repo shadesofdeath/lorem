@@ -1502,6 +1502,27 @@ pub const MATRIX: &[(&str, &str)] = &[
         "dialog-preferences-output-dark",
         "--theme dark --dialog preferences:Output",
     ),
+    // Faz 34: demo ASIO drivers, one chosen and playing; the device list open.
+    (
+        "dialog-preferences-output-asio-light",
+        "--theme light --dialog preferences:Output:asio",
+    ),
+    (
+        "dialog-preferences-output-asio-dark",
+        "--theme dark --dialog preferences:Output:asio",
+    ),
+    (
+        "dialog-preferences-output-asio-tr",
+        "--theme light --lang tr --dialog preferences:Output:asio",
+    ),
+    (
+        "dialog-preferences-output-asio-list-light",
+        "--theme light --dialog preferences:Output:asio-list",
+    ),
+    (
+        "dialog-preferences-output-asio-list-dark",
+        "--theme dark --dialog preferences:Output:asio-list",
+    ),
     (
         "dialog-preferences-dsp-light",
         "--theme light --dialog preferences:DSP",

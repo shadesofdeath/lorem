@@ -1047,6 +1047,31 @@ buffer = "Buffer:"
 signal_path = "Signal path"
 bit_perfect_unknown = "Bit-perfect: unknown"
 
+# ASIO output (Faz 34): the Output page, the device lists and the messages.
+[asio]
+group = "ASIO"
+device = "ASIO: {name}"
+channels = "Output channels:"
+mono = "Mono (one output channel)"
+buffer = "Driver buffer:"
+format = "Sample format:"
+buffer_value = "{frames} samples ({ms} ms), latency {latency} ms"
+dop_format = "DoP over {type}"
+native_dsd = "native DSD"
+not_selected = "Choose an ASIO driver under Device"
+not_active = "Shown while the driver plays"
+none_installed = "No ASIO driver is installed"
+control_panel = "Control panel…"
+unavailable = "ASIO unavailable ({reason}): playing on the default device"
+driver_failed = "driver failed to start"
+rate_unsupported = "sample rate not supported"
+device_in_use = "device in use by another program"
+not_installed = "driver not installed"
+unsupported_format = "unsupported sample format"
+channels_unavailable = "output channels not available"
+not_responding = "driver does not respond"
+reset = "driver requested a reset"
+
 # Preferences › DSP.
 [prefs.dsp]
 equalizer = "Equalizer"
