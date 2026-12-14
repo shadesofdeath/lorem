@@ -51,6 +51,8 @@ pub enum Cmd {
     StatusBar,
     /// View › Waveform seekbar (Faz 25).
     WaveformSeekbar,
+    /// View › Album grid (Faz 35): the album grid in place of the playlist.
+    AlbumGrid,
     AlwaysOnTop,
     // Playback
     Play,
@@ -217,6 +219,19 @@ pub enum Cmd {
     FilterField(u8),
     FilterAddList,
     FilterRemoveList,
+    // Album grid (Faz 35; its context menu, not bindable)
+    /// Fill "Library Selection" with the selected albums' tracks and play it.
+    GridPlay,
+    /// Append those tracks to the active playlist.
+    GridAddCurrent,
+    /// A new playlist named after the selected albums.
+    GridSendNew,
+    /// Show the first selected album's first file in Explorer.
+    GridShowInExplorer,
+    /// Sort the grid by `library::albums::Sort::ALL[n]`.
+    GridSort(u8),
+    /// Tiles of `widgets::albumgrid::TileSize::ALL[n]`.
+    GridSize(u8),
     // Tray
     ShowWindow,
     // Plugins (Faz 30)
@@ -276,6 +291,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::MiniPlayer, "view.mini_player"),
     (Cmd::StatusBar, "view.status_bar"),
     (Cmd::WaveformSeekbar, "view.waveform_seekbar"),
+    (Cmd::AlbumGrid, "view.album_grid"),
     (Cmd::AlwaysOnTop, "view.always_on_top"),
     (Cmd::Play, "playback.play"),
     (Cmd::Pause, "playback.pause"),
@@ -383,6 +399,7 @@ pub const DEFAULT_SHORTCUTS: &[(&str, Cmd)] = &[
     ("Ctrl+A", Cmd::SelectAll),
     ("Del", Cmd::Remove),
     ("Ctrl+L", Cmd::Lyrics),
+    ("Ctrl+G", Cmd::AlbumGrid),
     ("Space", Cmd::Pause),
     ("Ctrl+Left", Cmd::Previous),
     ("Ctrl+Right", Cmd::Next),

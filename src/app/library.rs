@@ -7,6 +7,7 @@
 //!
 //! Results come back as [`LibEvent`]s; the UI is woken with `APP_LIBRARY`.
 
+use crate::library::albums::{AlbumIndex, AlbumList};
 use crate::library::db::{Db, Folder, Stats};
 use crate::library::facets::{self, FacetIndex};
 use crate::library::query;
@@ -65,6 +66,14 @@ pub enum LibEvent {
         seq: u64,
         lists: Vec<facets::ListResult>,
         total: u32,
+    },
+    /// The album grid's albums (Faz 35), request number `seq`: every library
+    /// album, and the indices of those the filter panel lets through (`None`:
+    /// all of them).
+    Albums {
+        seq: u64,
+        list: Arc<AlbumList>,
+        member: Option<Vec<u32>>,
     },
     /// Ratings and play counts read from the tags of `keys` (Faz 24).
     TagStats {
@@ -273,6 +282,19 @@ enum ReadCmd {
         levels: Vec<facets::Level>,
         search: String,
         tracks: Option<u64>,
+    },
+    /// The album grid's albums ([`LibEvent::Albums`], Faz 35) among the tracks
+    /// the filter lists `levels` and the search box text `search` let through
+    /// (every album when neither narrows).
+    Albums {
+        seq: u64,
+        levels: Vec<facets::Level>,
+        search: String,
+    },
+    /// The tracks of the albums `keys` as [`LibEvent::TreeTracks`] number `seq`.
+    AlbumTracks {
+        seq: u64,
+        keys: Vec<u64>,
     },
     Quit,
 }
@@ -547,6 +569,21 @@ impl Library {
             search,
             tracks,
         });
+    }
+
+    /// The album grid's albums ([`LibEvent::Albums`] number `seq`, Faz 35)
+    /// among the tracks the filter panel's `levels` and `search` let through.
+    pub fn albums(&self, seq: u64, levels: Vec<facets::Level>, search: String) {
+        let _ = self.read.send(ReadCmd::Albums {
+            seq,
+            levels,
+            search,
+        });
+    }
+
+    /// The tracks of the albums `keys` ([`LibEvent::TreeTracks`] number `seq`).
+    pub fn album_tracks(&self, seq: u64, keys: Vec<u64>) {
+        let _ = self.read.send(ReadCmd::AlbumTracks { seq, keys });
     }
 
     pub fn autoplaylist(&self, playlist: u32, query: &str, sort: &str) {
@@ -1054,6 +1091,7 @@ fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out, stats_done: &AtomicU64) 
     // reads go on meanwhile.
     let mut waiting: Vec<ReadCmd> = Vec::new();
     let mut facet_cache = FacetCache::default();
+    let mut album_cache = AlbumCache::default();
     let mut run = |cmd: ReadCmd, waiting: &mut Vec<ReadCmd>| match cmd {
         ReadCmd::Stats { after, .. } if after > stats_done.load(Ordering::Acquire) => {
             waiting.push(cmd)
@@ -1064,6 +1102,22 @@ fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out, stats_done: &AtomicU64) 
             search,
             tracks,
         } => read_facets(&db, &mut facet_cache, &out, seq, &levels, &search, tracks),
+        ReadCmd::Albums {
+            seq,
+            levels,
+            search,
+        } => read_albums(
+            &db,
+            &mut album_cache,
+            &mut facet_cache,
+            &out,
+            seq,
+            &levels,
+            &search,
+        ),
+        ReadCmd::AlbumTracks { seq, keys } => {
+            read_album_tracks(&db, &mut album_cache, &out, seq, &keys)
+        }
         cmd => handle_read(&db, cmd, &out),
     };
     loop {
@@ -1135,6 +1189,43 @@ fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out, stats_done: &AtomicU64) 
                         levels,
                         search,
                         tracks,
+                    },
+                    &mut waiting,
+                );
+            }
+            // Only the newest albums matter too (filter selections moving).
+            Some(ReadCmd::Albums {
+                mut seq,
+                mut levels,
+                mut search,
+            }) => {
+                let mut quit = false;
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        ReadCmd::Albums {
+                            seq: s,
+                            levels: l,
+                            search: q,
+                        } => {
+                            seq = s;
+                            levels = l;
+                            search = q;
+                        }
+                        ReadCmd::Quit => {
+                            quit = true;
+                            break;
+                        }
+                        other => run(other, &mut waiting),
+                    }
+                }
+                if quit {
+                    break;
+                }
+                run(
+                    ReadCmd::Albums {
+                        seq,
+                        levels,
+                        search,
                     },
                     &mut waiting,
                 );
@@ -1303,11 +1394,99 @@ fn read_facets(
     }
 }
 
+/// The reader's album grid index (Faz 35): read on the first request, again
+/// once the library changed ([`Out::changes`] moved). It holds the albums (the
+/// UI shares them) and the tracks' ids, never rows.
+#[derive(Default)]
+struct AlbumCache {
+    changes: u64,
+    index: Option<AlbumIndex>,
+}
+
+impl AlbumCache {
+    fn index(&mut self, db: &Db, changes: u64) -> Result<&AlbumIndex, String> {
+        if self.changes != changes || self.index.is_none() {
+            let started = std::time::Instant::now();
+            let mut b = crate::library::albums::Builder::new();
+            db.album_rows(|id, src| b.push(id, src))?;
+            let ix = b.finish();
+            crate::log_debug!(
+                "album grid: {} albums of {} tracks indexed in {} ms",
+                ix.list.len(),
+                ix.len(),
+                started.elapsed().as_millis()
+            );
+            self.changes = changes;
+            self.index = Some(ix);
+        }
+        self.index.as_ref().ok_or_else(String::new)
+    }
+}
+
+/// [`ReadCmd::Albums`]: every album, and those holding a track the filter
+/// panel's lists and search box let through when they narrow anything.
+fn read_albums(
+    db: &Db,
+    cache: &mut AlbumCache,
+    facets: &mut FacetCache,
+    out: &Out,
+    seq: u64,
+    levels: &[facets::Level],
+    search: &str,
+) {
+    let changes = out.changes.load(Ordering::Acquire);
+    if let Err(e) = cache.index(db, changes) {
+        crate::log_error!("library album grid: {e}");
+        return;
+    }
+    let narrows = !search.trim().is_empty() || levels.iter().any(|l| !l.selected.is_empty());
+    let mut member = None;
+    if narrows {
+        let fields: Vec<facets::Field> = levels.iter().map(|l| l.field).collect();
+        if let Err(e) = facets.index(db, changes, &fields, !search.trim().is_empty()) {
+            crate::log_error!("library album grid filter: {e}");
+            return;
+        }
+        let ids = match (facets.cascade(levels, search), facets.index.as_ref()) {
+            (Some(c), Some(ix)) => ix.ids(&c.result),
+            _ => Vec::new(),
+        };
+        member = cache.index.as_ref().map(|ix| ix.albums_of(&ids));
+    }
+    let Some(ix) = cache.index.as_ref() else {
+        return;
+    };
+    out.send(LibEvent::Albums {
+        seq,
+        list: ix.list.clone(),
+        member,
+    });
+}
+
+/// [`ReadCmd::AlbumTracks`]: the albums' tracks in library order.
+fn read_album_tracks(db: &Db, cache: &mut AlbumCache, out: &Out, seq: u64, keys: &[u64]) {
+    let changes = out.changes.load(Ordering::Acquire);
+    let ids = match cache.index(db, changes) {
+        Ok(ix) => ix.track_ids(keys),
+        Err(e) => {
+            crate::log_error!("library album grid: {e}");
+            return;
+        }
+    };
+    match db.tracks_by_ids(&ids) {
+        Ok(rows) => out.send(LibEvent::TreeTracks {
+            seq,
+            tracks: rows.into_iter().map(|(_, t)| t).collect(),
+        }),
+        Err(e) => crate::log_error!("library album grid tracks: {e}"),
+    }
+}
+
 fn handle_read(db: &Db, cmd: ReadCmd, out: &Out) {
     match cmd {
         ReadCmd::Quit => {}
-        // Answered by the reader loop (it keeps the index).
-        ReadCmd::Facets { .. } => {}
+        // Answered by the reader loop (it keeps the indexes).
+        ReadCmd::Facets { .. } | ReadCmd::Albums { .. } | ReadCmd::AlbumTracks { .. } => {}
         ReadCmd::Search {
             seq,
             query,
@@ -1973,5 +2152,239 @@ mod tests {
         if !cfg!(debug_assertions) {
             assert!(worst <= 50.0, "slowest update {worst:.1} ms");
         }
+    }
+
+    /// Faz 35: the reader's album grid albums are those of an index made from
+    /// the library's own records; the filter panel narrows them; an album's
+    /// tracks come in library order; a library change rebuilds the index.
+    #[test]
+    fn album_grid_reads_follow_the_library() {
+        use crate::library::albums::{AlbumIndex, AlbumSource, Sort};
+        use crate::library::facets::{Field, Level};
+        let mut db = Db::open_in_memory().expect("open");
+        let tracks: Vec<TrackInfo> = (0..40)
+            .map(|i| TrackInfo {
+                path: format!("C:\\M\\{:02}\\{i:03}.flac", i / 5),
+                title: format!("Track {i}"),
+                artist: format!("Artist {}", i % 3),
+                album_artist: if i % 4 == 0 {
+                    String::new()
+                } else {
+                    format!("Band {}", i / 10)
+                },
+                album: if i % 13 == 0 {
+                    String::new()
+                } else {
+                    format!("Album {}", i / 5)
+                },
+                genre: if i < 20 { "Rock" } else { "Jazz" }.into(),
+                date: format!("{}", 1990 + i / 5),
+                added: 1_000 + i as i64,
+                track_no: (i % 5) as u32 + 1,
+                ..TrackInfo::default()
+            })
+            .collect();
+        db.upsert_tracks(&tracks, true).expect("upsert");
+        let (tx, rx) = mpsc::channel();
+        let out = Out {
+            tx,
+            poster: None,
+            posted: Arc::new(AtomicBool::new(false)),
+            changes: Arc::new(AtomicU64::new(0)),
+        };
+        let mut albums = AlbumCache::default();
+        let mut facets = FacetCache::default();
+        let all = db
+            .tracks_for(&crate::library::tree::Pick::All)
+            .expect("all");
+        let expected = AlbumIndex::build(all.iter().map(|(id, t)| (*id, AlbumSource::of(t))));
+        let genre = |g: &[&str]| {
+            vec![Level {
+                field: Field::Genre,
+                selected: g.iter().map(|s| s.to_string()).collect(),
+            }]
+        };
+        read_albums(&db, &mut albums, &mut facets, &out, 4, &genre(&[]), "");
+        let events: Vec<LibEvent> = rx.try_iter().collect();
+        let [LibEvent::Albums { seq, list, member }] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!((*seq, member), (4, &None));
+        assert_eq!(**list, *expected.list);
+        assert!(list.len() > 5);
+        assert!(list.albums.iter().any(|a| a.is_none()));
+        // A genre picked: only albums with a jazz track.
+        read_albums(
+            &db,
+            &mut albums,
+            &mut facets,
+            &out,
+            5,
+            &genre(&["jazz"]),
+            "",
+        );
+        let events: Vec<LibEvent> = rx.try_iter().collect();
+        let [LibEvent::Albums {
+            member: Some(m),
+            list,
+            ..
+        }] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        let jazz_ids: Vec<i64> = all
+            .iter()
+            .filter(|(_, t)| t.genre == "Jazz")
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(*m, expected.albums_of(&jazz_ids));
+        assert!(!m.is_empty() && m.len() < list.len());
+        // The search box narrows too.
+        read_albums(
+            &db,
+            &mut albums,
+            &mut facets,
+            &out,
+            6,
+            &genre(&[]),
+            "track 39",
+        );
+        let events: Vec<LibEvent> = rx.try_iter().collect();
+        let [LibEvent::Albums {
+            member: Some(m), ..
+        }] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(m.len(), 1);
+        // An album's tracks in library order.
+        let first = list.order(Sort::Album)[0];
+        let key = list.albums[first as usize].key;
+        read_album_tracks(&db, &mut albums, &out, 7, &[key]);
+        let events: Vec<LibEvent> = rx.try_iter().collect();
+        let [LibEvent::TreeTracks {
+            seq: 7,
+            tracks: got,
+        }] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        let want: Vec<i64> = expected.track_ids(&[key]);
+        let got_paths: Vec<&str> = got.iter().map(|t| t.path.as_str()).collect();
+        let want_paths: Vec<&str> = want
+            .iter()
+            .filter_map(|id| all.iter().find(|(i, _)| i == id))
+            .map(|(_, t)| t.path.as_str())
+            .collect();
+        assert_eq!(got_paths, want_paths);
+        assert_eq!(got.len() as u32, list.albums[first as usize].tracks);
+        // A library change: the next request reads the albums again.
+        let mut more = tracks[0].clone();
+        more.path = "C:\\M\\new.flac".into();
+        more.album = "Brand New".into();
+        db.upsert_tracks(&[more], true).expect("upsert");
+        read_albums(&db, &mut albums, &mut facets, &out, 8, &genre(&[]), "");
+        let stale: Vec<LibEvent> = rx.try_iter().collect();
+        let [LibEvent::Albums { list: l, .. }] = &stale[..] else {
+            panic!("{stale:?}");
+        };
+        assert_eq!(l.len(), list.len(), "same changes count: kept");
+        out.send(LibEvent::Changed);
+        let _ = rx.try_iter().count();
+        read_albums(&db, &mut albums, &mut facets, &out, 9, &genre(&[]), "");
+        let fresh: Vec<LibEvent> = rx.try_iter().collect();
+        let [LibEvent::Albums { list: l, .. }] = &fresh[..] else {
+            panic!("{fresh:?}");
+        };
+        assert_eq!(l.len(), list.len() + 1);
+        assert!(l.albums.iter().any(|a| a.title == "Brand New"));
+    }
+
+    /// Album grid timings on a large library (Faz 35), measured like the filter
+    /// panel's on a `cargo xtask bench-library 150000` database named by
+    /// `LOREM_FACETS_DB` (`cargo test --release --lib album_grid_timings --
+    /// --ignored --nocapture`): reading the albums, narrowing them by a genre,
+    /// the four orders and an album's tracks.
+    #[test]
+    #[ignore]
+    fn album_grid_timings_on_a_large_library() {
+        use crate::library::albums::{list_bytes, Sort};
+        use crate::library::facets::{Field, Level};
+        use std::time::Instant;
+        let Ok(path) = std::env::var("LOREM_FACETS_DB") else {
+            eprintln!("LOREM_FACETS_DB is not set: nothing measured");
+            return;
+        };
+        let db = Db::open(Path::new(&path)).expect("open");
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let mut cache = AlbumCache::default();
+        let t = Instant::now();
+        let (albums, tracks, reader_bytes, ui_bytes) = {
+            let ix = cache.index(&db, 0).expect("index");
+            (
+                ix.list.len(),
+                ix.len(),
+                ix.reader_bytes(),
+                list_bytes(&ix.list),
+            )
+        };
+        eprintln!(
+            "album index: {albums} albums of {tracks} tracks in {:.1} ms \
+             (shared list {:.1} MB, reader tables {:.1} MB)",
+            ms(t),
+            ui_bytes as f64 / 1_048_576.0,
+            reader_bytes as f64 / 1_048_576.0
+        );
+        let ix = cache.index.as_ref().expect("index");
+        for sort in Sort::ALL {
+            let t = Instant::now();
+            let shown = ix.list.shown(sort, None);
+            eprintln!(
+                "shown in {sort:?} order: {:.2} ms ({} tiles)",
+                ms(t),
+                shown.len()
+            );
+        }
+        let mut facets = FacetCache::default();
+        let genre = facets
+            .index(&db, 0, &[Field::Genre], false)
+            .expect("facets")
+            .values(Field::Genre)
+            .first()
+            .map(|v| v.key.clone())
+            .unwrap_or_default();
+        let levels = vec![Level {
+            field: Field::Genre,
+            selected: vec![genre.clone()],
+        }];
+        let t = Instant::now();
+        let c = facets.cascade(&levels, "").expect("cascade");
+        let ids = facets
+            .index
+            .as_ref()
+            .map(|f| f.ids(&c.result))
+            .unwrap_or_default();
+        let member = ix.albums_of(&ids);
+        let narrowed = ix.list.shown(Sort::Album, Some(&member));
+        eprintln!(
+            "genre {genre:?}: {} tracks → {} albums in {:.1} ms",
+            ids.len(),
+            narrowed.len(),
+            ms(t)
+        );
+        let keys: Vec<u64> = narrowed
+            .iter()
+            .take(3)
+            .filter_map(|&i| ix.list.get(i))
+            .map(|a| a.key)
+            .collect();
+        let t = Instant::now();
+        let ids = ix.track_ids(&keys);
+        let rows = db.tracks_by_ids(&ids).expect("rows");
+        eprintln!(
+            "three albums' tracks: {} rows in {:.1} ms",
+            rows.len(),
+            ms(t)
+        );
     }
 }

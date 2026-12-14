@@ -152,6 +152,7 @@ const NAMES: &[(&str, &[&str])] = &[
         "view.waveform_seekbar",
         &[VIEW, "menu.view.waveform_seekbar"],
     ),
+    ("view.album_grid", &[VIEW, "menu.view.album_grid"]),
     ("view.always_on_top", &[VIEW, "menu.view.always_on_top"]),
     ("playback.play", &[PLAYBACK, "menu.play"]),
     ("playback.pause", &[PLAYBACK, "menu.playback.pause"]),

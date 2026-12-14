@@ -336,6 +336,10 @@ pub struct Gui {
     /// known to have no cover.
     thumbs_pending: HashSet<(u64, u32)>,
     thumbs_missing: HashSet<u64>,
+    /// The album grid's covers asked for at `grid_px` and not answered yet
+    /// (Faz 35; the albums without one are in `thumbs_missing`).
+    grid_pending: HashSet<u64>,
+    grid_px: u32,
     /// Shared HTTP client (album art, lyrics; later radio, scrobbling).
     http: Option<Arc<dyn crate::net::http::Http>>,
     /// Lyrics thread (§13; the demo fixture answers from Ek B instead).
@@ -450,11 +454,13 @@ impl Gui {
         if self.art.is_none() {
             self.ctl.u.art = crate::ui::snapshot::art_image(&self.gfx, &self.ctl.m, &self.ctl.f);
             crate::ui::snapshot::fill_thumbs(&self.gfx, &self.ctl.m, &mut self.ctl.u);
+            self.request_grid_covers();
             self.release_images();
             return;
         }
         self.request_panel_art();
         self.request_thumbs();
+        self.request_grid_covers();
     }
 
     /// The seekbar's waveform (Faz 25): asked for when the playing track
@@ -643,13 +649,64 @@ impl Gui {
         }
     }
 
+    /// Asks for the album grid's covers in view and a screen ahead that are not
+    /// loaded (Faz 35): at most [`GRID_IN_FLIGHT`] at a time, the nearest first
+    /// (the demo draws the fixture's covers at once).
+    fn request_grid_covers(&mut self) {
+        let px = self.ctl.grid_cover_px();
+        if px != self.grid_px {
+            // Another size or scale: what is on its way is dropped on arrival.
+            self.grid_pending.clear();
+            self.grid_px = px;
+        }
+        let (pending, missing) = (&self.grid_pending, &self.thumbs_missing);
+        let wanted = self
+            .ctl
+            .grid_covers_wanted(&|k| pending.contains(&k) || missing.contains(&k));
+        if wanted.is_empty() {
+            return;
+        }
+        let Some(loader) = self.art.as_ref() else {
+            for w in &wanted {
+                let img = crate::app::fixture::cover_for(w.key).and_then(|spec| {
+                    crate::ui::art::render_cover(&self.gfx, &spec, px, w.key ^ ((px as u64) << 40))
+                });
+                match img {
+                    Some(img) => self.ctl.put_grid_cover(w.key, px, img),
+                    None => {
+                        self.thumbs_missing.insert(w.key);
+                    }
+                }
+            }
+            for r in std::mem::take(&mut self.ctl.fx.dirty) {
+                self.main.invalidate_rect(r);
+            }
+            return;
+        };
+        let online = self.settings.art.online;
+        let room = GRID_IN_FLIGHT.saturating_sub(self.grid_pending.len());
+        let batch: Vec<_> = wanted.into_iter().take(room).collect();
+        // The loader serves the newest request first: the nearest go last.
+        for w in batch.into_iter().rev() {
+            self.grid_pending.insert(w.key);
+            let req = ArtRequest {
+                path: PathBuf::from(&w.path),
+                artist: w.artist.clone(),
+                album_artist: w.artist,
+                album: w.album,
+                px,
+            };
+            loader.thumb(w.key, req, online);
+        }
+    }
+
     fn art_events(&mut self) {
         let events = match &self.art {
             Some(l) => l.take(),
             None => return,
         };
         let thumb_px = px(32, self.ctl.u.scale).max(1) as u32;
-        let (mut panel, mut thumbs) = (false, false);
+        let (mut panel, mut thumbs, mut grid) = (false, false, false);
         for e in events {
             match e {
                 ArtEvent::Panel { seq, image, source } => {
@@ -667,8 +724,18 @@ impl Gui {
                 }
                 ArtEvent::Thumb { key, px, image } => {
                     self.thumbs_pending.remove(&(key, px));
-                    // Rendered for the scale before a DPI change.
                     if px != thumb_px {
+                        // The album grid's covers (Faz 35); another size's
+                        // (before a size or DPI change) are dropped.
+                        if px == self.grid_px && self.grid_pending.remove(&key) {
+                            match image {
+                                Some(img) => self.ctl.put_grid_cover(key, px, img),
+                                None => {
+                                    self.thumbs_missing.insert(key);
+                                }
+                            }
+                            grid = true;
+                        }
                         continue;
                     }
                     match image {
@@ -689,9 +756,13 @@ impl Gui {
                 self.main.invalidate_rect(r);
             }
         }
-        if panel || thumbs {
+        if panel || thumbs || grid {
             self.release_images();
             self.request_thumbs();
+        }
+        if grid {
+            // The tiles whose covers came repaint; more covers are asked for.
+            self.apply();
         }
     }
 
@@ -732,9 +803,10 @@ impl Gui {
         let Some(t) = &self.target else {
             return;
         };
-        let mut live: Vec<u64> = self.ctl.u.thumbs.iter().map(|(_, i)| i.id).collect();
+        let mut live: HashSet<u64> = self.ctl.u.thumbs.iter().map(|(_, i)| i.id).collect();
+        live.extend(self.ctl.u.grid.covers.image_ids());
         if let Some(a) = &self.ctl.u.art {
-            live.push(a.id);
+            live.insert(a.id);
         }
         t.retain_images(|id| live.contains(&id));
     }
@@ -2450,6 +2522,12 @@ impl Gui {
             if let Some(q) = fx.filter_query {
                 lib.facets(q.seq, q.levels, q.search, q.tracks);
             }
+            if let Some(q) = fx.grid_query {
+                lib.albums(q.seq, q.levels, q.search);
+            }
+            if let Some((seq, keys)) = fx.grid_tracks {
+                lib.album_tracks(seq, keys);
+            }
         }
         self.forward_scrobbles(fx.scrobble);
         // Before any nested `apply` below: the events keep their order.
@@ -2508,8 +2586,10 @@ impl Gui {
                 None
             }));
         }
-        // Group headers scrolled into view need their thumbnails.
+        // Group headers scrolled into view need their thumbnails, the album
+        // grid's tiles their covers.
         self.request_thumbs();
+        self.request_grid_covers();
         // The media flyout / media keys and the taskbar button follow playback.
         let want = self.art_want.as_ref().map(|(r, _)| r.path.as_path());
         self.shell.sync(&self.gfx, &self.ctl, want);
@@ -4005,6 +4085,7 @@ impl Gui {
                     self.ctl.refresh_autoplaylists();
                     self.ctl.library_updated();
                     self.ctl.filter_library_changed(&self.gfx);
+                    self.ctl.grid_library_changed(&self.gfx);
                     if let Some(lib) = &self.library {
                         lib.tree(self.ctl.u.tree.view());
                     }
@@ -4069,6 +4150,9 @@ impl Gui {
                 }
                 LibEvent::Facets { seq, lists, total } => {
                     self.ctl.filter_answer(seq, lists, total);
+                }
+                LibEvent::Albums { seq, list, member } => {
+                    self.ctl.grid_answer(seq, list, member);
                 }
                 LibEvent::TagStats { keys, report } => {
                     self.ctl.tag_stats_imported(&report);
@@ -4817,6 +4901,8 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         art_want: None,
         thumbs_pending: HashSet::new(),
         thumbs_missing: HashSet::new(),
+        grid_pending: HashSet::new(),
+        grid_px: 0,
         http: None,
         lyrics: None,
         radio_svc: None,
@@ -4976,6 +5062,10 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
 }
 
 /// Album art request for a track's album, `px` pixels.
+/// Album grid covers asked for at a time (with the group thumbnails' 32 within
+/// the loader's 128).
+const GRID_IN_FLIGHT: usize = 24;
+
 fn art_request(t: &crate::library::track::TrackInfo, px: u32) -> ArtRequest {
     ArtRequest {
         path: PathBuf::from(&t.path),

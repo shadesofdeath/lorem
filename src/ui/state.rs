@@ -56,6 +56,8 @@ pub enum Pane {
     Side,
     /// The filter panel's lists (Faz 32b).
     Filter,
+    /// The album grid (Faz 35; `UiState::grid.place` tells which one).
+    Grid,
 }
 
 /// Cached group layout of one playlist.
@@ -150,6 +152,8 @@ pub struct UiState {
     pub filter: super::widgets::facets::FilterPanel,
     /// The visualization panels of the custom layout (Faz 32).
     pub vis: crate::ui::vis::VisState,
+    /// The album grid panel and centre view (Faz 35).
+    pub grid: super::widgets::albumgrid::AlbumGrid,
 }
 
 /// Cover thumbnails kept for layout B group headers.
@@ -208,6 +212,7 @@ impl UiState {
             lyrics: crate::ui::lyrics::LyricsPanel::default(),
             filter: Default::default(),
             vis: crate::ui::vis::VisState::default(),
+            grid: super::widgets::albumgrid::AlbumGrid::new(),
         }
     }
 
@@ -278,6 +283,7 @@ impl UiState {
         self.c.status_visible = self.status_visible;
         // Covers are rendered for a pixel size.
         self.thumbs.clear();
+        self.grid.covers.clear();
     }
 
     /// Columns of the current layout.

@@ -88,7 +88,15 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
     }
     u.prepare(&m);
     let (w, h) = o.size;
-    let f = compute_frame(gfx, &m, &u, w, h);
+    let mut f = compute_frame(gfx, &m, &u, w, h);
+    if o.fixture && (f.grid.is_some() || f.album_grid().is_some()) {
+        // Faz 35: the album grid shows the demo's albums.
+        let (ix, _) = crate::app::controller::store_albums(&m);
+        u.grid.set_albums(ix.list.clone(), None);
+        u.grid.stale = false;
+        f = compute_frame(gfx, &m, &u, w, h);
+        fill_grid_covers(gfx, &mut u, &f);
+    }
     u.art = art_image(gfx, &m, &f);
     fill_thumbs(gfx, &m, &mut u);
     if let (true, Some(r)) = (o.fixture, &f.c) {
@@ -240,11 +248,44 @@ pub fn fill_thumbs(gfx: &Gfx, m: &Model, u: &mut UiState) {
     }
 }
 
+/// Draws the demo fixture's covers of the album grid's tiles in view and a
+/// screen ahead (Faz 35) that are not drawn yet.
+pub fn fill_grid_covers(gfx: &Gfx, u: &mut UiState, f: &Frame) {
+    use super::widgets::albumgrid::{self as gw, Place};
+    let shown: Vec<(Place, gw::GridRects)> = Place::ALL
+        .iter()
+        .filter_map(|p| {
+            f.grid_area(*p)
+                .map(|a| (*p, gw::layout(a, u.grid.size, u.scale)))
+        })
+        .collect();
+    let order = gw::cover_order(&u.grid, &shown);
+    let px = u.grid.size.cover_px(u.scale);
+    let keep = order.len();
+    for i in order {
+        let Some(key) = u.grid.album(i).map(|a| a.key) else {
+            continue;
+        };
+        if u.grid.covers.touch(key) {
+            continue;
+        }
+        let spec = crate::app::fixture::cover_for(key);
+        if let Some(img) =
+            spec.and_then(|s| super::art::render_cover(gfx, &s, px, key ^ ((px as u64) << 40)))
+        {
+            u.grid.covers.put(key, img, gw::COVER_BYTES, keep);
+        }
+    }
+    u.grid.covers.px = px;
+}
+
 /// Album art keys and first track ids of the cover group headers (layout B, the
 /// custom layout's detailed rows) in view and one screen above and below it (the
 /// thumbnails worth loading), nearest first.
 pub fn visible_group_covers(m: &Model, u: &UiState, f: &Frame) -> Vec<(u64, u32)> {
-    let Some(p) = m.active_playlist().filter(|_| u.detailed_rows()) else {
+    // View › Album grid covers the playlist (Faz 35).
+    let list = u.detailed_rows() && f.grid.is_none();
+    let Some(p) = m.active_playlist().filter(|_| list) else {
         return Vec::new();
     };
     let Some(cache) = u.lists.get(m.active) else {
@@ -370,6 +411,7 @@ pub fn render_controller(
     ctl.u.prepare(&ctl.m);
     ctl.u.art = art_image(gfx, &ctl.m, &ctl.f);
     fill_thumbs(gfx, &ctl.m, &mut ctl.u);
+    fill_grid_covers(gfx, &mut ctl.u, &ctl.f);
     let (w, h) = (ctl.f.w, ctl.f.h);
     let target = gfx.bitmap_target(w.max(1) as u32, h.max(1) as u32)?;
     target.draw(gfx, |c| {

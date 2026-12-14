@@ -83,6 +83,8 @@ impl Controller {
     /// which [`Controller::tree_tracks_ready`] then puts to use.
     fn filter_query(&mut self, gfx: &Gfx, action: Option<TreeAction>) {
         self.u.filter.stale = false;
+        // The album grid shows the albums the lists let through (Faz 35).
+        self.grid_filter_changed(gfx);
         self.filter_seq += 1;
         let seq = self.filter_seq;
         let levels = self.u.filter.levels();

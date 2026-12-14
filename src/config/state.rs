@@ -45,6 +45,10 @@ pub struct State {
     /// while unset.
     #[serde(skip_serializing_if = "VisualizationState::is_empty")]
     pub visualization: VisualizationState,
+    /// `[album_grid]`: the album grid's order and tile size (Faz 35); left
+    /// out while unset.
+    #[serde(skip_serializing_if = "AlbumGridState::is_empty")]
+    pub album_grid: AlbumGridState,
     /// `[converter]`: the converter window's choices (Faz 21); left out while unset.
     #[serde(skip_serializing_if = "ConverterState::is_empty")]
     pub converter: ConverterState,
@@ -233,6 +237,25 @@ pub struct FilterListState {
     pub field: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub selected: Vec<String>,
+}
+
+/// `[album_grid]`: the album grid's order (`album`, `album_artist`, `year`,
+/// `added`) and tile size (`small`, `medium`, `large`), shared by the custom
+/// layout's panel and View › Album grid (Faz 35). Other values fall back to
+/// the defaults (album, medium).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlbumGridState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+}
+
+impl AlbumGridState {
+    fn is_empty(&self) -> bool {
+        *self == AlbumGridState::default()
+    }
 }
 
 /// `[visualization]`: the options of the custom layout's visualization panels
@@ -441,6 +464,8 @@ pub struct ViewState {
     pub waveform_seekbar: bool,
     /// The mini player window is open (Faz 24).
     pub mini_player: bool,
+    /// View › Album grid: the album grid in place of the playlist (Faz 35).
+    pub album_grid: bool,
 }
 
 impl Default for ViewState {
@@ -452,6 +477,7 @@ impl Default for ViewState {
             lyrics_panel: true,
             waveform_seekbar: true,
             mini_player: false,
+            album_grid: false,
         }
     }
 }
@@ -541,6 +567,7 @@ mod tests {
             lyrics_panel: false,
             waveform_seekbar: false,
             mini_player: true,
+            album_grid: true,
         };
         s.mini_player.set_rect(Rect::new(1500, 900, 570, 176), 144);
         s.resume = ResumeState {
@@ -741,6 +768,43 @@ mod tests {
         .expect("write");
         let v = State::load(&path).visualization;
         assert_eq!((v.spectrum_bars, v.scope_ms), (None, Some(10)));
+    }
+
+    #[test]
+    fn album_grid_section_round_trips() {
+        let dir = TempDir::new("state-album-grid");
+        let path = dir.path("state.toml");
+        State::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("[album_grid]"), "{text}");
+        assert!(text.contains("album_grid = false"), "{text}");
+        let mut s = State {
+            album_grid: AlbumGridState {
+                sort: Some("year".into()),
+                size: Some("large".into()),
+            },
+            ..State::default()
+        };
+        s.view.album_grid = true;
+        s.save(&path).expect("save");
+        assert_eq!(State::load(&path), s);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("[album_grid]"), "{text}");
+        // A value of the wrong type is dropped, the others stay.
+        std::fs::write(
+            &path,
+            "[view]\nalbum_grid = \"yes\"\n[album_grid]\nsort = 3\nsize = \"small\"\n",
+        )
+        .expect("write");
+        let s = State::load(&path);
+        assert!(!s.view.album_grid);
+        assert_eq!(
+            s.album_grid,
+            AlbumGridState {
+                sort: None,
+                size: Some("small".into()),
+            }
+        );
     }
 
     #[test]

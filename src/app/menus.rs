@@ -208,6 +208,8 @@ fn view(e: &MenuEnv) -> Menu {
             .checked(e.u.status_visible),
         e.item(tx("menu.view.waveform_seekbar"), Cmd::WaveformSeekbar)
             .checked(e.u.waveform_seekbar),
+        e.item(tx("menu.view.album_grid"), Cmd::AlbumGrid)
+            .checked(e.u.grid.center),
         e.item(tx("menu.view.always_on_top"), Cmd::AlwaysOnTop)
             .checked(e.always_on_top),
     ])
@@ -678,6 +680,55 @@ pub fn filter_context(tracks: bool) -> Menu {
     ])
 }
 
+/// Album grid menu (Faz 35): Play, Add to the current playlist, Send to a new
+/// one and Show in Explorer for the selected albums (`albums`: there are some),
+/// then the order and the tile size.
+pub fn grid_context(
+    albums: bool,
+    sort: crate::library::albums::Sort,
+    size: crate::ui::widgets::albumgrid::TileSize,
+) -> Menu {
+    use crate::library::albums::Sort;
+    use crate::ui::widgets::albumgrid::TileSize;
+    let sorts = Sort::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let label = match o {
+                Sort::Album => tx("grid.sort_album"),
+                Sort::Artist => tx("grid.sort_artist"),
+                Sort::Year => tx("grid.sort_year"),
+                Sort::Added => tx("grid.sort_added"),
+            };
+            Item::cmd(label, Cmd::GridSort(i as u8)).checked(*o == sort)
+        })
+        .collect();
+    let sizes = TileSize::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, z)| {
+            let label = match z {
+                TileSize::Small => tx("grid.size_small"),
+                TileSize::Medium => tx("grid.size_medium"),
+                TileSize::Large => tx("grid.size_large"),
+            };
+            Item::cmd(label, Cmd::GridSize(i as u8)).checked(*z == size)
+        })
+        .collect();
+    Menu::new(vec![
+        Item::cmd(tx("menu.play"), Cmd::GridPlay)
+            .bold()
+            .enabled(albums),
+        Item::sep(),
+        Item::cmd(tx("menu.context.tree_add_current"), Cmd::GridAddCurrent).enabled(albums),
+        Item::cmd(tx("menu.context.tree_send_new"), Cmd::GridSendNew).enabled(albums),
+        Item::cmd(tx("menu.context.show_in_explorer"), Cmd::GridShowInExplorer).enabled(albums),
+        Item::sep(),
+        Item::sub(tx("grid.menu_sort"), Menu::new(sorts)),
+        Item::sub(tx("grid.menu_size"), Menu::new(sizes)),
+    ])
+}
+
 /// Filter panel header menu (Faz 32b): the fields (the list's own checked, the
 /// other lists' disabled), then Add list (at most four) and Remove list (one
 /// always stays).
@@ -942,6 +993,14 @@ mod tests {
                     header_context(&Col::OPTIONAL, &custom, Some(1)),
                 ),
                 ("tree".to_string(), tree_context(true)),
+                (
+                    "grid".to_string(),
+                    grid_context(
+                        true,
+                        crate::library::albums::Sort::Year,
+                        crate::ui::widgets::albumgrid::TileSize::Small,
+                    ),
+                ),
                 (
                     "tree view".to_string(),
                     tree_view_menu(crate::library::tree::View::ArtistAlbum),
