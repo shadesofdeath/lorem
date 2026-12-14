@@ -7,8 +7,8 @@ use crate::geom::{px, Color, Rect};
 use crate::library::track::TrackInfo;
 use crate::playlist::columns::{self, ColumnAlign, CustomColumns};
 use crate::playlist::groups::{RowAt, Span};
-use crate::sys::d2d::{Align, PixelImage};
-use crate::ui::draw::{Ctx, W_REGULAR, W_SEMIBOLD};
+use crate::sys::d2d::{Align, PixelImage, TextStyle};
+use crate::ui::draw::{list_font, Ctx, W_REGULAR, W_SEMIBOLD};
 use crate::ui::icons;
 use crate::ui::state::ListCache;
 
@@ -437,7 +437,7 @@ fn row_colors(cx: &Ctx, v: &ListView, selected: bool, playing: bool, hover: bool
     };
     if selected && v.active {
         let text = if playing && t.dark {
-            t.accent
+            t.nowplaying_text
         } else {
             t.selection_text
         };
@@ -681,14 +681,20 @@ fn draw_empty_hint(cx: &Ctx, rows: Rect) {
     );
 }
 
+/// Text of the playlist rows: the playlist font (Faz 42; the interface font
+/// by default).
+fn list_style(cx: &Ctx, color: Color, weight: u16) -> TextStyle {
+    TextStyle::new(list_font(cx.s, weight), color)
+}
+
 fn draw_group_a(cx: &Ctx, r: Rect, title: Option<&String>) {
     let t = cx.t;
     let top = cx.px(3);
     let text_r = Rect::new(r.x + cx.px(6), r.y + top, r.w - cx.px(6), r.h - top);
     let text = title.map(|s| s.as_str()).unwrap_or("");
-    let style = cx.style_w(t.text, W_SEMIBOLD);
+    let style = list_style(cx, t.group_text, W_SEMIBOLD);
     cx.c.text(text, text_r, &style);
-    let tw = cx.measure(text, W_SEMIBOLD);
+    let tw = cx.c.measure(text, list_font(cx.s, W_SEMIBOLD)).ceil() as i32;
     let lx = text_r.x + tw + cx.px(8);
     let ly = text_r.y + text_r.h / 2;
     if lx < r.right() {
@@ -716,13 +722,14 @@ fn draw_group_b(cx: &Ctx, r: Rect, v: &ListView, span: &Span, title: Option<&Str
     }
     let tx = cover_r.right() + pad;
     let tw = (r.right() - pad - tx).max(0);
-    let line = cx.px(16);
+    let line = crate::geom::pxf(16.0 * crate::sys::fonts::playlist_factor(), cx.s);
+    let cy = r.y + (r.h - 2 * line).max(0) / 2;
     let l1 = Rect::new(tx, cy, tw, line);
     let l2 = Rect::new(tx, cy + line, tw, line);
     cx.c.text(
         title.map(|s| s.as_str()).unwrap_or(""),
         l1,
-        &cx.style_w(t.text, W_SEMIBOLD),
+        &list_style(cx, t.group_text, W_SEMIBOLD),
     );
     if let (Some(p), Some(first)) = (p, first) {
         let start = span.first as usize;
@@ -746,7 +753,11 @@ fn draw_group_b(cx: &Ctx, r: Rect, v: &ListView, span: &Span, title: Option<&Str
         line.push_str(&crate::tn!("common.tracks", span.len));
         line.push_str(" \u{00B7} ");
         push_duration(&mut line, total);
-        cx.c.text(&line, l2, &cx.style(t.text_secondary).tnum(true));
+        cx.c.text(
+            &line,
+            l2,
+            &list_style(cx, t.text_secondary, W_REGULAR).tnum(true),
+        );
     }
 }
 
@@ -775,6 +786,9 @@ fn draw_item(
     let c = row_colors(cx, v, selected, playing, hover);
     if let Some(bg) = c.bg {
         cx.c.fill(r, bg);
+    } else if let Some(alt) = t.alt_row.filter(|_| i % 2 == 1) {
+        // Faz 42: a scheme's alternate rows.
+        cx.c.fill(r, alt);
     }
     if v.active && p.focus == Some(i) {
         let f = r.inset_all(1);
@@ -809,7 +823,9 @@ fn draw_item(
                 cx.c.text(
                     &q.to_string(),
                     cell,
-                    &cx.style_w(c.text, c.weight).align(Align::Center).tnum(true),
+                    &list_style(cx, c.text, c.weight)
+                        .align(Align::Center)
+                        .tnum(true),
                 );
             }
             continue;
@@ -837,8 +853,7 @@ fn draw_item(
         if text_r.w < pad {
             continue;
         }
-        let style = cx
-            .style_w(color, c.weight)
+        let style = list_style(cx, color, c.weight)
             .align(col_align(*col, v.custom))
             .tnum(col_tnum(*col, v.custom));
         cx.c.text(text, text_r, &style);

@@ -208,6 +208,26 @@ fn round_frame(c: &Canvas, r: Rect, radius: f32, color: Color) {
     }
 }
 
+/// The interface font at DPI scale `scale`: 12 px (§7.2) times the interface
+/// font size of Preferences › Colors and Fonts (Faz 42; exactly 12 px × scale
+/// at 100 %), in the interface family.
 pub fn font(scale: f32, weight: u16) -> Font {
-    Font::new(BASE_PX * scale, weight)
+    let k = crate::sys::fonts::ui_scale();
+    if k == 1.0 {
+        Font::new(BASE_PX * scale, weight)
+    } else {
+        Font::new(BASE_PX * scale * k, weight)
+    }
+}
+
+/// The playlist rows' font (Faz 42): the interface font unless the playlist
+/// has a family or size of its own.
+pub fn list_font(scale: f32, weight: u16) -> Font {
+    let k = crate::sys::fonts::playlist_factor();
+    let size = if k == 1.0 {
+        BASE_PX * scale
+    } else {
+        BASE_PX * scale * k
+    };
+    Font::new(size, weight).with_role(crate::sys::fonts::FontRole::Playlist)
 }

@@ -14,6 +14,7 @@ pub mod darkmode;
 pub mod dialogs;
 pub mod dragdrop;
 pub mod edit;
+pub mod fonts;
 pub mod hash;
 pub mod hotkey;
 pub mod job;

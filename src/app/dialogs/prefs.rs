@@ -6,8 +6,9 @@
 //! library folders; Integrations (§16, [`super::prefs_integrations`]),
 //! Keyboard Shortcuts (§17.2, [`super::prefs_shortcuts`]) and Plugins
 //! (Faz 30, [`super::prefs_plugins`]) are components of their own; Display
-//! has a page of its own for the format strings (Formatting, Faz 36), listed
-//! under it, and DSP one for VST3 plugins (Faz 38, [`super::prefs_vst3`]).
+//! has pages of its own for the format strings (Formatting, Faz 36) and the
+//! colour scheme and fonts (Colors and Fonts, Faz 42, [`super::prefs_colors`]),
+//! listed under it, and DSP one for VST3 plugins (Faz 38, [`super::prefs_vst3`]).
 //! Click a page or press Ctrl+Tab to switch.
 //!
 //! The window keeps a working copy of [`PrefsValues`] and the copy last saved
@@ -23,6 +24,7 @@
 //! the title, the text boxes' cue banners and every label, then a new layout
 //! of every page (label columns and buttons follow their texts).
 
+use super::prefs_colors::{Change as ColorsChange, ColorsItem, ColorsPage};
 use super::prefs_form::{self as form, AppInfo, Effect, FormPage, FormPaint, Row, Target, Working};
 use super::prefs_integrations::{self as integ, IntegrationsPage, Item};
 use super::prefs_pages as pages;
@@ -68,10 +70,11 @@ const VK_RWIN: u32 = 0x5C;
 
 /// The pages in README order (§17.2), by their English names (the names
 /// `--dialog preferences:<page>` takes; shown translated, [`page_title`]).
-pub const PAGES: [&str; 16] = [
+pub const PAGES: [&str; 17] = [
     "General",
     "Display",
     "Formatting",
+    "Colors and Fonts",
     "Playback",
     "Output",
     "DSP",
@@ -87,10 +90,11 @@ pub const PAGES: [&str; 16] = [
     "Advanced",
 ];
 /// Locale keys of the page names, in the order of [`PAGES`].
-const PAGE_KEYS: [&str; 16] = [
+const PAGE_KEYS: [&str; 17] = [
     "prefs.page.general",
     "prefs.page.display",
     "format_strings.page",
+    "prefs.page.colors",
     "prefs.page.playback",
     "prefs.page.output",
     "prefs.page.dsp",
@@ -115,30 +119,33 @@ pub const GENERAL: usize = 0;
 pub const DISPLAY: usize = 1;
 /// Display › Formatting (Faz 36): listed under Display, indented.
 pub const FORMATTING: usize = 2;
-pub const PLAYBACK: usize = 3;
-pub const OUTPUT: usize = 4;
-pub const DSP: usize = 5;
+/// Display › Colors and Fonts (Faz 42, `prefs_colors`): listed under
+/// Display, indented.
+pub const COLORS: usize = 3;
+pub const PLAYBACK: usize = 4;
+pub const OUTPUT: usize = 5;
+pub const DSP: usize = 6;
 /// DSP › VST3 (Faz 38, `prefs_vst3`): listed under DSP, indented.
-pub const VST3: usize = 6;
-pub const LIBRARY: usize = 7;
+pub const VST3: usize = 7;
+pub const LIBRARY: usize = 8;
 /// The quick tag presets (Faz 45).
-pub const TAGGING: usize = 8;
-pub const LYRICS: usize = 9;
-pub const ALBUM_ART: usize = 10;
-pub const RADIO: usize = 11;
-pub const INTEGRATIONS: usize = 12;
+pub const TAGGING: usize = 9;
+pub const LYRICS: usize = 10;
+pub const ALBUM_ART: usize = 11;
+pub const RADIO: usize = 12;
+pub const INTEGRATIONS: usize = 13;
 /// A component of its own (`prefs_shortcuts`), plugged in like Integrations.
-pub const SHORTCUTS: usize = 13;
+pub const SHORTCUTS: usize = 14;
 /// What `[plugins]` holds (Faz 30, `prefs_plugins`): shown, not edited.
-pub const PLUGINS: usize = 14;
-pub const ADVANCED: usize = 15;
+pub const PLUGINS: usize = 15;
+pub const ADVANCED: usize = 16;
 
 /// Indent of a page listed under another one in the page list (96 DPI).
 pub const SUBPAGE_INDENT: i32 = 12;
 
 /// The page list indents page `page` by this much (96 DPI).
 fn page_indent(page: usize) -> i32 {
-    if page == FORMATTING || page == VST3 {
+    if page == FORMATTING || page == COLORS || page == VST3 {
         SUBPAGE_INDENT
     } else {
         0
@@ -191,6 +198,9 @@ pub fn page_index(name: &str) -> Option<usize> {
     if n == "shortcuts" {
         return Some(SHORTCUTS);
     }
+    if n == "colors" || n == "colours" {
+        return Some(COLORS);
+    }
     PAGES.iter().position(|p| norm(p) == n)
 }
 
@@ -208,6 +218,8 @@ enum Focus {
     Plugins(PluginItem),
     /// A control of the VST3 page.
     Vst3(Vst3Item),
+    /// A control of the Colors and Fonts page.
+    Colors(ColorsItem),
     /// A control of the settings page shown.
     Form(Target),
 }
@@ -238,6 +250,8 @@ pub struct PrefsWindow {
     plugins: PluginsPage,
     /// The VST3 page.
     vst3: Vst3Page,
+    /// The Colors and Fonts page.
+    colors: ColorsPage,
     /// The settings pages, by page index (`None` for the other pages).
     forms: Vec<Option<FormPage>>,
     /// Working and saved copy of the settings pages' values.
@@ -301,6 +315,7 @@ impl PrefsWindow {
             keys: ShortcutsPage::new(),
             plugins,
             vst3: Vst3Page::new(),
+            colors: ColorsPage::new(env.t.dark),
             forms,
             work,
             info: AppInfo::default(),
@@ -354,6 +369,7 @@ impl PrefsWindow {
         self.integ.relabel();
         self.plugins.relabel();
         self.vst3.relabel();
+        self.colors.relabel();
         let lang = i18n::lang();
         for f in self.forms.iter_mut().flatten() {
             f.relabel(lang);
@@ -377,6 +393,116 @@ impl PrefsWindow {
         }
         self.update_enabled();
         self.d.win.invalidate();
+    }
+
+    /// The appearance being edited (Faz 42): what the windows preview.
+    pub fn appearance(&self) -> crate::config::settings::AppearanceSettings {
+        self.work.values.settings.appearance.clone()
+    }
+
+    /// Colors and Fonts › Import… answered: the scheme into the working copy.
+    pub fn import_scheme(&mut self, s: &crate::ui::appearance::Scheme) -> bool {
+        let changed = self
+            .colors
+            .import(s, &mut self.work.values.settings.appearance);
+        self.update_enabled();
+        self.d.win.invalidate();
+        changed
+    }
+
+    /// Colors and Fonts: the events its open list or picker takes (all of
+    /// them while one is open), its keys and its drags; `None` for the rest.
+    fn colors_event(&mut self, env: &Env, ev: &Event, out: &mut Vec<Action>) -> Option<isize> {
+        let open = self.colors.overlay_open();
+        let dragging = self.colors.dragging();
+        let a = &mut self.work.values.settings.appearance;
+        match *ev {
+            Event::KeyDown { vk, mods, .. } => {
+                let item = match self.focus {
+                    Focus::Colors(item) => Some(item),
+                    _ => None,
+                };
+                if !open && item.is_none() {
+                    return None;
+                }
+                let c = self.colors.key(env.gfx, item, vk, mods.alt, a)?;
+                if !open {
+                    self.cues = true;
+                }
+                self.colors_change(c, out);
+                Some(0)
+            }
+            Event::Char(ch) if open => {
+                let c = self.colors.char(ch, a);
+                self.colors_change(c, out);
+                Some(0)
+            }
+            Event::MouseDown {
+                button: MouseButton::Left,
+                x,
+                y,
+                ..
+            } if open => {
+                if let Some((_, capture, c)) = self.colors.mouse_down(env.gfx, x, y, a) {
+                    if capture {
+                        self.d.win.set_capture();
+                    }
+                    self.colors_change(c, out);
+                }
+                self.d.win.focus();
+                self.d.win.invalidate();
+                Some(0)
+            }
+            Event::MouseMove { x, y, .. } if open || dragging => {
+                let c = if dragging {
+                    self.colors.drag_to(x, y, a)
+                } else {
+                    ColorsChange::None
+                };
+                if self.colors.hover_at(x, y) {
+                    self.d.win.invalidate();
+                }
+                self.colors_change(c, out);
+                Some(0)
+            }
+            Event::MouseUp {
+                button: MouseButton::Left,
+                x,
+                y,
+                ..
+            } if open || dragging => {
+                window::WindowId::release_capture();
+                let c = self.colors.mouse_up(x, y, a);
+                self.colors_change(c, out);
+                self.d.win.invalidate();
+                Some(0)
+            }
+            Event::Wheel { delta, x, y, .. } if open => {
+                if self.colors.wheel(delta) {
+                    self.colors.hover_at(x, y);
+                    self.d.win.invalidate();
+                }
+                Some(0)
+            }
+            _ => None,
+        }
+    }
+
+    /// What the Colors and Fonts page did.
+    fn colors_change(&mut self, c: ColorsChange, out: &mut Vec<Action>) {
+        match c {
+            ColorsChange::None => {}
+            ColorsChange::Redraw => self.d.win.invalidate(),
+            ColorsChange::Changed => {
+                self.update_enabled();
+                self.d.win.invalidate();
+                out.push(Action::Prefs(PrefsCmd::PreviewAppearance));
+            }
+            ColorsChange::Command(cmd) => {
+                self.d.win.invalidate();
+                out.push(Action::Prefs(cmd));
+            }
+        }
     }
 
     /// Lyrics › Browse… answered (`PrefsCmd::PickLyricsFolder`): the folder
@@ -561,6 +687,7 @@ impl PrefsWindow {
             return;
         }
         self.close_menu();
+        self.colors.close_overlay();
         if let Some(f) = self.form(self.page) {
             f.show(false);
         }
@@ -589,6 +716,7 @@ impl PrefsWindow {
             SHORTCUTS => Focus::Keys(KeyItem::List),
             PLUGINS => Focus::Plugins(PluginItem::List),
             VST3 => Focus::Vst3(Vst3Item::List),
+            COLORS => Focus::Colors(ColorsItem::Theme),
             _ => self
                 .form(page)
                 .and_then(|f| f.focus_order(&self.work.values).first().copied())
@@ -695,6 +823,8 @@ impl PrefsWindow {
         self.keys.layout(env.gfx, self.l.content, s);
         self.plugins.layout(env.gfx, self.l.content, s);
         self.vst3.layout(env.gfx, self.l.content, s);
+        let client = Rect::new(0, 0, self.d.w, self.d.h);
+        self.colors.layout(env.gfx, self.l.content, client, s);
         let measure = |t: &str, w: u16| env.gfx.measure(t, font(s, w)).ceil() as i32;
         for f in self.forms.iter_mut().flatten() {
             f.layout(&measure, self.l.content, s);
@@ -768,6 +898,7 @@ impl PrefsWindow {
             SHORTCUTS => order.extend(self.keys.focus_order().into_iter().map(Focus::Keys)),
             PLUGINS => order.extend(self.plugins.focus_order().into_iter().map(Focus::Plugins)),
             VST3 => order.extend(self.vst3.focus_order().into_iter().map(Focus::Vst3)),
+            COLORS => order.extend(self.colors.focus_order().into_iter().map(Focus::Colors)),
             LIBRARY => {
                 order.push(Focus::Folders);
                 for i in 0..self.folder_buttons.labels.len() {
@@ -917,6 +1048,11 @@ impl PrefsWindow {
                 return Some(0);
             }
         }
+        if self.page == COLORS {
+            if let Some(r) = self.colors_event(env, &ev, out) {
+                return Some(r);
+            }
+        }
         match ev {
             Event::Paint => {
                 self.paint(env);
@@ -927,6 +1063,7 @@ impl PrefsWindow {
             } => {
                 if !minimized {
                     self.close_menu();
+                    self.colors.close_overlay();
                     self.d.resized(w, h);
                     self.layout(env);
                 }
@@ -934,6 +1071,7 @@ impl PrefsWindow {
             }
             Event::DpiChanged { dpi } => {
                 self.close_menu();
+                self.colors.close_overlay();
                 self.d.scale = dpi as f32 / 96.0;
                 let (win, s) = (self.d.win, self.d.scale);
                 self.integ.retheme(win, env, s);
@@ -1077,7 +1215,7 @@ impl PrefsWindow {
                             out.push(Action::Prefs(super::PrefsCmd::OpenDataFolder))
                         }
                         Focus::Vst3(item) => self.vst3_press(item, out),
-                        Focus::Folders | Focus::Keys(_) | Focus::Plugins(_) => {}
+                        Focus::Folders | Focus::Keys(_) | Focus::Plugins(_) | Focus::Colors(_) => {}
                     },
                     VK_UP | VK_DOWN if self.focus == Focus::Folders && !self.folders.is_empty() => {
                         let n = self.folders.len();
@@ -1129,6 +1267,7 @@ impl PrefsWindow {
                     SHORTCUTS => dirty |= self.keys.hover_at(x, y),
                     PLUGINS => dirty |= self.plugins.hover_at(x, y),
                     VST3 => dirty |= self.vst3.hover_at(x, y),
+                    COLORS => dirty |= self.colors.hover_at(x, y),
                     LIBRARY => {
                         dirty |= self.folder_buttons.hover_at(x, y);
                         let wh = self.l.watch.contains(x, y);
@@ -1164,6 +1303,7 @@ impl PrefsWindow {
                 self.keys.leave();
                 self.plugins.leave();
                 self.vst3.leave();
+                self.colors.leave();
                 for f in self.forms.iter_mut().flatten() {
                     f.leave();
                 }
@@ -1226,6 +1366,17 @@ impl PrefsWindow {
                         if let Some(c) = cmd {
                             out.push(Action::Prefs(c));
                         }
+                    }
+                } else if self.page == COLORS {
+                    let a = &mut self.work.values.settings.appearance;
+                    if let Some((item, capture, c)) = self.colors.mouse_down(env.gfx, x, y, a) {
+                        if let Some(item) = item {
+                            self.focus = Focus::Colors(item);
+                        }
+                        if capture {
+                            self.d.win.set_capture();
+                        }
+                        self.colors_change(c, out);
                     }
                 } else if self.page == LIBRARY {
                     if let Some(i) = self.folder_buttons.at(x, y) {
@@ -1295,6 +1446,11 @@ impl PrefsWindow {
                             out.push(Action::Prefs(c));
                         }
                     }
+                    COLORS => {
+                        let a = &mut self.work.values.settings.appearance;
+                        let c = self.colors.mouse_up(x, y, a);
+                        self.colors_change(c, out);
+                    }
                     LIBRARY => {
                         if let Some(i) = self.folder_buttons.release(x, y) {
                             self.folder_press(i, out);
@@ -1353,6 +1509,7 @@ impl PrefsWindow {
                 self.keys.cancel_press();
                 self.plugins.cancel_press();
                 self.vst3.cancel_press();
+                self.colors.cancel_press();
                 for f in self.forms.iter_mut().flatten() {
                     f.cancel();
                 }
@@ -1403,6 +1560,7 @@ impl PrefsWindow {
             keys,
             plugins,
             vst3,
+            colors,
             forms,
             work,
             info,
@@ -1426,6 +1584,7 @@ impl PrefsWindow {
             keys,
             plugins,
             vst3,
+            colors,
             form: forms.get(*page).and_then(Option::as_ref),
             values: &work.values,
             info,
@@ -1520,6 +1679,7 @@ struct Paint<'a> {
     keys: &'a ShortcutsPage,
     plugins: &'a PluginsPage,
     vst3: &'a Vst3Page,
+    colors: &'a ColorsPage,
     /// The settings page shown, if it is one.
     form: Option<&'a FormPage>,
     values: &'a PrefsValues,
@@ -1606,6 +1766,14 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
             };
             p.vst3.paint(&cx, focus, p.cues, p.has_focus);
         }
+        COLORS => {
+            let focus = match p.focus {
+                Focus::Colors(item) => Some(item),
+                _ => None,
+            };
+            let a = &p.values.settings.appearance;
+            p.colors.paint(&cx, a, focus, p.cues, p.has_focus);
+        }
         _ => {
             if let Some(f) = p.form {
                 f.paint(
@@ -1627,6 +1795,9 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
         }
     }
     p.bottom.draw(&cx, bf);
+    if p.page == COLORS {
+        p.colors.paint_overlay(&cx, &p.values.settings.appearance);
+    }
 }
 
 fn paint_library(cx: &Ctx, p: &Paint) {
@@ -1777,6 +1948,26 @@ pub fn snapshot(
             values.quick_sel.0 = 1;
         }
     }
+    // Colors and Fonts (Faz 42): see `demo_colors`; the window is drawn with
+    // the scheme edited when it is the theme shown (the live preview).
+    let mut colors = ColorsPage::new(t.dark);
+    let preview;
+    let t = if index == COLORS {
+        demo_colors(gfx, &mut colors, &variant, &mut values.settings.appearance);
+        colors.layout(gfx, l.content, Rect::new(0, 0, w, h), scale);
+        colors.demo_open(gfx, &variant, &mut values.settings.appearance);
+        let a = &values.settings.appearance;
+        bottom.disabled = vec![false, false, *a == Default::default()];
+        let set = crate::ui::appearance::ColorSet::from_table(a.colors(t.dark));
+        preview = crate::ui::appearance::tokens_with(t.dark, &set);
+        if set.is_empty() {
+            t
+        } else {
+            &preview
+        }
+    } else {
+        t
+    };
     let form = form_rows(index).map(|rows| {
         let mut f = FormPage::new(rows);
         let measure = |s: &str, wt: u16| gfx.measure(s, font(scale, wt)).ceil() as i32;
@@ -1805,6 +1996,7 @@ pub fn snapshot(
         SHORTCUTS => Focus::Keys(KeyItem::List),
         PLUGINS => Focus::Plugins(PluginItem::List),
         VST3 => Focus::Vst3(Vst3Item::List),
+        COLORS => Focus::Colors(ColorsItem::Theme),
         LIBRARY => Focus::Folders,
         _ => form
             .as_ref()
@@ -1828,6 +2020,7 @@ pub fn snapshot(
         keys: &keys,
         plugins: &plugins,
         vst3: &vst3,
+        colors: &colors,
         form: form.as_ref(),
         values: &values,
         info: &info,
@@ -1850,6 +2043,81 @@ pub fn snapshot(
         })
         .map_err(|e| e.to_string())?;
     Ok(target)
+}
+
+/// Snapshot values of Colors and Fonts (`preferences:colors-and-fonts:<v>`,
+/// words joined by `-`): `dark` edits the dark theme; `paper`, `graphite` and
+/// `hc` (high contrast) put that scheme on the theme edited; `custom` a
+/// scheme of its own (accent, stripes, playing track); `contrast` grey text
+/// (the low-contrast note); `fontset` other fonts (Georgia at 120 %, an
+/// 11 pt playlist, Consolas for format strings). `picker`, `fonts` and
+/// `scheme` open the accent's picker, the interface font list (typed "se")
+/// or the scheme list (`ColorsPage::demo_open`).
+fn demo_colors(
+    gfx: &Gfx,
+    page: &mut ColorsPage,
+    variant: &str,
+    a: &mut crate::config::settings::AppearanceSettings,
+) {
+    use crate::ui::appearance::{presets, ColorKey};
+    let words: Vec<&str> = variant.split('-').collect();
+    let has = |w: &str| words.contains(&w);
+    let dark = if has("dark") {
+        true
+    } else if has("light") {
+        false
+    } else {
+        page.editing_dark()
+    };
+    page.set_editing_dark(dark);
+    let preset = |key: &str| {
+        presets(dark)
+            .find(|p| p.key.ends_with(key))
+            .map(|p| p.colors().to_table())
+    };
+    for (word, key) in [
+        ("paper", "paper"),
+        ("graphite", "graphite"),
+        ("hc", "high_contrast"),
+    ] {
+        if has(word) {
+            if let Some(t) = preset(key) {
+                *a.colors_mut(dark) = t;
+            }
+        }
+    }
+    if has("custom") {
+        let m = a.colors_mut(dark);
+        let pairs: &[(ColorKey, &str)] = if dark {
+            &[
+                (ColorKey::Accent, "#F48FB1"),
+                (ColorKey::AltRow, "#1F2023"),
+                (ColorKey::Playing, "#FFB74D"),
+            ]
+        } else {
+            &[
+                (ColorKey::Accent, "#6A1B9A"),
+                (ColorKey::AltRow, "#F6F4FA"),
+                (ColorKey::Playing, "#AD1457"),
+            ]
+        };
+        for (k, v) in pairs {
+            m.insert(k.name().to_owned(), (*v).to_owned());
+        }
+    }
+    if has("contrast") {
+        let grey = if dark { "#5C5C5C" } else { "#9A9A9A" };
+        a.colors_mut(dark).insert("text".into(), grey.into());
+    }
+    if has("fontset") {
+        a.font_family = "Georgia".into();
+        a.font_scale = 120;
+        a.playlist_font_size = 11;
+        a.mono_font_family = "Consolas".into();
+    }
+    if has("fonts") {
+        page.set_families(crate::sys::fonts::system_families(gfx));
+    }
 }
 
 /// Snapshot data of the ASIO variants (Faz 34): the demo devices and two demo
@@ -2037,7 +2305,10 @@ mod tests {
         // Every page but Library, Integrations, Keyboard Shortcuts and
         // Plugins is a form.
         for (p, name) in PAGES.iter().enumerate() {
-            let special = matches!(p, LIBRARY | INTEGRATIONS | SHORTCUTS | PLUGINS | VST3);
+            let special = matches!(
+                p,
+                LIBRARY | INTEGRATIONS | SHORTCUTS | PLUGINS | VST3 | COLORS
+            );
             assert_eq!(form_rows(p).is_none(), special, "{name}");
         }
     }
@@ -2049,6 +2320,13 @@ mod tests {
         assert_eq!(PAGES[FORMATTING], "Formatting");
         assert_eq!(page_title(Lang::Tr, FORMATTING), "Bi\u{00E7}imlendirme");
         assert_eq!(page_index("dsp"), Some(DSP));
+        assert_eq!(page_index("colors-and-fonts"), Some(COLORS));
+        assert_eq!(page_index("colors"), Some(COLORS));
+        assert_eq!(
+            page_title(Lang::Tr, COLORS),
+            "Renkler ve yaz\u{0131} tipleri"
+        );
+        assert_eq!(page_indent(COLORS), SUBPAGE_INDENT);
         assert_eq!(page_index("album-art"), Some(ALBUM_ART));
         assert_eq!(page_index("Album Art"), Some(ALBUM_ART));
         assert_eq!(page_index(" Integrations "), Some(INTEGRATIONS));

@@ -360,6 +360,9 @@ pub struct Settings {
     /// `[plugins]` (Faz 30): custom commands, event hooks and plugin
     /// processes, written by hand; Preferences › Plugins shows them.
     pub plugins: crate::plugins::PluginsConfig,
+    /// `[appearance]` (Faz 42): colour scheme and fonts; only what differs
+    /// from the defaults is written.
+    pub appearance: AppearanceSettings,
 }
 
 /// `[general]`
@@ -1284,6 +1287,86 @@ impl LoadResult {
     }
 }
 
+/// `[appearance]` (Faz 42, Preferences › Display › Colors and Fonts): the
+/// colour overrides of each theme (`[appearance.light]`, `[appearance.dark]`:
+/// `accent = "#RRGGBB"`, … see `ui::appearance::ColorKey`) and the fonts.
+/// Only keys that differ from the defaults are written; by default the
+/// section is a bare header.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSettings {
+    /// Interface font family (empty: Segoe UI).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub font_family: String,
+    /// Interface font size, percent (90–130).
+    #[serde(skip_serializing_if = "is_hundred")]
+    pub font_scale: u32,
+    /// Playlist font family (empty: the interface font).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub playlist_font_family: String,
+    /// Playlist font size in points (7–16; 0: the interface size).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub playlist_font_size: u32,
+    /// Lyrics font family (empty: the interface font; the size is
+    /// `display.lyrics_font`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lyrics_font_family: String,
+    /// Font of the format-string text boxes (empty: the interface font).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mono_font_family: String,
+    /// Light theme colour overrides: colour name → `#RRGGBB`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub light: BTreeMap<String, String>,
+    /// Dark theme colour overrides.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dark: BTreeMap<String, String>,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> AppearanceSettings {
+        AppearanceSettings {
+            font_family: String::new(),
+            font_scale: 100,
+            playlist_font_family: String::new(),
+            playlist_font_size: 0,
+            lyrics_font_family: String::new(),
+            mono_font_family: String::new(),
+            light: BTreeMap::new(),
+            dark: BTreeMap::new(),
+        }
+    }
+}
+
+impl AppearanceSettings {
+    /// The colour overrides of the light (`dark == false`) or dark theme.
+    pub fn colors(&self, dark: bool) -> &BTreeMap<String, String> {
+        if dark {
+            &self.dark
+        } else {
+            &self.light
+        }
+    }
+
+    pub fn colors_mut(&mut self, dark: bool) -> &mut BTreeMap<String, String> {
+        if dark {
+            &mut self.dark
+        } else {
+            &mut self.light
+        }
+    }
+}
+
+fn is_hundred(v: &u32) -> bool {
+    *v == 100
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+/// The `[appearance]` section: optional keys, checked by [`fix_appearance`].
+const APPEARANCE: &str = "appearance";
+
 /// First line of a saved `config.toml`.
 const HEADER: &str = "# Lorem settings. A missing or invalid value falls back to its default.\n\n";
 
@@ -1423,7 +1506,7 @@ impl Settings {
                 }
                 Some(_) => {}
             }
-            if name == SHORTCUTS || name == PLUGINS {
+            if name == SHORTCUTS || name == PLUGINS || name == APPEARANCE {
                 continue;
             }
             let (Some(Value::Table(section)), Value::Table(defaults)) =
@@ -1456,6 +1539,7 @@ impl Settings {
         fix_chain(&mut doc, &mut warnings);
         fix_chain_presets(&mut doc, &mut warnings);
         fix_plugins(&mut doc, &mut warnings);
+        fix_appearance(&mut doc, &mut warnings);
         fix_quick_tags(&mut doc, &mut warnings);
         file::drop_invalid::<Settings>(&mut doc, |section, key, value| {
             warnings.push(invalid_value(&schema, section, key, value));
@@ -1849,6 +1933,109 @@ fn fix_formats(doc: &mut Table, warnings: &mut Vec<Warning>) {
 /// warning each (`plugins.command[0].enabled: expected true or false; …`).
 /// Unknown spellings (`mode = "every"`) are kept: they are saved back as
 /// written and reported by the plugin checks (Preferences › Plugins).
+/// Checks `[appearance]` key by key (Faz 42): unknown keys and colour names,
+/// colours that are not `#RRGGBB`, sizes out of range (clamped) and values of
+/// the wrong type are reported and dropped; colours are kept as `#RRGGBB` in
+/// capitals.
+fn fix_appearance(doc: &mut Table, warnings: &mut Vec<Warning>) {
+    use crate::sys::fonts::{PLAYLIST_PT_RANGE, SCALE_RANGE};
+    use crate::ui::appearance::{parse_hex, to_hex, ColorKey};
+    let Some(Value::Table(section)) = doc.get_mut(APPEARANCE) else {
+        return;
+    };
+    let unknown = |name: &str| Warning::new("config_load.unknown_setting", &[("name", &name)]);
+    let clamped = |setting: &str, v: i64, (min, max): (u32, u32)| {
+        Warning::new(
+            "config_load.clamped",
+            &[
+                ("setting", &setting),
+                ("value", &v),
+                ("min", &min),
+                ("max", &max),
+            ],
+        )
+    };
+    section.retain(|key, value| {
+        let setting = format!("{APPEARANCE}.{key}");
+        match key {
+            "light" | "dark" => {
+                let Value::Table(colors) = value else {
+                    warnings.push(Warning::new(
+                        "config_load.value_ignored",
+                        &[("setting", &setting)],
+                    ));
+                    return false;
+                };
+                colors.retain(|name, v| {
+                    let full = format!("{setting}.{name}");
+                    if ColorKey::from_name(name).is_none() {
+                        warnings.push(unknown(&full));
+                        return false;
+                    }
+                    match v.as_str().and_then(parse_hex) {
+                        Some(c) => {
+                            *v = Value::String(to_hex(c));
+                            true
+                        }
+                        None => {
+                            let shown = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+                            warnings.push(Warning::new(
+                                "config_load.bad_color",
+                                &[("setting", &full), ("value", &shown)],
+                            ));
+                            false
+                        }
+                    }
+                });
+                true
+            }
+            "font_family" | "playlist_font_family" | "lyrics_font_family" | "mono_font_family" => {
+                let ok = value.is_str();
+                if !ok {
+                    warnings.push(Warning::new(
+                        "config_load.expected_text",
+                        &[("setting", &setting)],
+                    ));
+                }
+                ok
+            }
+            "font_scale" | "playlist_font_size" => {
+                let Some(n) = value.as_integer().or_else(|| {
+                    value
+                        .as_float()
+                        .filter(|f| f.is_finite())
+                        .map(|f| f.round() as i64)
+                }) else {
+                    warnings.push(Warning::new(
+                        "config_load.expected_number",
+                        &[("setting", &setting)],
+                    ));
+                    return false;
+                };
+                let (range, keep_zero) = if key == "font_scale" {
+                    (SCALE_RANGE, false)
+                } else {
+                    (PLAYLIST_PT_RANGE, true)
+                };
+                let v = if keep_zero && n == 0 {
+                    0
+                } else {
+                    n.clamp(i64::from(range.0), i64::from(range.1))
+                };
+                if v != n {
+                    warnings.push(clamped(&setting, v, range));
+                }
+                *value = Value::Integer(v);
+                true
+            }
+            _ => {
+                warnings.push(unknown(&setting));
+                false
+            }
+        }
+    });
+}
+
 fn fix_plugins(doc: &mut Table, warnings: &mut Vec<Warning>) {
     let Some(Value::Table(section)) = doc.get_mut(PLUGINS) else {
         return;
@@ -2140,7 +2327,7 @@ client_id = ""
 # "Ctrl+O" = "file.open"  … bütün komut kimlikleri; global = ["Ctrl+Alt+P:playback.playpause"]
 "##;
 
-    const SECTIONS: [&str; 14] = [
+    const SECTIONS: [&str; 15] = [
         "general",
         "display",
         "playback",
@@ -2155,6 +2342,7 @@ client_id = ""
         "discord",
         "shortcuts",
         "plugins",
+        "appearance",
     ];
 
     fn from_text(text: &str) -> LoadResult {
@@ -2190,7 +2378,7 @@ client_id = ""
 
     /// Keys added after README §17.1 by the user-requested phases (Faz 19–48):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 46] = [
+    const BEYOND_README: [(&str, &str); 47] = [
         // Faz 36: the window title, status bar, tray and mini player formats.
         (
             "year_album | folder\n",
@@ -2279,6 +2467,8 @@ client_id = ""
         ("vis_refresh_hz = 30\n", "key_notation = \"standard\"\n"),
         // Faz 46: peak tags from the true peak.
         ("rg_prevent_clipping = true\n", "rg_true_peak_tags = false\n"),
+        // Faz 42: the colour scheme and fonts, none by default (only the header).
+        ("\n[plugins]\n", "\n[appearance]\n"),
     ];
 
     /// The README schema with the later keys in place.
@@ -2289,6 +2479,78 @@ client_id = ""
             s = s.replacen(after, &format!("{after}{line}"), 1);
         }
         s
+    }
+
+    /// Faz 42: `[appearance]` is read key by key: colours as `#RRGGBB` (in
+    /// capitals), in sub-tables or inline; unknown keys and colour names,
+    /// bad colours, values of the wrong type and sizes out of range are
+    /// reported; only non-default keys are written back.
+    #[test]
+    fn appearance_is_read_checked_and_written() {
+        let r = from_text(
+            "[appearance]\n\
+             font_family = \"Calibri\"\n\
+             font_scale = 110\n\
+             playlist_font_size = 10\n\
+             light = { accent = \"#00ff7f\", text = \"#1B1C1F\" }\n\
+             [appearance.dark]\n\
+             panel = \"101010\"\n",
+        );
+        assert!(r.warnings.is_empty(), "{:?}", texts(&r));
+        let a = &r.settings.appearance;
+        assert_eq!(a.font_family, "Calibri");
+        assert_eq!((a.font_scale, a.playlist_font_size), (110, 10));
+        assert_eq!(a.light.get("accent").map(String::as_str), Some("#00FF7F"));
+        assert_eq!(a.dark.get("panel").map(String::as_str), Some("#101010"));
+
+        let r = from_text(
+            "[appearance]\n\
+             font_scale = 300\n\
+             playlist_font_size = 3\n\
+             lyrics_font_family = 5\n\
+             mono_font_family = \"Consolas\"\n\
+             sparkle = true\n\
+             dark = 7\n\
+             [appearance.light]\n\
+             accent = \"#12345\"\n\
+             glow = \"#123456\"\n\
+             text = \"#222222\"\n",
+        );
+        let w = texts(&r);
+        for want in [
+            "appearance.font_scale clamped to 130 (range 90 to 130)",
+            "appearance.playlist_font_size clamped to 7 (range 7 to 16)",
+            "appearance.lyrics_font_family: expected text; default used",
+            "unknown setting appearance.sparkle ignored",
+            "appearance.dark: invalid value ignored",
+            "appearance.light.accent: \"#12345\" is not a #RRGGBB color; ignored",
+            "unknown setting appearance.light.glow ignored",
+        ] {
+            assert!(w.iter().any(|x| x == want), "{want:?} in {w:?}");
+        }
+        assert_eq!(w.len(), 7, "{w:?}");
+        let a = &r.settings.appearance;
+        assert_eq!((a.font_scale, a.playlist_font_size), (130, 7));
+        assert_eq!(a.lyrics_font_family, "");
+        assert_eq!(a.mono_font_family, "Consolas");
+        assert!(a.dark.is_empty());
+        assert_eq!(a.light.len(), 1);
+
+        // Written back: only what differs from the defaults.
+        let text = r.settings.to_text().expect("text");
+        let tail = &text[text.find("[appearance]").expect("section")..];
+        assert_eq!(
+            tail,
+            "[appearance]\nfont_scale = 130\nplaylist_font_size = 7\n\
+             mono_font_family = \"Consolas\"\n\n[appearance.light]\ntext = \"#222222\"\n"
+        );
+        let back = from_text(&text);
+        assert_eq!(back.settings, r.settings);
+        assert!(back.warnings.is_empty() && !back.needs_write);
+        // `font_scale = 100` is the default: not written.
+        let mut s = Settings::default();
+        s.appearance.font_scale = 100;
+        assert!(s.to_text().expect("text").ends_with("\n[appearance]\n"));
     }
 
     /// Faz 45: `[[tagging.quick]]` presets are read with their modes; bad
@@ -3113,6 +3375,13 @@ client_id = ""
                 global: vec!["Ctrl+Alt+P:playback.playpause".to_owned()],
             },
             plugins: demo_plugins(),
+            appearance: AppearanceSettings {
+                font_family: "Calibri".into(),
+                font_scale: 115,
+                playlist_font_size: 11,
+                dark: [("accent".to_owned(), "#FFB74D".to_owned())].into(),
+                ..AppearanceSettings::default()
+            },
         };
 
         s.save(&path).expect("save");
@@ -3142,9 +3411,14 @@ client_id = ""
             "kind = \"peak\"\nfreq_hz = 2950.0\ngain_db = -3.1\nq = 2.25\n",
             "\"Ctrl+O\" = \"file.open\"",
             "global = [\"Ctrl+Alt+P:playback.playpause\"]",
+            "[appearance]\nfont_family = \"Calibri\"\nfont_scale = 115\nplaylist_font_size = 11\n",
+            "[appearance.dark]\naccent = \"#FFB74D\"\n",
         ] {
             assert!(text.contains(line), "{line:?} in\n{text}");
         }
+        // Only what differs from the defaults (Faz 42).
+        assert!(!text.contains("lyrics_font_family"), "{text}");
+        assert!(!text.contains("[appearance.light]"), "{text}");
 
         let r = Settings::load(&path);
         assert_eq!(r.settings, s);
@@ -3156,7 +3430,7 @@ client_id = ""
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("volume_db = -2.9\n"), "{text}");
         assert!(text.contains("[shortcuts]\nglobal = []"), "{text}");
-        assert!(text.ends_with("\n[plugins]\n"), "{text}");
+        assert!(text.ends_with("\n[plugins]\n\n[appearance]\n"), "{text}");
         let r = Settings::load(&path);
         assert_eq!(r.settings, Settings::default());
         assert!(r.warnings.is_empty() && !r.needs_write);

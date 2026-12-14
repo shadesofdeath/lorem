@@ -78,6 +78,13 @@ pub struct Tokens {
     pub checkbox_tick: Color,
     /// Text on hovered menu items (light: same as text).
     pub menu_hover_text: Color,
+    /// Background of every other playlist row; `None` = no stripes (the
+    /// default; Faz 42 colour schemes may set it).
+    pub alt_row: Option<Color>,
+    /// Playlist group header titles (default: `text`).
+    pub group_text: Color,
+    /// The filled part of sliders: seekbar, volume, dialogs (default: `accent`).
+    pub slider_fill: Color,
 }
 
 /// The light theme's accent (teal 700; the dark theme's `#4DB6AC` is teal 300).
@@ -155,6 +162,9 @@ impl Tokens {
             checkbox_border: secondary,
             checkbox_tick: Color::hex(0xFFFFFF),
             menu_hover_text: text,
+            alt_row: None,
+            group_text: text,
+            slider_fill: accent,
         }
     }
 
@@ -220,6 +230,9 @@ impl Tokens {
             checkbox_border: Color::hex(0x909299),
             checkbox_tick: Color::hex(0x1A1B1E),
             menu_hover_text: Color::hex(0xC2C3C7),
+            alt_row: None,
+            group_text: Color::hex(0xC2C3C7),
+            slider_fill: accent,
         }
     }
 

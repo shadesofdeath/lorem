@@ -1,5 +1,6 @@
 //! User interface: theme tokens, layouts, widgets, dialogs and the snapshot renderer.
 
+pub mod appearance;
 pub mod art;
 pub mod draw;
 pub mod fmt;

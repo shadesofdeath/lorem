@@ -308,20 +308,22 @@ impl UiState {
         self.window_focused && self.pane == Pane::List
     }
 
+    /// Playlist row height (96 DPI); a playlist font larger or smaller than
+    /// the interface's 9 pt scales it (Faz 42; unchanged by default).
     pub fn row_h(&self) -> u32 {
-        if self.detailed_rows() {
+        crate::sys::fonts::playlist_row(if self.detailed_rows() {
             layout_b::ROW_H as u32
         } else {
             layout_a::ROW_H as u32
-        }
+        })
     }
 
     pub fn group_h(&self) -> u32 {
-        if self.detailed_rows() {
+        crate::sys::fonts::playlist_row(if self.detailed_rows() {
             layout_b::GROUP_H as u32
         } else {
             layout_a::GROUP_H as u32
-        }
+        })
     }
 
     /// The playlist has layout B's rows: 20 px, 40 px group headers with covers

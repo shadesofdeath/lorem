@@ -20,6 +20,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
+use super::fonts::FontRole;
 use super::window::WindowId;
 use super::{SysError, SysResult};
 use crate::geom::{Color, Rect};
@@ -33,6 +34,8 @@ pub struct Gfx {
     /// Created on first use (images, PNG files): an empty window decodes nothing.
     wic: OnceCell<IWICImagingFactory>,
     fonts: RefCell<HashMap<FontKey, FontEntry>>,
+    /// `sys::fonts::generation()` the cached formats were made for.
+    font_gen: Cell<u64>,
     tnum: IDWriteTypography,
 }
 
@@ -40,22 +43,34 @@ pub struct Gfx {
 struct FontKey {
     size_centi: u32,
     weight: u16,
+    role: FontRole,
 }
 
 struct FontEntry {
     format: IDWriteTextFormat,
 }
 
-/// Font request: size in physical pixels (already scaled) and weight (400/600).
+/// Font request: size in physical pixels (already scaled), weight (400/600)
+/// and what the text is (its family comes from `sys::fonts`, Faz 42).
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Font {
     pub size: f32,
     pub weight: u16,
+    pub role: FontRole,
 }
 
 impl Font {
     pub const fn new(size: f32, weight: u16) -> Font {
-        Font { size, weight }
+        Font {
+            size,
+            weight,
+            role: FontRole::Ui,
+        }
+    }
+
+    /// The same size and weight in the family of `role`.
+    pub const fn with_role(self, role: FontRole) -> Font {
+        Font { role, ..self }
     }
 }
 
@@ -122,6 +137,7 @@ impl Gfx {
                 dwrite,
                 wic: OnceCell::new(),
                 fonts: RefCell::new(HashMap::new()),
+                font_gen: Cell::new(super::fonts::generation()),
                 tnum,
             })
         }
@@ -140,17 +156,26 @@ impl Gfx {
     }
 
     fn format(&self, font: Font) -> SysResult<IDWriteTextFormat> {
+        // Other fonts were chosen (Faz 42): the formats are made again.
+        let gen = super::fonts::generation();
+        if self.font_gen.get() != gen {
+            self.fonts.borrow_mut().clear();
+            self.font_gen.set(gen);
+        }
         let key = FontKey {
             size_centi: (font.size * 100.0).round() as u32,
             weight: font.weight,
+            role: font.role,
         };
         if let Some(e) = self.fonts.borrow().get(&key) {
             return Ok(e.format.clone());
         }
-        // SAFETY: plain DirectWrite object creation with static strings.
+        let family = super::wide(&super::fonts::family(font.role));
+        // SAFETY: plain DirectWrite object creation; `family` is a
+        // NUL-terminated UTF-16 string that outlives the call.
         let format = unsafe {
             let f = self.dwrite.CreateTextFormat(
-                w!("Segoe UI"),
+                windows::core::PCWSTR(family.as_ptr()),
                 None,
                 DWRITE_FONT_WEIGHT(font.weight as i32),
                 DWRITE_FONT_STYLE_NORMAL,

@@ -5,6 +5,7 @@
 use lorem::app::args;
 use lorem::app::commands::Cmd;
 use lorem::app::controller::Controller;
+use lorem::config::settings::AppearanceSettings;
 use lorem::sys::com::ComGuard;
 use lorem::sys::d2d::Gfx;
 use lorem::sys::window::{Mods, MouseButton};
@@ -12,6 +13,8 @@ use lorem::ui::snapshot::{matrix_opts, GOLDEN, MATRIX};
 use std::path::Path;
 
 type Script = fn(&mut Controller, &Gfx);
+/// The appearance a `SCHEMES` entry is drawn with (Faz 42).
+type Scheme = fn() -> AppearanceSettings;
 
 const CTRL: Mods = Mods {
     ctrl: true,
@@ -1195,6 +1198,166 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
     ),
 ];
 
+/// Faz 42: the main window with a colour scheme or other fonts (installed
+/// before the window is built, as at start-up, and taken away after).
+pub const SCHEMES: &[(&str, &str, Scheme)] = &[
+    ("faz42-a-light-paper", "a-light-playing", paper),
+    ("faz42-a-dark-graphite", "a-dark-playing", graphite),
+    ("faz42-b-light-paper", "b-light-playing", paper),
+    ("faz42-b-dark-graphite", "b-dark-playing", graphite),
+    ("faz42-a-light-custom", "a-light-playing", custom),
+    ("faz42-a-dark-custom", "a-dark-playing", custom),
+    ("faz42-b-light-custom", "b-light-playing", custom),
+    ("faz42-b-dark-custom", "b-dark-playing", custom),
+    (
+        "faz42-a-light-high-contrast",
+        "a-light-playing",
+        high_contrast,
+    ),
+    (
+        "faz42-a-dark-high-contrast",
+        "a-dark-playing",
+        high_contrast,
+    ),
+    (
+        "faz42-b-light-high-contrast",
+        "b-light-playing",
+        high_contrast,
+    ),
+    (
+        "faz42-b-dark-high-contrast",
+        "b-dark-playing",
+        high_contrast,
+    ),
+    ("faz42-a-light-fonts-120", "a-light-playing", fonts_120),
+    ("faz42-a-dark-fonts-120", "a-dark-playing", fonts_120),
+    ("faz42-b-light-fonts-120", "b-light-playing", fonts_120),
+    ("faz42-b-dark-fonts-120", "b-dark-playing", fonts_120),
+    ("faz42-a-light-fonts-90", "a-light-playing", fonts_90),
+    (
+        "faz42-b-light-playlist-font",
+        "b-light-playing",
+        playlist_font,
+    ),
+    ("faz42-a-dark-fonts-120-tr", "faz44-base-tr-dark", fonts_120),
+    (
+        "faz42-a-light-fonts-120-scale-1.5",
+        "faz44-base-scale-1.5-light",
+        fonts_120,
+    ),
+    // Preferences drawn in the fonts it chose (the live preview).
+    (
+        "faz42-prefs-fonts-120-shown",
+        "faz42-prefs-colors-light-fontset",
+        fonts_120,
+    ),
+    (
+        "faz42-prefs-tr-130-shown",
+        "faz42-prefs-colors-tr-light",
+        fonts_130,
+    ),
+    (
+        "faz42-prefs-picker-130-shown",
+        "faz42-prefs-colors-dark-picker",
+        fonts_130,
+    ),
+    (
+        "faz42-prefs-formatting-130",
+        "faz42-prefs-display-tree",
+        fonts_130,
+    ),
+];
+
+/// A built-in scheme (`key` ends its locale key) on both themes it has.
+fn preset(key: &str) -> AppearanceSettings {
+    use lorem::ui::appearance::presets;
+    let mut a = AppearanceSettings::default();
+    for dark in [false, true] {
+        if let Some(p) = presets(dark).find(|p| p.key.ends_with(key)) {
+            *a.colors_mut(dark) = p.colors().to_table();
+        }
+    }
+    a
+}
+
+fn paper() -> AppearanceSettings {
+    preset("paper")
+}
+
+fn graphite() -> AppearanceSettings {
+    preset("graphite")
+}
+
+fn high_contrast() -> AppearanceSettings {
+    preset("high_contrast")
+}
+
+/// A scheme of its own on each theme: accent, stripes, playing track, group
+/// headers.
+fn custom() -> AppearanceSettings {
+    let mut a = AppearanceSettings::default();
+    let set = |m: &mut std::collections::BTreeMap<String, String>, pairs: &[(&str, &str)]| {
+        for (k, v) in pairs {
+            m.insert((*k).to_owned(), (*v).to_owned());
+        }
+    };
+    set(
+        &mut a.light,
+        &[
+            ("accent", "#6A1B9A"),
+            ("alt_row", "#F6F3FA"),
+            ("playing", "#AD1457"),
+            ("group_text", "#4A148C"),
+        ],
+    );
+    set(
+        &mut a.dark,
+        &[
+            ("accent", "#F48FB1"),
+            ("alt_row", "#1F2023"),
+            ("playing", "#FFB74D"),
+            ("group_text", "#F8BBD0"),
+        ],
+    );
+    a
+}
+
+/// Georgia at 120 %, Consolas for format strings.
+fn fonts_120() -> AppearanceSettings {
+    AppearanceSettings {
+        font_family: "Georgia".into(),
+        font_scale: 120,
+        mono_font_family: "Consolas".into(),
+        ..AppearanceSettings::default()
+    }
+}
+
+/// The largest size, 130 %, in the interface's own font.
+fn fonts_130() -> AppearanceSettings {
+    AppearanceSettings {
+        font_scale: 130,
+        mono_font_family: "Consolas".into(),
+        ..AppearanceSettings::default()
+    }
+}
+
+/// The smallest size: 90 %.
+fn fonts_90() -> AppearanceSettings {
+    AppearanceSettings {
+        font_scale: 90,
+        ..AppearanceSettings::default()
+    }
+}
+
+/// Only the playlist: Calibri, 11 pt (taller rows).
+fn playlist_font() -> AppearanceSettings {
+    AppearanceSettings {
+        playlist_font_family: "Calibri".into(),
+        playlist_font_size: 11,
+        ..AppearanceSettings::default()
+    }
+}
+
 pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
     let dir = rest
         .first()
@@ -1260,6 +1423,29 @@ pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
             let mut ctl = lorem::ui::snapshot::controller(&gfx, &opts);
             script(&mut ctl, &gfx);
             let target = lorem::ui::snapshot::render_controller(&gfx, &mut ctl);
+            lorem::i18n::set_lang(lorem::i18n::Lang::En);
+            let target = target.map_err(|e| e.to_string())?;
+            target.save_png(&gfx, &out).map_err(|e| e.to_string())?;
+            n += 1;
+        }
+        for (name, base, scheme) in SCHEMES {
+            if !filter.is_empty() && !name.contains(filter.as_str()) {
+                continue;
+            }
+            let out = dir.join(format!("{name}.png"));
+            let opts = matrix_opts(base, &out).ok_or_else(|| format!("{name}: no base {base}"))?;
+            let tr = opts
+                .lang
+                .as_deref()
+                .is_some_and(|l| l.eq_ignore_ascii_case("tr"));
+            lorem::i18n::set_lang(if tr {
+                lorem::i18n::Lang::Tr
+            } else {
+                lorem::i18n::Lang::En
+            });
+            lorem::ui::appearance::install(&scheme());
+            let target = lorem::ui::snapshot::render(&gfx, &opts);
+            lorem::ui::appearance::install(&AppearanceSettings::default());
             lorem::i18n::set_lang(lorem::i18n::Lang::En);
             let target = target.map_err(|e| e.to_string())?;
             target.save_png(&gfx, &out).map_err(|e| e.to_string())?;

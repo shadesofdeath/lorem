@@ -31,6 +31,7 @@ pub mod lyrics_search;
 pub mod organize;
 pub mod peq;
 pub mod prefs;
+pub mod prefs_colors;
 pub mod prefs_form;
 pub mod prefs_integrations;
 pub mod prefs_pages;
@@ -293,6 +294,13 @@ pub enum PrefsCmd {
     Vst3SystemFolder(bool),
     Vst3Scan,
     Vst3Unblock(String),
+    /// Display › Colors and Fonts (Faz 42): the edited appearance changed;
+    /// every window shows it at once (`PrefsWindow::appearance`), Cancel
+    /// takes the saved one back.
+    PreviewAppearance,
+    /// Colors and Fonts › Import… / Export… a colour scheme (`.toml`).
+    ImportScheme,
+    ExportScheme,
 }
 
 /// The Radio browser's left list (§14.2).

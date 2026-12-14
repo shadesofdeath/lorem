@@ -222,7 +222,7 @@ pub fn edit_inner(r: Rect) -> Rect {
 /// centred vertically (a single-line EDIT draws its text at the top).
 pub fn edit_child_rect(frame: Rect, scale: f32) -> Rect {
     let inner = edit_inner(frame);
-    let font_px = (crate::ui::draw::BASE_PX * scale).round() as i32;
+    let font_px = crate::sys::fonts::ui_px((crate::ui::draw::BASE_PX * scale).round() as i32);
     let h = ((font_px as f32 * 1.4).round() as i32 + 2).min(inner.h);
     let pad = crate::geom::px(4, scale);
     Rect::new(
@@ -236,7 +236,7 @@ pub fn edit_child_rect(frame: Rect, scale: f32) -> Rect {
 /// A one-line native EDIT centred vertically in `area`, full width (the
 /// layout B search box, where the magnifier sets the left edge).
 pub fn edit_line_rect(area: Rect, scale: f32) -> Rect {
-    let font_px = (crate::ui::draw::BASE_PX * scale).round() as i32;
+    let font_px = crate::sys::fonts::ui_px((crate::ui::draw::BASE_PX * scale).round() as i32);
     let h = ((font_px as f32 * 1.4).round() as i32 + 2).min(area.h);
     Rect::new(area.x, area.y + (area.h - h) / 2, area.w, h)
 }
@@ -295,7 +295,7 @@ pub fn draw_slider_band(
         cx.fill_pill(r, color);
     }
     if !disabled && !p.fill.is_empty() {
-        cx.fill_pill(p.fill, t.accent);
+        cx.fill_pill(p.fill, t.slider_fill);
     }
     if disabled && look.hide_disabled_thumb {
         return;

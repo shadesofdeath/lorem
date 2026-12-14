@@ -2301,6 +2301,96 @@ pub const MATRIX: &[(&str, &str)] = &[
         "a-light-menu-tagging-external-tr",
         "--layout a --theme light --lang tr --state playing --external-tags --select 0 --menu menubar:Library --hover 240,246",
     ),
+    // Faz 42: Display › Colors and Fonts (the main window with schemes and
+    // fonts: `cargo xtask snapshots`' SCHEMES).
+    (
+        "faz42-prefs-colors-light",
+        "--theme light --dialog preferences:colors-and-fonts",
+    ),
+    (
+        "faz42-prefs-colors-dark",
+        "--theme dark --dialog preferences:colors-and-fonts",
+    ),
+    (
+        "faz42-prefs-colors-tr-light",
+        "--theme light --lang tr --dialog preferences:colors-and-fonts",
+    ),
+    (
+        "faz42-prefs-colors-tr-dark",
+        "--theme dark --lang tr --dialog preferences:colors-and-fonts:custom",
+    ),
+    (
+        "faz42-prefs-colors-150",
+        "--theme light --scale 1.5 --dialog preferences:colors-and-fonts:custom",
+    ),
+    (
+        "faz42-prefs-colors-150-dark-picker",
+        "--theme dark --scale 1.5 --dialog preferences:colors-and-fonts:picker",
+    ),
+    (
+        "faz42-prefs-colors-light-custom",
+        "--theme light --dialog preferences:colors-and-fonts:custom",
+    ),
+    (
+        "faz42-prefs-colors-dark-custom",
+        "--theme dark --dialog preferences:colors-and-fonts:custom",
+    ),
+    (
+        "faz42-prefs-colors-light-editing-dark",
+        "--theme light --dialog preferences:colors-and-fonts:dark-graphite",
+    ),
+    (
+        "faz42-prefs-colors-light-picker",
+        "--theme light --dialog preferences:colors-and-fonts:custom-picker",
+    ),
+    (
+        "faz42-prefs-colors-dark-picker",
+        "--theme dark --dialog preferences:colors-and-fonts:picker",
+    ),
+    (
+        "faz42-prefs-colors-tr-picker",
+        "--theme light --lang tr --dialog preferences:colors-and-fonts:picker",
+    ),
+    (
+        "faz42-prefs-colors-light-fonts",
+        "--theme light --dialog preferences:colors-and-fonts:fonts",
+    ),
+    (
+        "faz42-prefs-colors-dark-fonts",
+        "--theme dark --dialog preferences:colors-and-fonts:fontset-fonts",
+    ),
+    (
+        "faz42-prefs-colors-light-scheme-list",
+        "--theme light --dialog preferences:colors-and-fonts:scheme",
+    ),
+    (
+        "faz42-prefs-colors-light-fontset",
+        "--theme light --dialog preferences:colors-and-fonts:fontset",
+    ),
+    (
+        "faz42-prefs-colors-light-hc",
+        "--theme light --dialog preferences:colors-and-fonts:hc",
+    ),
+    (
+        "faz42-prefs-colors-dark-hc",
+        "--theme dark --dialog preferences:colors-and-fonts:hc",
+    ),
+    (
+        "faz42-prefs-colors-light-paper",
+        "--theme light --dialog preferences:colors-and-fonts:paper",
+    ),
+    (
+        "faz42-prefs-colors-light-contrast",
+        "--theme light --dialog preferences:colors-and-fonts:contrast",
+    ),
+    (
+        "faz42-prefs-colors-dark-contrast-tr",
+        "--theme dark --lang tr --dialog preferences:colors-and-fonts:contrast",
+    ),
+    (
+        "faz42-prefs-display-tree",
+        "--theme light --dialog preferences:formatting",
+    ),
 ];
 
 /// Snapshots kept as golden images in `tests/golden/` (§20.3).
