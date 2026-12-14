@@ -57,6 +57,11 @@ pub enum Reapply {
     Audio,
     /// The engine's DSP settings: `[dsp]`, `playback.speed`, `playback.fade_ms`.
     Dsp,
+    /// `playback.stop_on_error`, `playback.intro_scan_s` (Faz 43): the model's
+    /// stop on error and intro scan length.
+    PlaybackModes,
+    /// `playback.keep_display_awake` (Faz 43): the display request follows.
+    KeepAwake,
     /// `[dsp]`: open Equalizer, Parametric EQ and DSP Manager windows show the
     /// new values.
     Equalizer,
@@ -131,6 +136,14 @@ pub fn reapply(old: &Settings, new: &Settings) -> Vec<Reapply> {
         (
             old.dsp != new.dsp || p.speed != q.speed || p.fade_ms != q.fade_ms,
             Reapply::Dsp,
+        ),
+        (
+            p.stop_on_error != q.stop_on_error || p.intro_scan_s != q.intro_scan_s,
+            Reapply::PlaybackModes,
+        ),
+        (
+            p.keep_display_awake != q.keep_display_awake,
+            Reapply::KeepAwake,
         ),
         (old.dsp != new.dsp, Reapply::Equalizer),
         (old.output != new.output, Reapply::Output),
@@ -373,6 +386,21 @@ mod tests {
             &[Reapply::Speed, Reapply::Dsp],
         ),
         ("playback.resume", |s| s.playback.resume = false, &[]),
+        (
+            "playback.stop_on_error",
+            |s| s.playback.stop_on_error = true,
+            &[Reapply::PlaybackModes],
+        ),
+        (
+            "playback.intro_scan_s",
+            |s| s.playback.intro_scan_s = crate::config::settings::IntroScan::S30,
+            &[Reapply::PlaybackModes],
+        ),
+        (
+            "playback.keep_display_awake",
+            |s| s.playback.keep_display_awake = true,
+            &[Reapply::KeepAwake],
+        ),
         (
             "output.device",
             |s| s.output.device = "{0.0.0.00000000}.{x}".into(),

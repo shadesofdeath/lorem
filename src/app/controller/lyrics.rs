@@ -340,7 +340,7 @@ impl Controller {
         }
         let delta = ms as i64 - n.position_ms as i64;
         if crate::app::playback::seek_by(&mut self.m, delta) {
-            self.player.seek(&self.m, (self.clock)());
+            self.player.seek(&mut self.m, (self.clock)());
             self.dirty(self.f.toolbar.seek);
             self.dirty_status();
             // The wheel's hold ends: the clicked line becomes the active one.

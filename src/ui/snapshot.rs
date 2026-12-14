@@ -1935,6 +1935,28 @@ pub const MATRIX: &[(&str, &str)] = &[
         "c-dark-vis-menu-scope-tr",
         "--layout c --theme dark --lang tr --state playing --custom spectrum,peak_meter,spectrogram,oscilloscope --menu context@1130,500",
     ),
+    // Faz 43: bases of the playback extras scripts (A-B loop, stop modes,
+    // intro scan) in Turkish and at 1.5, and the Playback page with its rows.
+    (
+        "a-light-extras-tr",
+        "--layout a --theme light --state playing --lang tr",
+    ),
+    (
+        "a-dark-extras-tr",
+        "--layout a --theme dark --state playing --lang tr",
+    ),
+    (
+        "a-light-extras-scale-1.5",
+        "--layout a --theme light --state playing --scale 1.5",
+    ),
+    (
+        "dialog-preferences-playback-extras-tr",
+        "--theme light --lang tr --dialog preferences:Playback",
+    ),
+    (
+        "dialog-preferences-playback-extras-150",
+        "--theme dark --scale 1.5 --dialog preferences:Playback",
+    ),
 ];
 
 /// Snapshots kept as golden images in `tests/golden/` (§20.3).

@@ -277,9 +277,23 @@ pub fn draw_slider(cx: &Ctx, hit: Rect, frac: f32, look: SliderLook) {
 /// `slider.thumb.border`) carrying an accent dot of 8 px, 10 px on hover and
 /// 6 px while dragged (`accent`, `accent.hover`, `accent.pressed`).
 pub fn draw_slider_parts(cx: &Ctx, p: &SliderParts, look: SliderLook) {
+    draw_slider_band(cx, p, look, None);
+}
+
+/// [`draw_slider_parts`] with a `band` (a pill and its colour) drawn over the
+/// track and under the fill: the seekbar's A-B loop span (Faz 43).
+pub fn draw_slider_band(
+    cx: &Ctx,
+    p: &SliderParts,
+    look: SliderLook,
+    band: Option<(Rect, crate::geom::Color)>,
+) {
     let t = cx.t;
     let disabled = look.thumb == ThumbState::Disabled;
     cx.fill_pill(p.track, t.slider_track);
+    if let Some((r, color)) = band.filter(|_| !disabled) {
+        cx.fill_pill(r, color);
+    }
     if !disabled && !p.fill.is_empty() {
         cx.fill_pill(p.fill, t.accent);
     }

@@ -147,6 +147,8 @@ impl Gui {
                 Reapply::Language => self.apply_language(),
                 // Hooks, plugin processes and the menus' custom commands.
                 Reapply::Plugins => self.plugins_reloaded(old),
+                // Faz 43: the display request follows the new setting.
+                Reapply::KeepAwake => self.sync_display_awake(),
                 // The controller took these.
                 Reapply::Theme
                 | Reapply::Layout
@@ -160,6 +162,7 @@ impl Gui {
                 | Reapply::Volume
                 | Reapply::Speed
                 | Reapply::Audio
+                | Reapply::PlaybackModes
                 | Reapply::Lyrics => {}
             }
         }

@@ -159,7 +159,7 @@ pub fn seek_to(ctl: &mut Controller, ms: u64) -> bool {
     if !playback::seek_by(&mut ctl.m, delta) {
         return false;
     }
-    ctl.player.seek(&ctl.m, (ctl.clock)());
+    ctl.player.seek(&mut ctl.m, (ctl.clock)());
     // The seek bar and the status bar show the position.
     let seek = ctl.f.toolbar.seek;
     if !seek.is_empty() {

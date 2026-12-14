@@ -27,6 +27,7 @@ pub mod model;
 pub mod organizer;
 pub mod playback;
 pub mod player;
+pub mod playmodes;
 pub mod plugins;
 pub mod positions;
 pub mod presence;

@@ -148,6 +148,8 @@ pub struct Model {
     pub durations: DurationCache,
     /// Window title, status bar, tray tooltip and mini player formats (Faz 36).
     pub formats: crate::ui::formats::DisplayFormats,
+    /// A-B loop, stop modes and intro scan (Faz 43).
+    pub extras: super::playmodes::Extras,
 }
 
 /// Cache of one [`Model::playlist_duration`] result.
@@ -263,6 +265,7 @@ impl Model {
             starts: 0,
             durations: DurationCache::default(),
             formats: crate::ui::formats::DisplayFormats::default(),
+            extras: super::playmodes::Extras::default(),
         };
         if status != PlayStatus::Stopped {
             if let Some(info) = m.store.get(d.playing).cloned() {

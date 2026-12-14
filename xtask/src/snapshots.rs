@@ -515,6 +515,133 @@ fn volume_drag(c: &mut Controller, g: &Gfx) {
 }
 
 /// (file name, matrix entry it starts from, script).
+/// Faz 43: the playing demo track at `ms`.
+fn at_ms(c: &mut Controller, ms: u64) {
+    if let Some(n) = c.m.now.as_mut() {
+        n.position_ms = ms;
+    }
+}
+
+/// Faz 43: an A-B loop of the playing track (A alone without `b`), the
+/// position inside it.
+fn ab_loop(c: &mut Controller, a_ms: u64, b_ms: Option<u64>) {
+    c.m.extras.ab = Some(lorem::app::playmodes::AbLoop {
+        play: c.m.starts,
+        a_ms,
+        b_ms,
+    });
+    at_ms(c, a_ms + 23_000);
+}
+
+/// Faz 43: Playback ▸ the submenu labelled `key` open (hovered, after the
+/// hover delay) with its item `item` hot.
+fn playback_sub(c: &mut Controller, g: &Gfx, key: &'static str, item: usize, keyboard: bool) {
+    c.open_menubar(g, 3, keyboard);
+    let label = lorem::i18n::text(key);
+    let r = c
+        .menu
+        .as_ref()
+        .and_then(|m| {
+            let lv = m.stack.levels.first()?;
+            let i = lv.menu.items.iter().position(|it| it.label == label)?;
+            lv.layout.items.get(i).copied()
+        })
+        .unwrap_or_default();
+    c.mouse_move(g, r.x + 40, r.y + r.h / 2, Mods::NONE);
+    c.timer(g, lorem::app::controller::TIMER_MENU);
+    let r = c
+        .menu
+        .as_ref()
+        .and_then(|m| m.stack.levels.get(1))
+        .and_then(|l| l.layout.items.get(item))
+        .copied()
+        .unwrap_or_default();
+    c.mouse_move(g, r.x + 40, r.y + r.h / 2, Mods::NONE);
+}
+
+fn ab_slider(c: &mut Controller, g: &Gfx) {
+    ab_loop(c, 60_000, Some(150_000));
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+fn ab_only_a(c: &mut Controller, g: &Gfx) {
+    ab_loop(c, 60_000, None);
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+/// The loop set through the commands: the status bar's message.
+fn ab_message(c: &mut Controller, g: &Gfx) {
+    at_ms(c, 60_000);
+    c.exec(g, Cmd::AbSetA);
+    at_ms(c, 150_000);
+    c.exec(g, Cmd::AbSetB);
+    at_ms(c, 83_000);
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+/// The loop near the track's ends (edge case: A at 0, B at the end).
+fn ab_whole(c: &mut Controller, g: &Gfx) {
+    let d = c.m.now.as_ref().map(|n| n.duration_ms).unwrap_or(0);
+    ab_loop(c, 0, Some(d));
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+fn intro_on(c: &mut Controller, g: &Gfx) {
+    c.m.extras.intro_scan = true;
+    at_ms(c, 6_000);
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+fn menu_stop_after(c: &mut Controller, g: &Gfx) {
+    lorem::app::playmodes::toggle_stop(&mut c.m, lorem::app::playmodes::StopMode::Album);
+    c.m.extras.stop_on_error = true;
+    playback_sub(c, g, "menu.playback.stop_after", 1, false);
+}
+
+fn menu_stop_after_keys(c: &mut Controller, g: &Gfx) {
+    c.m.queue = vec![(0, 9)];
+    lorem::app::playmodes::toggle_stop(&mut c.m, lorem::app::playmodes::StopMode::Queue);
+    playback_sub(c, g, "menu.playback.stop_after", 2, true);
+}
+
+fn menu_ab(c: &mut Controller, g: &Gfx) {
+    ab_loop(c, 60_000, Some(150_000));
+    playback_sub(c, g, "menu.playback.ab_loop", 2, false);
+}
+
+fn menu_ab_keys(c: &mut Controller, g: &Gfx) {
+    ab_loop(c, 60_000, None);
+    playback_sub(c, g, "menu.playback.ab_loop", 1, true);
+}
+
+/// Edge case: a DoP track — the A-B items are unavailable.
+fn menu_ab_dop(c: &mut Controller, g: &Gfx) {
+    c.m.dsd = Some(lorem::audio::dop::DsdPath {
+        token: 1,
+        dsd_rate: 2_822_400,
+        channels: 2,
+        dop: true,
+        rate: 176_400,
+        fallback: None,
+    });
+    playback_sub(c, g, "menu.playback.ab_loop", 0, false);
+}
+
+/// Edge case: stopped — the A-B items are unavailable.
+fn menu_ab_stopped(c: &mut Controller, g: &Gfx) {
+    playback_sub(c, g, "menu.playback.ab_loop", 0, false);
+}
+
+fn menu_seek(c: &mut Controller, g: &Gfx) {
+    c.m.extras.intro_scan = true;
+    at_ms(c, 6_000);
+    playback_sub(c, g, "menu.playback.seek", 3, false);
+}
+
+fn menu_seek_keys(c: &mut Controller, g: &Gfx) {
+    playback_sub(c, g, "menu.playback.seek", 3, true);
+}
+
 pub const SCRIPTS: &[(&str, &str, Script)] = &[
     (
         "a-light-script-ctrl-shift",
@@ -673,6 +800,69 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
         "c-dark-script-filter-composer",
         "c-dark-playing",
         filter_composer,
+    ),
+    // Faz 43: the A-B loop on the seekbar and in the status bar, intro scan,
+    // and Playback › Stop after / A-B loop / Seek.
+    ("a-light-extras-ab-slider", "a-light-playing", ab_slider),
+    ("a-dark-extras-ab-slider", "a-dark-playing", ab_slider),
+    ("a-light-extras-ab-only-a", "a-light-playing", ab_only_a),
+    ("a-dark-extras-ab-message", "a-dark-playing", ab_message),
+    ("a-light-extras-ab-whole", "a-light-playing", ab_whole),
+    (
+        "a-light-extras-ab-slider-scale-1.5",
+        "a-light-extras-scale-1.5",
+        ab_slider,
+    ),
+    ("a-light-extras-ab-waveform", "a-light-waveform", ab_slider),
+    ("a-dark-extras-ab-waveform", "a-dark-waveform", ab_slider),
+    (
+        "a-light-extras-ab-waveform-scale-1.5",
+        "a-light-waveform-scale-1.5",
+        ab_slider,
+    ),
+    ("b-dark-extras-ab-slider", "b-dark-playing", ab_slider),
+    ("a-dark-extras-ab-tr", "a-dark-extras-tr", ab_slider),
+    ("a-light-extras-intro", "a-light-playing", intro_on),
+    ("a-light-extras-intro-tr", "a-light-extras-tr", intro_on),
+    (
+        "a-light-extras-menu-stop-after",
+        "a-light-playing",
+        menu_stop_after,
+    ),
+    (
+        "a-dark-extras-menu-stop-after",
+        "a-dark-playing",
+        menu_stop_after_keys,
+    ),
+    (
+        "a-light-extras-menu-stop-after-tr",
+        "a-light-extras-tr",
+        menu_stop_after_keys,
+    ),
+    (
+        "a-dark-extras-menu-stop-after-tr",
+        "a-dark-extras-tr",
+        menu_stop_after,
+    ),
+    ("a-dark-extras-menu-ab", "a-dark-playing", menu_ab),
+    ("a-light-extras-menu-ab", "a-light-playing", menu_ab_keys),
+    (
+        "a-light-extras-menu-ab-tr",
+        "a-light-extras-tr",
+        menu_ab_keys,
+    ),
+    ("a-dark-extras-menu-ab-tr", "a-dark-extras-tr", menu_ab),
+    ("a-light-extras-menu-ab-dop", "a-light-playing", menu_ab_dop),
+    (
+        "a-light-extras-menu-ab-stopped",
+        "a-light-stopped",
+        menu_ab_stopped,
+    ),
+    ("a-light-extras-menu-seek", "a-light-playing", menu_seek),
+    (
+        "a-dark-extras-menu-seek-tr",
+        "a-dark-extras-tr",
+        menu_seek_keys,
     ),
 ];
 

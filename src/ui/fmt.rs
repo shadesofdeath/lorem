@@ -61,12 +61,20 @@ pub fn window_title(m: &Model) -> String {
 /// Left status bar text (§6.3, `display.status_bar`): `FLAC | 1411 kbps |
 /// 44100 Hz | stereo | 1:23 / 4:56` by default. The fields and their format
 /// are the same in every language (§18); only "Stopped." and "(paused)" are
-/// translated.
+/// translated. A running A-B loop or intro scan (Faz 43) follows whatever the
+/// format gives.
 pub fn status_left(m: &Model) -> String {
     if !is_active(m) {
         return crate::t!("status.stopped").to_string();
     }
-    m.formats.eval(FormatKind::StatusBar, &Fields::of(m))
+    let mut s = m.formats.eval(FormatKind::StatusBar, &Fields::of(m));
+    for mark in crate::app::playmodes::status_marks(m) {
+        if !s.is_empty() {
+            s.push_str(" | ");
+        }
+        s.push_str(mark);
+    }
+    s
 }
 
 /// Right status bar text (`display.status_bar_right`): `46 tracks | 3:37:23`
@@ -122,5 +130,27 @@ mod tests {
         assert_eq!(window_title(&s), "Lorem");
         assert_eq!(format_count(150000), "150,000");
         assert_eq!(format_count(999), "999");
+    }
+
+    /// Faz 43: the A-B loop and intro scan show at the end while they run.
+    #[test]
+    fn playback_modes_in_the_status_bar() {
+        let mut m = Model::demo(PlayStatus::Paused);
+        m.extras.ab = Some(crate::app::playmodes::AbLoop {
+            play: m.starts,
+            a_ms: 60_000,
+            b_ms: Some(90_000),
+        });
+        m.extras.intro_scan = true;
+        m.speed = 1.5;
+        assert!(
+            status_left(&m).ends_with("1:23 / 4:56 (paused) | 1.50\u{00D7} | A-B | Intro scan"),
+            "{}",
+            status_left(&m)
+        );
+        crate::app::playmodes::clear_ab(&mut m);
+        assert!(status_left(&m).ends_with("\u{00D7} | Intro scan"));
+        crate::app::playback::stop(&mut m);
+        assert_eq!(status_left(&m), "Stopped.");
     }
 }

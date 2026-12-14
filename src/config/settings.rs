@@ -233,6 +233,54 @@ impl From<VisRefresh> for u32 {
     }
 }
 
+/// `playback.intro_scan_s` (Faz 43): how much of each track intro scan plays,
+/// 5, 10, 15 or 30 seconds (any other number is an invalid value).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub enum IntroScan {
+    S5,
+    #[default]
+    S10,
+    S15,
+    S30,
+}
+
+impl IntroScan {
+    pub const ALL: &'static [IntroScan] = &[
+        IntroScan::S5,
+        IntroScan::S10,
+        IntroScan::S15,
+        IntroScan::S30,
+    ];
+
+    pub fn secs(self) -> u32 {
+        match self {
+            IntroScan::S5 => 5,
+            IntroScan::S10 => 10,
+            IntroScan::S15 => 15,
+            IntroScan::S30 => 30,
+        }
+    }
+}
+
+impl TryFrom<u32> for IntroScan {
+    type Error = String;
+
+    fn try_from(s: u32) -> Result<IntroScan, String> {
+        IntroScan::ALL
+            .iter()
+            .copied()
+            .find(|i| i.secs() == s)
+            .ok_or_else(|| format!("{s}: 5, 10, 15 or 30"))
+    }
+}
+
+impl From<IntroScan> for u32 {
+    fn from(i: IntroScan) -> u32 {
+        i.secs()
+    }
+}
+
 config_enum! {
     /// `display.tree_view`: grouping of the library tree (layout B).
     pub enum TreeView {
@@ -405,6 +453,13 @@ pub struct PlaybackSettings {
     pub speed: f32,
     /// Reopen the last track, paused, on startup (`state.toml` `[resume]`).
     pub resume: bool,
+    /// Stop when a track cannot be opened instead of skipping it (Faz 43;
+    /// Playback › Stop after › Stop on error).
+    pub stop_on_error: bool,
+    /// Intro scan: the seconds of each track it plays (Faz 43).
+    pub intro_scan_s: IntroScan,
+    /// Keep the display on while playing (Faz 43).
+    pub keep_display_awake: bool,
 }
 
 impl Default for PlaybackSettings {
@@ -421,6 +476,9 @@ impl Default for PlaybackSettings {
             fade_ms: 150,
             speed: 1.0,
             resume: true,
+            stop_on_error: false,
+            intro_scan_s: IntroScan::S10,
+            keep_display_awake: false,
         }
     }
 }
@@ -1832,9 +1890,9 @@ client_id = ""
         assert_eq!(r.needs_write, !BEYOND_README.is_empty());
     }
 
-    /// Keys added after README §17.1 by the user-requested phases (Faz 19–36):
+    /// Keys added after README §17.1 by the user-requested phases (Faz 19–43):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 26] = [
+    const BEYOND_README: [(&str, &str); 29] = [
         // Faz 36: the window title, status bar, tray and mini player formats.
         (
             "year_album | folder\n",
@@ -1896,6 +1954,10 @@ client_id = ""
             "tree_view = \"artist_album\"   # artist_album | genre_artist_album | year_album | folder\n",
             "vis_refresh_hz = 30\n",
         ),
+        // Faz 43: stop on error, intro scan, keeping the display on.
+        ("resume = true\n", "stop_on_error = false\n"),
+        ("stop_on_error = false\n", "intro_scan_s = 10\n"),
+        ("intro_scan_s = 10\n", "keep_display_awake = false\n"),
     ];
 
     /// The README schema with the later keys in place.
@@ -1930,6 +1992,46 @@ client_id = ""
         assert!(text.contains("vis_refresh_hz = 30"), "{text}");
         assert_eq!(VisRefresh::try_from(60), Ok(VisRefresh::Hz60));
         assert_eq!(u32::from(VisRefresh::Hz60), 60);
+    }
+
+    /// Faz 43: `playback.intro_scan_s` takes 5, 10, 15 or 30; anything else is
+    /// an invalid value and the default (10) stays. The two switches are read
+    /// like every other one.
+    #[test]
+    fn playback_extras_are_read_and_checked() {
+        let r = from_text(
+            "[playback]\nintro_scan_s = 30\nstop_on_error = true\nkeep_display_awake = true\n",
+        );
+        assert_eq!(r.settings.playback.intro_scan_s, IntroScan::S30);
+        assert!(r.settings.playback.stop_on_error);
+        assert!(r.settings.playback.keep_display_awake);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        for bad in ["20", "0", "-5", "\"10\"", "10.0"] {
+            let r = from_text(&format!("[playback]\nintro_scan_s = {bad}\n"));
+            assert_eq!(r.settings.playback.intro_scan_s, IntroScan::S10, "{bad}");
+            assert!(
+                texts(&r)
+                    .iter()
+                    .any(|w| w.contains("playback.intro_scan_s")),
+                "{bad}: {:?}",
+                texts(&r)
+            );
+        }
+        let r = from_text("[playback]\nstop_on_error = \"yes\"\nkeep_display_awake = 1\n");
+        assert!(!r.settings.playback.stop_on_error);
+        assert!(!r.settings.playback.keep_display_awake);
+        assert!(has_warning(&r, "playback.stop_on_error", "true or false"));
+        assert!(has_warning(
+            &r,
+            "playback.keep_display_awake",
+            "true or false"
+        ));
+        let text = toml::to_string(&Settings::default()).expect("serialize");
+        assert!(text.contains("intro_scan_s = 10"), "{text}");
+        assert!(text.contains("stop_on_error = false"), "{text}");
+        assert!(text.contains("keep_display_awake = false"), "{text}");
+        assert_eq!(IntroScan::try_from(15), Ok(IntroScan::S15));
+        assert_eq!(u32::from(IntroScan::S5), 5);
     }
 
     #[test]
@@ -2339,6 +2441,9 @@ client_id = ""
                 fade_ms: 300,
                 speed: 1.25,
                 resume: false,
+                stop_on_error: true,
+                intro_scan_s: IntroScan::S5,
+                keep_display_awake: true,
             },
             output: OutputSettings {
                 device: "{0.0.0.00000000}.{9a2c-41}".to_owned(),

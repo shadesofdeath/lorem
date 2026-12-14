@@ -35,6 +35,12 @@
 //! run starts, and otherwise passes the samples through until the kernel arrives
 //! (`Cmd::KernelReady`), then fades it in. The convolver adds no latency.
 //!
+//! A-B loop (Faz 43): [`Backend::set_loop`] makes the decode thread go back from B to
+//! A of the playing track in the decoder path, so the loop runs through the whole
+//! chain (CUE region, ReplayGain, DSP, speed, resampler) like the music it repeats:
+//! each pass is exactly B − A source frames, and the seam is a short crossfade of the
+//! frames after B into the frames from A, so the jump does not click.
+//!
 //! DSD (Faz 27): a DSD file is converted to PCM ([`DsdOutput::Pcm`], the default) or,
 //! with [`DsdOutput::Dop`] on an exclusive-mode output whose device takes the DoP rate,
 //! sent as DoP: a [`DopDecoder`] delivers payload samples, the run only copies them (no
@@ -66,7 +72,7 @@ use super::tap::{Tap, TapOutput};
 use crate::sys::com::ComGuard;
 use crate::sys::sync::Event as WakeEvent;
 use std::collections::VecDeque;
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -242,6 +248,11 @@ pub trait Backend {
     fn tap(&self) -> Option<Arc<Tap>> {
         None
     }
+    /// A-B loop of the playing track `token` (Faz 43): `Some((a_ms, b_ms))`, from
+    /// the start of the track (its CUE region), repeats A..B without a gap until
+    /// `None` ends it; a new track never inherits it. Spans shorter than
+    /// [`MIN_LOOP_MS`] and DoP tracks are ignored.
+    fn set_loop(&mut self, _token: u64, _span: Option<(u64, u64)>) {}
 }
 
 pub type Notifier = Arc<dyn Fn() + Send + Sync>;
@@ -264,6 +275,11 @@ const FILL_MS: u64 = 300;
 pub const DEVICE_MISSING: &str = "Output device not found: using the default device";
 /// DSD paths kept for [`Backend::dsd_path`].
 const DSD_PATHS: usize = 16;
+/// The shortest A-B loop the engine plays (Faz 43).
+pub const MIN_LOOP_MS: u64 = 100;
+/// Length of the crossfade at the A-B loop's seam (shorter for loops under 40 ms ×
+/// 4): long enough not to click, short enough to keep A and B sharp.
+pub const LOOP_XFADE_MS: u64 = 10;
 
 struct Shared {
     paused: AtomicBool,
@@ -429,6 +445,10 @@ enum Cmd {
     KernelReady,
     Output(OutputKind),
     DsdOutput(DsdOutput),
+    Loop {
+        token: u64,
+        span: Option<(u64, u64)>,
+    },
     Shutdown,
 }
 
@@ -696,6 +716,10 @@ impl Backend for Engine {
     fn tap(&self) -> Option<Arc<Tap>> {
         Some(Arc::clone(&self.shared.tap))
     }
+
+    fn set_loop(&mut self, token: u64, span: Option<(u64, u64)>) {
+        let _ = self.tx.send(Cmd::Loop { token, span });
+    }
 }
 
 // ---- prefetch thread ----------------------------------------------------------
@@ -757,6 +781,21 @@ struct Stream {
     eof: bool,
     /// A DSD file: how it plays.
     dsd: Option<DsdPlan>,
+    /// The A-B loop (Faz 43).
+    ab: Option<AbSpan>,
+}
+
+/// An A-B loop in source frames (Faz 43).
+#[derive(Copy, Clone, Debug)]
+struct AbSpan {
+    /// File time of A: where the decoder seeks to.
+    a_ms: u64,
+    /// The loop's first frame.
+    a: u64,
+    /// The frame after its last one: the decoder goes back to A here.
+    b: u64,
+    /// Frames of the seam's crossfade.
+    overlap: usize,
 }
 
 impl Stream {
@@ -777,6 +816,7 @@ impl Stream {
             end_frame,
             eof: false,
             dsd,
+            ab: None,
         }
     }
 
@@ -999,6 +1039,22 @@ struct Bufs {
     input: Vec<f32>,
     mapped: Vec<f32>,
     stretched: Vec<f32>,
+    /// The frames after B at an A-B loop's seam.
+    tail: Vec<f32>,
+}
+
+/// Reads up to `out.len() / ch` frames with as many reads as it takes; the frames
+/// read (fewer at the end of the stream or after an error).
+fn read_frames(dec: &mut dyn Decoder, out: &mut [f32], ch: usize) -> usize {
+    let want = out.len() / ch.max(1);
+    let mut got = 0;
+    while got < want {
+        match dec.read(&mut out[got * ch..want * ch]) {
+            Ok(n) if n > 0 => got += n,
+            _ => break,
+        }
+    }
+    got
 }
 
 /// Decodes up to one chunk of `s` through the chain (channel map → ReplayGain → DSP
@@ -1015,6 +1071,13 @@ fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> b
         }
         want = want.min(left);
     }
+    // A-B loop: the chunk ends at B (the decode thread goes back to A there).
+    if let Some(l) = s.ab {
+        let left = l.b.saturating_sub(s.frame) as usize;
+        if left > 0 {
+            want = want.min(left);
+        }
+    }
     if b.input.len() < want * ch {
         b.input.resize(want * ch, 0.0);
     }
@@ -1026,10 +1089,28 @@ fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> b
         Err(_) => 0,
     };
     if n == 0 {
+        // A-B loop (Faz 43): the file ends (or breaks off) before B, so the loop
+        // ends there instead of the track.
+        if let Some(l) = s.ab.as_mut() {
+            let rate = u64::from(s.spec.rate.max(1));
+            if s.frame >= l.a + MIN_LOOP_MS * rate / 1000 {
+                l.b = s.frame;
+                l.overlap = l.overlap.min(((l.b - l.a) / 4) as usize);
+                return true;
+            }
+            s.ab = None;
+        }
         s.eof = true;
         return false;
     }
     s.frame += n as u64;
+    process(run, b, n, ch, s.src.gain, out);
+    true
+}
+
+/// The chain after the decoder for `n` frames of `ch` channels in `b.input`
+/// (ReplayGain `g` → channel map → … → resampler), appended to `out`.
+fn process(run: &mut Run, b: &mut Bufs, n: usize, ch: usize, g: f32, out: &mut Vec<f32>) {
     let data: &mut [f32] = if run.map.is_identity() {
         &mut b.input[..n * ch]
     } else {
@@ -1037,7 +1118,6 @@ fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> b
         run.map.apply(&b.input[..n * ch], &mut b.mapped);
         &mut b.mapped[..]
     };
-    let g = s.src.gain;
     if g != 1.0 && g.is_finite() && !run.dop {
         for x in data.iter_mut() {
             *x *= g;
@@ -1058,7 +1138,6 @@ fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> b
         Some(r) => r.process(data, out),
         None => out.extend_from_slice(data),
     }
-    true
 }
 
 /// The outgoing track of a crossfade, decoded alongside the incoming one.
@@ -1331,6 +1410,7 @@ impl DecodeThread {
                     .store(mode == DsdOutput::Dop, Ordering::SeqCst);
                 self.dsd_settings_changed();
             }
+            Cmd::Loop { token, span } => self.set_loop(token, span),
             Cmd::Shutdown => return false,
         }
         true
@@ -1712,6 +1792,147 @@ impl DecodeThread {
         }
     }
 
+    /// The A-B loop of the current track (Faz 43): A and B in ms from the start
+    /// of its region. When the decoder is past B already, playback goes back to A
+    /// at once (like a seek); otherwise it loops when it gets there.
+    fn set_loop(&mut self, token: u64, span: Option<(u64, u64)>) {
+        let Some(cur) = self.cur.as_mut().filter(|c| c.token == token) else {
+            return;
+        };
+        let Some((a_rel, b_rel)) = span.filter(|_| !cur.dop()) else {
+            cur.ab = None;
+            return;
+        };
+        let rate = u64::from(cur.spec.rate.max(1));
+        let a_ms = cur.src.start_ms + a_rel;
+        let a = a_ms * rate / 1000;
+        let mut b = (cur.src.start_ms + b_rel) * rate / 1000;
+        if let Some(end) = cur.end_frame {
+            b = b.min(end);
+        }
+        if b < a + (MIN_LOOP_MS * rate / 1000).max(1) {
+            cur.ab = None;
+            return;
+        }
+        let overlap = (LOOP_XFADE_MS * rate / 1000).min((b - a) / 4) as usize;
+        cur.ab = Some(AbSpan {
+            a_ms,
+            a,
+            b,
+            overlap,
+        });
+        if cur.frame <= b {
+            return;
+        }
+        let moved = match cur.dec.seek(a_ms) {
+            Ok(frame) => {
+                cur.frame = frame;
+                cur.eof = false;
+                true
+            }
+            Err(_) => false,
+        };
+        if !moved || self.restart_output().is_err() {
+            if let Some(c) = self.cur.as_mut() {
+                c.ab = None;
+            }
+        }
+    }
+
+    /// The decoder reached B of the A-B loop (Faz 43) and goes back to A. The
+    /// first frames from A are mixed with the frames after B (raised-cosine gains
+    /// that add up to 1), so the jump does not click while every pass stays
+    /// exactly B − A frames; the position counts from A again from the first
+    /// mixed frame on. False when the loop cannot go on: it is dropped and the
+    /// track plays on.
+    fn wrap_loop(&mut self) -> bool {
+        let speed = match self.cur.as_ref() {
+            Some(c) => self.speed_of(c),
+            None => return false,
+        };
+        let Self {
+            cur,
+            run,
+            bufs,
+            outbuf,
+            fading,
+            ring,
+            markers,
+            ..
+        } = self;
+        let (Some(s), Some(run)) = (cur.as_mut(), run.as_mut()) else {
+            return false;
+        };
+        let Some(l) = s.ab else {
+            return false;
+        };
+        let ch = (s.spec.channels as usize).max(1);
+        let x = l.overlap;
+        // The frames after B fade out (silence past the end of the region).
+        let after = s
+            .end_frame
+            .map_or(x, |e| e.saturating_sub(s.frame).min(x as u64) as usize);
+        bufs.tail.clear();
+        bufs.tail.resize(x * ch, 0.0);
+        read_frames(s.dec.as_mut(), &mut bufs.tail[..after * ch], ch);
+        let Ok(landed) = s.dec.seek(l.a_ms) else {
+            s.ab = None;
+            return false;
+        };
+        // A decoder that lands before A reads up to it; one landing after A starts
+        // the loop there.
+        let mut at = landed;
+        let need = CHUNK.max(x) * ch;
+        if bufs.input.len() < need {
+            bufs.input.resize(need, 0.0);
+        }
+        while at < l.a {
+            let n = ((l.a - at) as usize).min(CHUNK);
+            let got = read_frames(s.dec.as_mut(), &mut bufs.input[..n * ch], ch);
+            if got == 0 {
+                break;
+            }
+            at += got as u64;
+        }
+        let got = read_frames(s.dec.as_mut(), &mut bufs.input[..x * ch], ch);
+        s.frame = at + got as u64;
+        s.eof = false;
+        if got == 0 && x > 0 {
+            s.ab = None;
+            return false;
+        }
+        bufs.input[got * ch..x * ch].fill(0.0);
+        for i in 0..x {
+            let g_in = 0.5 - 0.5 * (PI * (i as f64 + 0.5) / x as f64).cos();
+            let g_out = 1.0 - g_in;
+            let (head, tail) = (&mut bufs.input[i * ch..(i + 1) * ch], &bufs.tail[i * ch..]);
+            for (d, t) in head.iter_mut().zip(tail) {
+                *d = (f64::from(*d) * g_in + f64::from(*t) * g_out) as f32;
+            }
+        }
+        // From the first mixed frame on, the position counts from A.
+        if let (Some(ring), Some(markers)) = (ring.as_ref(), markers.as_ref()) {
+            markers.push(Marker {
+                frame: run.base + run.out_frames(),
+                token: s.token,
+                pos_ms: s.pos_ms(at),
+                kind: MarkerKind::Start,
+                epoch: ring.epoch(),
+                speed,
+            });
+        }
+        if x > 0 {
+            let start = outbuf.len();
+            process(run, bufs, x, ch, s.src.gain, outbuf);
+            if let Some(f) = fading.as_mut() {
+                if f.mix(&mut outbuf[start..], run.out_channels, bufs) {
+                    *fading = None;
+                }
+            }
+        }
+        true
+    }
+
     /// Ring frame where the next produced sample will land.
     fn produced_end(&self) -> u64 {
         let Some(ring) = self.ring.as_ref() else {
@@ -1850,6 +2071,13 @@ impl DecodeThread {
     }
 
     fn decode_chunk(&mut self) {
+        let at_b = self
+            .cur
+            .as_ref()
+            .is_some_and(|c| c.ab.is_some_and(|l| c.frame >= l.b));
+        if at_b && self.wrap_loop() {
+            return;
+        }
         let Self {
             cur,
             run,
@@ -1896,8 +2124,9 @@ impl DecodeThread {
         let Next::Ready(_, s, p) = &self.next else {
             return None;
         };
-        // DSD bits cannot be mixed: a DoP track on either side joins gaplessly.
-        if s.xfade_ms == 0 || cur.eof || cur.dop() || p.dop() {
+        // DSD bits cannot be mixed: a DoP track on either side joins gaplessly. An
+        // A-B loop never lets the track reach its end.
+        if s.xfade_ms == 0 || cur.eof || cur.dop() || p.dop() || cur.ab.is_some() {
             return None;
         }
         let want = u64::from(s.xfade_ms) * u64::from(fmt.rate) / 1000;

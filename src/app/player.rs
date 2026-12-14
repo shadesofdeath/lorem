@@ -68,6 +68,9 @@ pub struct Player {
     stream_meta: Vec<(u64, Option<String>, Option<String>)>,
     /// Seeks so far (plugin `state` events follow position jumps).
     seeks: u64,
+    /// Stop on error (Faz 43): the follow-up could not be opened, so playback
+    /// stops when the playing track ends.
+    error_stop: bool,
 }
 
 /// Engine source of a track (CUE tracks are regions of their image file), without
@@ -304,6 +307,7 @@ impl Player {
             lost_playing: false,
             stream_meta: Vec::new(),
             seeks: 0,
+            error_stop: false,
         }
     }
 
@@ -370,6 +374,7 @@ impl Player {
     /// Starts the model's playing track from its position (paused if the model is).
     pub fn start(&mut self, m: &Model, rng: &mut Rng) {
         self.failed.clear();
+        self.error_stop = false;
         self.start_now(m, rng);
     }
 
@@ -396,8 +401,21 @@ impl Player {
         if let Some(b) = self.backend.as_mut() {
             b.set_volume_db(m.engine_volume_db());
             b.play(token, src, n.position_ms, paused);
+            // The same play again (new device, output settings): its A-B loop
+            // goes on (Faz 43).
+            if let Some(span) = m.ab_span() {
+                b.set_loop(token, Some(span));
+            }
         }
         self.refresh_next(m, rng);
+    }
+
+    /// The model's A-B loop (Faz 43) for the engine: repeated, changed or ended.
+    pub fn set_loop(&mut self, m: &Model) {
+        let (Some(cur), Some(b)) = (self.cur, self.backend.as_mut()) else {
+            return;
+        };
+        b.set_loop(cur.token, m.ab_span());
     }
 
     /// Follows the model's playing ⇄ paused state.
@@ -415,6 +433,7 @@ impl Player {
 
     pub fn stop(&mut self) {
         self.cur = None;
+        self.error_stop = false;
         self.pending = None;
         self.recent.clear();
         self.seek_hold = None;
@@ -423,9 +442,14 @@ impl Player {
         }
     }
 
-    /// Moves playback to the model's position.
-    pub fn seek(&mut self, m: &Model, now_ms: u64) {
-        let (Some(cur), Some(n)) = (self.cur, m.now.as_ref()) else {
+    /// Moves playback to the model's position; a seek out of the A-B loop ends
+    /// it (Faz 43), one inside it keeps it.
+    pub fn seek(&mut self, m: &mut Model, now_ms: u64) {
+        let (Some(cur), Some(pos)) = (self.cur, m.now.as_ref().map(|n| n.position_ms)) else {
+            return;
+        };
+        let unloop = super::playmodes::seek_out_of_loop(m, pos);
+        let Some(n) = m.now.as_ref() else {
             return;
         };
         self.seeks += 1;
@@ -433,6 +457,9 @@ impl Player {
         let mut src = source(&n.info);
         src.gain = rg_scale(m, &n.info, n.playlist, n.item);
         if let Some(b) = self.backend.as_mut() {
+            if unloop {
+                b.set_loop(cur.token, None);
+            }
             b.seek(cur.token, src, n.position_ms);
         }
     }
@@ -467,11 +494,18 @@ impl Player {
         self.refresh_next(m, rng);
     }
 
-    /// The follow-up the engine should continue with gaplessly.
+    /// The follow-up the engine should continue with gaplessly: none when a stop
+    /// mode ends playback with the playing track (Faz 43: album, queue, error).
     fn want_next(&self, m: &Model, rng: &mut Rng) -> Option<(usize, usize, u32)> {
-        if m.stop_after_current || m.sleep.after_track {
+        if m.stop_after_current || m.sleep.after_track || self.error_stop {
             return None;
         }
+        let next = self.next_pick(m, rng)?;
+        (!super::playmodes::stops_before(m, (next.0, next.1))).then_some(next)
+    }
+
+    /// What follows the playing track by queue and order.
+    fn next_pick(&self, m: &Model, rng: &mut Rng) -> Option<(usize, usize, u32)> {
         // A shuffle pick stays while it is valid (no reshuffle on every refresh).
         if m.order.is_shuffle() && m.queue.is_empty() {
             if let Some(Entry {
@@ -635,31 +669,7 @@ impl Player {
                 if !self.cur.is_some_and(|c| c.token == token) {
                     return;
                 }
-                let stop_after = m.stop_after_current || m.sleep.after_track;
-                // It switches itself off unless Preferences keeps it on (§17.2).
-                if !m.keep_stop_after_current {
-                    m.stop_after_current = false;
-                }
-                // Sleep timer › End of current track: once.
-                if m.sleep.after_track {
-                    m.sleep.after_track = false;
-                    out.messages
-                        .push(crate::t!("main.sleep_stopped").to_string());
-                }
-                let late = if stop_after {
-                    None
-                } else {
-                    self.want_next(m, rng)
-                };
-                match late {
-                    // A follow-up appeared after the engine had finished (queue edit).
-                    Some((pl, i, _)) if playback::play_item(m, pl, i) => self.start_now(m, rng),
-                    _ => {
-                        playback::stop(m);
-                        self.stop();
-                    }
-                }
-                out.track_changed = true;
+                self.track_ended(m, rng, out, false);
                 out.finished = true;
             }
             Event::DeviceError { reason } => {
@@ -697,6 +707,65 @@ impl Player {
         }
     }
 
+    /// The playing track is over (its end, or the end of its `intro`): the one
+    /// a track end picks starts, or a stop mode ends playback.
+    fn track_ended(&mut self, m: &mut Model, rng: &mut Rng, out: &mut Outcome, intro: bool) {
+        let stop_after = m.stop_after_current || m.sleep.after_track;
+        // It switches itself off unless Preferences keeps it on (§17.2).
+        if !m.keep_stop_after_current {
+            m.stop_after_current = false;
+        }
+        // Sleep timer › End of current track: once.
+        if m.sleep.after_track {
+            m.sleep.after_track = false;
+            out.messages
+                .push(crate::t!("main.sleep_stopped").to_string());
+        }
+        let late = if stop_after {
+            None
+        } else if intro {
+            self.intro_next(m, rng)
+        } else {
+            self.want_next(m, rng)
+        };
+        match late {
+            // A follow-up appeared after the engine had finished (queue edit), or
+            // intro scan moves on.
+            Some((pl, i, _)) if playback::play_item(m, pl, i) => self.start_now(m, rng),
+            _ => {
+                // Stop after › Current album / End of queue: once (Faz 43).
+                super::playmodes::stopped_at_track_end(m);
+                playback::stop(m);
+                self.stop();
+            }
+        }
+        out.track_changed = true;
+    }
+
+    /// Intro scan (Faz 43): the playing track has played its intro; the one its
+    /// end would pick starts now (Repeat track moves on too, or the scan would
+    /// stay on one intro). A skip, not a finished track.
+    pub fn end_intro(&mut self, m: &mut Model, rng: &mut Rng) -> Outcome {
+        let mut out = Outcome::default();
+        if self.cur.is_some() {
+            self.track_ended(m, rng, &mut out, true);
+        }
+        out
+    }
+
+    /// What intro scan plays next: what a track end would, Repeat track read
+    /// as Default.
+    fn intro_next(&self, m: &mut Model, rng: &mut Rng) -> Option<(usize, usize, u32)> {
+        use crate::app::model::Order;
+        let order = m.order;
+        if order == Order::RepeatTrack {
+            m.order = Order::Default;
+        }
+        let next = self.want_next(m, rng);
+        m.order = order;
+        next
+    }
+
     /// Metadata a stream reported before it became the current play.
     fn apply_stream_meta(&mut self, token: u64, m: &mut Model, out: &mut Outcome) {
         let Some(i) = self.stream_meta.iter().position(|(t, ..)| *t == token) else {
@@ -725,12 +794,14 @@ impl Player {
                 .unwrap_or_default()
         };
         if let Some(p) = self.pending.filter(|p| p.token == token) {
-            // The follow-up cannot be opened: name another one (or let the engine end).
+            // The follow-up cannot be opened: name another one (or let the engine
+            // end; Stop on error ends playback with the playing track, Faz 43).
             out.messages.push(cannot_play(&path(m, p.track), reason));
             if let (Some(pl), Some(i)) = (p.pl, p.item) {
                 self.failed.push((pl, i));
             }
             self.pending = None;
+            self.error_stop |= m.extras.stop_on_error;
             self.refresh_next(m, rng);
             if self.pending.is_none() {
                 if let Some(b) = self.backend.as_mut() {
@@ -742,14 +813,22 @@ impl Player {
         let Some(c) = self.cur.filter(|c| c.token == token) else {
             return;
         };
-        // The track the user started cannot be opened: skip to the next one.
+        // The track the user started cannot be opened: skip to the next one
+        // (Stop on error stops, Faz 43).
         out.messages.push(cannot_play(&path(m, c.track), reason));
         if let (Some(pl), Some(i)) = (c.pl, c.item) {
             self.failed.push((pl, i));
         }
         self.cur = None;
         let status = m.status;
-        match playback::auto_next_target(m, rng, &self.failed) {
+        let next = if m.extras.stop_on_error {
+            out.messages
+                .push(crate::t!("modes.stopped_on_error").to_string());
+            None
+        } else {
+            playback::auto_next_target(m, rng, &self.failed)
+        };
+        match next {
             Some((pl, i)) if playback::play_item(m, pl, i) => {
                 m.status = status;
                 self.start_now(m, rng);
@@ -964,6 +1043,7 @@ mod tests {
         Seek(u64, u64),
         Pause(bool),
         Stop,
+        Loop(u64, Option<(u64, u64)>),
     }
 
     #[derive(Default)]
@@ -1003,6 +1083,9 @@ mod tests {
         fn set_volume_db(&mut self, _db: f32) {}
         fn position(&self) -> (u64, u64) {
             self.0.borrow().position
+        }
+        fn set_loop(&mut self, token: u64, span: Option<(u64, u64)>) {
+            self.0.borrow_mut().calls.push(Call::Loop(token, span));
         }
         fn poll(&mut self) -> Vec<Event> {
             std::mem::take(&mut self.0.borrow_mut().events)
@@ -1331,6 +1414,220 @@ mod tests {
         assert_eq!(take(&log), vec![Call::Next(Some((3, file_of(&m, 6))))]);
     }
 
+    fn info(m: &Model, i: usize) -> std::sync::Arc<TrackInfo> {
+        m.store
+            .get(m.playlists[0].items[i])
+            .cloned()
+            .expect("track")
+    }
+
+    /// Faz 43: Stop after › Current album: the same album's next track follows
+    /// gaplessly; after the album's last one nothing is prepared, its end
+    /// stops playback and the mode switches itself off.
+    #[test]
+    fn stop_after_album_stops_where_the_album_ends() {
+        let (mut p, log, mut m, mut rng) = setup();
+        let n = m.playlists[0].len();
+        let last = (1..n - 1)
+            .find(|&i| {
+                same_album(&info(&m, i - 1), &info(&m, i))
+                    && !same_album(&info(&m, i), &info(&m, i + 1))
+            })
+            .expect("the end of an album");
+        m.extras.stop_after_album = true;
+        playback::play_item(&mut m, 0, last - 1);
+        p.start(&m, &mut rng);
+        assert_eq!(
+            take(&log),
+            vec![
+                Call::Play(1, file_of(&m, last - 1), 0, false),
+                Call::Next(Some((2, file_of(&m, last)))),
+            ]
+        );
+        log.borrow_mut()
+            .events
+            .push(Event::TrackChanged { token: 2 });
+        p.poll(&mut m, &mut rng);
+        assert_eq!(item(&m), Some(last));
+        assert_eq!(take(&log), vec![], "another album: no follow-up");
+        assert!(m.extras.stop_after_album);
+        log.borrow_mut().events.push(Event::Ended { token: 2 });
+        let out = p.poll(&mut m, &mut rng);
+        assert!(out.track_changed && out.finished);
+        assert_eq!(m.status, PlayStatus::Stopped);
+        assert!(!m.extras.stop_after_album, "once");
+        assert_eq!(take(&log), vec![Call::Stop]);
+    }
+
+    /// Faz 43: Stop after › End of queue: the queued tracks play, and playback
+    /// stops after the last of them.
+    #[test]
+    fn stop_after_queue_stops_after_the_last_queued_track() {
+        let (mut p, log, mut m, mut rng) = setup();
+        m.queue = vec![(0, 7), (0, 9)];
+        m.extras.stop_after_queue = true;
+        playback::play_item(&mut m, 0, 2);
+        p.start(&m, &mut rng);
+        assert_eq!(
+            take(&log),
+            vec![
+                Call::Play(1, file_of(&m, 2), 0, false),
+                Call::Next(Some((2, file_of(&m, 7)))),
+            ]
+        );
+        log.borrow_mut()
+            .events
+            .push(Event::TrackChanged { token: 2 });
+        p.poll(&mut m, &mut rng);
+        assert_eq!(take(&log), vec![Call::Next(Some((3, file_of(&m, 9))))]);
+        log.borrow_mut()
+            .events
+            .push(Event::TrackChanged { token: 3 });
+        p.poll(&mut m, &mut rng);
+        assert_eq!(item(&m), Some(9));
+        assert!(m.queue.is_empty());
+        assert_eq!(take(&log), vec![], "the queue ran out: no follow-up");
+        log.borrow_mut().events.push(Event::Ended { token: 3 });
+        p.poll(&mut m, &mut rng);
+        assert_eq!(m.status, PlayStatus::Stopped);
+        assert!(!m.extras.stop_after_queue, "once");
+        assert_eq!(take(&log), vec![Call::Stop]);
+    }
+
+    /// Faz 43: Stop on error: a track that cannot be opened stops playback
+    /// instead of being skipped; a follow-up that cannot be opened lets the
+    /// playing track finish, then playback stops.
+    #[test]
+    fn stop_on_error_stops_instead_of_skipping() {
+        let (mut p, log, mut m, mut rng) = setup();
+        m.extras.stop_on_error = true;
+        playback::play_item(&mut m, 0, 2);
+        p.start(&m, &mut rng);
+        take(&log);
+        log.borrow_mut().events.push(Event::Error {
+            token: 1,
+            reason: "file not found".into(),
+        });
+        let out = p.poll(&mut m, &mut rng);
+        assert_eq!(m.status, PlayStatus::Stopped);
+        assert!(m.now.is_none());
+        assert_eq!(out.messages.len(), 2);
+        assert_eq!(out.messages[1], "Playback stopped (Stop on error)");
+        assert_eq!(take(&log), vec![Call::Stop]);
+        playback::play_item(&mut m, 0, 4);
+        p.start(&m, &mut rng);
+        assert_eq!(
+            take(&log),
+            vec![
+                Call::Play(3, file_of(&m, 4), 0, false),
+                Call::Next(Some((4, file_of(&m, 5)))),
+            ]
+        );
+        log.borrow_mut().events.push(Event::Error {
+            token: 4,
+            reason: "unsupported format".into(),
+        });
+        let out = p.poll(&mut m, &mut rng);
+        assert_eq!(out.messages.len(), 1);
+        assert_eq!(item(&m), Some(4), "the playing track plays on");
+        assert_eq!(take(&log), vec![Call::Next(None)]);
+        log.borrow_mut().events.push(Event::Ended { token: 3 });
+        p.poll(&mut m, &mut rng);
+        assert_eq!(m.status, PlayStatus::Stopped);
+        assert_eq!(take(&log), vec![Call::Stop]);
+        // Off: a failing track is skipped again.
+        m.extras.stop_on_error = false;
+        playback::play_item(&mut m, 0, 4);
+        p.start(&m, &mut rng);
+        take(&log);
+        log.borrow_mut().events.push(Event::Error {
+            token: 5,
+            reason: "x".into(),
+        });
+        p.poll(&mut m, &mut rng);
+        assert_eq!(item(&m), Some(5));
+    }
+
+    /// Faz 43: intro scan moves on to what a track end would play (Repeat
+    /// track moves on too) and keeps the order; at the end of the playlist it
+    /// stops. A skip, not a finished track.
+    #[test]
+    fn intro_scan_moves_on_like_a_track_end() {
+        let (mut p, log, mut m, mut rng) = setup();
+        m.order = Order::RepeatTrack;
+        playback::play_item(&mut m, 0, 2);
+        p.start(&m, &mut rng);
+        take(&log);
+        let out = p.end_intro(&mut m, &mut rng);
+        assert!(out.track_changed && !out.finished);
+        assert_eq!(item(&m), Some(3));
+        assert_eq!(m.order, Order::RepeatTrack);
+        assert_eq!(
+            take(&log),
+            vec![
+                Call::Play(3, file_of(&m, 3), 0, false),
+                Call::Next(Some((4, file_of(&m, 3)))),
+            ]
+        );
+        // The queue comes first.
+        m.order = Order::Default;
+        m.queue = vec![(0, 8)];
+        p.refresh_next(&m, &mut rng);
+        take(&log);
+        p.end_intro(&mut m, &mut rng);
+        assert_eq!(item(&m), Some(8));
+        // The last row: playback stops.
+        let last = m.playlists[0].len() - 1;
+        playback::play_item(&mut m, 0, last);
+        p.start(&m, &mut rng);
+        take(&log);
+        p.end_intro(&mut m, &mut rng);
+        assert_eq!(m.status, PlayStatus::Stopped);
+        assert_eq!(take(&log), vec![Call::Stop]);
+    }
+
+    /// Faz 43: the A-B loop goes to the engine with the play's token; a seek
+    /// inside it keeps it, one out of it ends it; a restart of the same play
+    /// (another device) sends it again.
+    #[test]
+    fn ab_loop_reaches_the_engine() {
+        use crate::app::playmodes;
+        let (mut p, log, mut m, mut rng) = setup();
+        playback::play_item(&mut m, 0, 2);
+        p.start(&m, &mut rng);
+        take(&log);
+        let at = |m: &mut Model, ms: u64| {
+            if let Some(n) = m.now.as_mut() {
+                n.position_ms = ms;
+            }
+        };
+        at(&mut m, 10_000);
+        playmodes::set_a(&mut m);
+        at(&mut m, 20_000);
+        playmodes::set_b(&mut m);
+        p.set_loop(&m);
+        assert_eq!(take(&log), vec![Call::Loop(1, Some((10_000, 20_000)))]);
+        at(&mut m, 15_000);
+        p.seek(&mut m, 0);
+        assert_eq!(take(&log), vec![Call::Seek(1, 15_000)]);
+        p.set_output(
+            crate::audio::output::OutputKind::Wasapi {
+                buffer_ms: 100,
+                device: None,
+                exclusive: false,
+            },
+            &m,
+            &mut rng,
+        );
+        let calls = take(&log);
+        assert_eq!(calls[0], Call::Play(3, file_of(&m, 2), 15_000, false));
+        assert_eq!(calls[1], Call::Loop(3, Some((10_000, 20_000))));
+        at(&mut m, 25_000);
+        p.seek(&mut m, 0);
+        assert_eq!(take(&log), vec![Call::Loop(3, None), Call::Seek(3, 25_000)]);
+        assert_eq!(m.ab(), None);
+    }
+
     #[test]
     fn repeat_playlist_skips_failed_items() {
         let (mut p, log, mut m, mut rng) = setup();
@@ -1357,7 +1654,7 @@ mod tests {
         playback::seek_frac(&mut m, 0.5);
         let target = m.now.as_ref().map(|n| n.position_ms).unwrap_or(0);
         assert_eq!(p.seeks(), 0);
-        p.seek(&m, 100);
+        p.seek(&mut m, 100);
         assert_eq!(p.seeks(), 1, "plugins see the jump");
         assert!(take(&log).contains(&Call::Seek(1, target)));
         // The old position is still reported: ignored.

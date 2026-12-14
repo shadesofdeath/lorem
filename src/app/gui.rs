@@ -413,6 +413,8 @@ pub struct Gui {
     closing: bool,
     /// Discord Rich Presence and the update check (§16; not in the demo fixture).
     presence: Option<Presence>,
+    /// Keep the display on while playing (Faz 43; not in the demo fixture).
+    display: crate::app::playmodes::KeepAwake<Box<dyn crate::app::playmodes::DisplayRequest>>,
     updater: Option<Updater>,
     /// Last.fm / ListenBrainz: the scrobbler thread and what Preferences shows.
     integrations: scrobble::Integrations,
@@ -2522,6 +2524,7 @@ impl Gui {
         if let Some(p) = &mut self.presence {
             p.update(&self.ctl.m);
         }
+        self.sync_display_awake();
         // The visualization timer runs only while the window is on screen.
         self.ctl
             .set_window_shown(self.main.is_visible() && !self.main.is_minimized());
@@ -3282,6 +3285,14 @@ impl Gui {
             }
             _ => None,
         }
+    }
+
+    /// Keep the display on while playing (Faz 43): the request follows the
+    /// setting and the playback status; closing gives it back.
+    fn sync_display_awake(&mut self) {
+        let on = self.settings.playback.keep_display_awake;
+        let want = !self.closing && crate::app::playmodes::wants_display(on, &self.ctl.m);
+        self.display.sync(want);
     }
 
     /// Opens or closes the mini player to match View › Mini player.
@@ -4904,6 +4915,7 @@ impl Gui {
             }
             Event::Destroy => {
                 self.closing = true;
+                self.sync_display_awake();
                 if let Some(w) = &self.bulk_dlg {
                     self.ctl.bulk_ops = w.ops().to_vec();
                 }
@@ -5177,6 +5189,11 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         },
         closing: false,
         presence: None,
+        display: crate::app::playmodes::KeepAwake::new(if args.fixture_demo {
+            Box::new(crate::app::playmodes::NoDisplay)
+        } else {
+            Box::new(crate::app::playmodes::SystemDisplay)
+        }),
         updater: None,
         integrations: Default::default(),
         prefs_glue: Default::default(),
