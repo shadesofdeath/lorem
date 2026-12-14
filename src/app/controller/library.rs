@@ -2,7 +2,8 @@
 //! statistics, ratings, scan progress and the Library search actions.
 
 use super::*;
-use crate::library::db::Stats;
+use crate::library::db::{Listen as HistoryListen, Outcome, Stats};
+use crate::library::stats::{self, Ending};
 use crate::library::track::TrackInfo;
 use crate::playlist::model::{Kind, Playlist};
 use crate::playlist::remap;
@@ -52,7 +53,8 @@ pub enum SendMode {
     New,
 }
 
-/// Listening progress of the playing track, for the play count.
+/// Listening progress of the playing track, for the play count and the
+/// listening history (Faz 29).
 #[derive(Clone, Debug, Default)]
 pub struct Listen {
     track: u32,
@@ -60,6 +62,13 @@ pub struct Listen {
     last_pos: u64,
     listened: u64,
     counted: bool,
+    /// A listen is under way (it goes to the history when it ends).
+    active: bool,
+    key: String,
+    /// Unix seconds.
+    started: i64,
+    duration_ms: u64,
+    stream: bool,
 }
 
 fn split_key(key: &str) -> Option<(&str, u32)> {
@@ -99,6 +108,7 @@ impl Controller {
             if t.rating == st.rating
                 && t.play_count == st.play_count
                 && t.last_played == st.last_played
+                && t.skip_count == st.skip_count
             {
                 continue;
             }
@@ -106,6 +116,7 @@ impl Controller {
             t.rating = st.rating;
             t.play_count = st.play_count;
             t.last_played = st.last_played;
+            t.skip_count = st.skip_count;
             self.m.store.upsert(t);
             changed = true;
         }
@@ -275,19 +286,32 @@ impl Controller {
     /// Counts a play once half the track (at most 240 s) was actually listened to;
     /// seeks do not count (§10.5).
     pub(super) fn check_play(&mut self) {
+        let finished = std::mem::take(&mut self.listen_finished);
         let Some(n) = self.m.now.as_ref() else {
+            self.end_listen(Ending::Stopped);
             self.listen = Listen::default();
             return;
         };
         let serial = self.player.serial();
         if self.listen.track != n.track || self.listen.serial != serial {
-            self.listen = Listen {
+            let next = Listen {
                 track: n.track,
                 serial,
                 last_pos: n.position_ms,
                 listened: 0,
                 counted: false,
+                active: true,
+                key: n.info.key(),
+                started: now_unix(),
+                duration_ms: n.duration_ms,
+                stream: n.info.is_stream(),
             };
+            self.end_listen(if finished {
+                Ending::Finished
+            } else {
+                Ending::MovedOn
+            });
+            self.listen = next;
             return;
         }
         let pos = n.position_ms;
@@ -325,6 +349,42 @@ impl Controller {
         self.u.invalidate_lists();
         self.m.forget_durations();
         self.dirty(self.f.rows);
+    }
+
+    /// The listen under way ends (Faz 29): it goes to the listening history as
+    /// completed, partial or skipped ([`stats::classify`]); a skip also counts on
+    /// the track at once. Streams and glances shorter than the grace time are not
+    /// recorded.
+    fn end_listen(&mut self, ending: Ending) {
+        let l = std::mem::take(&mut self.listen);
+        if !l.active || l.stream || l.key.is_empty() {
+            return;
+        }
+        let Some(outcome) = stats::classify(l.listened, l.duration_ms, ending) else {
+            return;
+        };
+        if outcome == Outcome::Skipped {
+            if let Some(t) = self.m.store.get(l.track) {
+                let mut t = TrackInfo::clone(t);
+                t.skip_count = t.skip_count.saturating_add(1);
+                self.m.store.upsert(t);
+                self.u.invalidate_lists();
+                self.dirty(self.f.rows);
+            }
+        }
+        self.fx.listened.push(HistoryListen {
+            key: l.key,
+            started: l.started,
+            listened_ms: l.listened,
+            duration_ms: l.duration_ms,
+            outcome,
+        });
+    }
+
+    /// Closing: the listen under way ends as stopped; the listens to record.
+    pub fn end_listen_at_exit(&mut self) -> Vec<HistoryListen> {
+        self.end_listen(Ending::Stopped);
+        std::mem::take(&mut self.fx.listened)
     }
 
     /// Library search actions (§7.7): Send to playlist replaces the active

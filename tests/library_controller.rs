@@ -176,14 +176,15 @@ fn statistics_from_the_database_update_tracks() {
             first_played: 1_700_000_000,
             last_played: 1_750_000_000,
             rating: 5,
+            skip_count: 2,
         },
     );
     stats.insert("C:\\not\\in\\store.flac#0".into(), Stats::default());
     c.apply_stats(&stats);
     let t = c.m.store.get(id).expect("track");
     assert_eq!(
-        (t.play_count, t.rating, t.last_played),
-        (7, 5, 1_750_000_000)
+        (t.play_count, t.rating, t.last_played, t.skip_count),
+        (7, 5, 1_750_000_000, 2)
     );
 }
 
@@ -285,4 +286,124 @@ fn scan_progress_shows_in_the_status_bar() {
     assert!(!c.take_effects().dirty.is_empty());
     c.set_progress(None);
     assert_eq!(c.u.progress, None);
+}
+
+/// Faz 29: every listen ends in the listening history as completed, partial or
+/// skipped; a glance shorter than the grace time is not recorded, and a skip
+/// counts on the track at once.
+#[test]
+fn listens_go_to_the_history_with_how_they_ended() {
+    use lorem::library::db::Outcome;
+    let (_com, gfx, mut c, pos) = setup();
+    let listen = |c: &mut Controller, upto_ms: u64| {
+        let token = c.player.serial();
+        let mut ms = 0;
+        at(c, &gfx, &pos, token, 0);
+        while ms < upto_ms {
+            ms = (ms + 1_000).min(upto_ms);
+            at(c, &gfx, &pos, token, ms);
+        }
+    };
+    c.exec(&gfx, Cmd::Play);
+    let first =
+        c.m.now
+            .as_ref()
+            .map(|n| (n.track, n.info.key()))
+            .expect("playing");
+    let skips = c.m.store.get(first.0).map(|t| t.skip_count).unwrap_or(0);
+    listen(&mut c, 10_000);
+    assert!(c.take_effects().listened.is_empty(), "still listening");
+    // Next after ten seconds: a skip.
+    c.exec(&gfx, Cmd::Next);
+    let fx = c.take_effects();
+    assert_eq!(fx.listened.len(), 1);
+    let l = &fx.listened[0];
+    assert_eq!(
+        (l.key.as_str(), l.outcome),
+        (first.1.as_str(), Outcome::Skipped)
+    );
+    assert_eq!(l.listened_ms, 10_000);
+    assert!(l.started > 1_600_000_000, "Unix time");
+    assert_eq!(
+        c.m.store.get(first.0).map(|t| t.skip_count),
+        Some(skips + 1)
+    );
+    // A glance of a second: nothing.
+    listen(&mut c, 1_000);
+    c.exec(&gfx, Cmd::Next);
+    assert!(c.take_effects().listened.is_empty());
+    // Heard past the play threshold, then stopped: completed.
+    let need =
+        c.m.now
+            .as_ref()
+            .map(|n| (n.duration_ms / 2).min(240_000))
+            .expect("playing");
+    listen(&mut c, need + 2_000);
+    c.exec(&gfx, Cmd::Stop);
+    let fx = c.take_effects();
+    assert_eq!(fx.listened.len(), 1);
+    assert_eq!(fx.listened[0].outcome, Outcome::Completed);
+    // Closing while a track plays: the listen so far, as partial.
+    c.exec(&gfx, Cmd::Play);
+    listen(&mut c, 30_000);
+    let left = c.end_listen_at_exit();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].outcome, Outcome::Partial);
+    assert_eq!(left[0].listened_ms, 30_000);
+}
+
+/// Faz 29: Artist radio asks the window for a radio of the playing track (or
+/// of the selection from the row menu); the built radio opens as a new
+/// playlist that starts playing.
+#[test]
+fn artist_radio_is_asked_for_and_opens_as_a_playing_playlist() {
+    use lorem::app::artist_radio::{Radio, Source};
+    let (_com, gfx, mut c, _pos) = setup();
+    c.m.playlists[0].click(3);
+    let selected = c.m.playlists[0].items[3];
+    c.exec(&gfx, Cmd::ArtistRadioSelection);
+    let seed = c.take_effects().artist_radio.expect("asked for");
+    assert_eq!(Some(seed.key()), c.m.store.get(selected).map(|t| t.key()));
+    // From the Playback menu: the playing track.
+    c.exec(&gfx, Cmd::Play);
+    let playing = c.m.now.as_ref().map(|n| n.info.key()).expect("playing");
+    c.take_effects();
+    c.exec(&gfx, Cmd::ArtistRadio);
+    let seed = c.take_effects().artist_radio.expect("asked for");
+    assert_eq!(seed.key(), playing);
+    // Nothing found: a message, no playlist.
+    let tabs = c.m.playlists.len();
+    c.artist_radio_ready(
+        &gfx,
+        Radio {
+            artist: "Library Artist".into(),
+            tracks: Vec::new(),
+            source: Source::Library,
+            error: None,
+        },
+    );
+    assert_eq!(c.m.playlists.len(), tabs);
+    // Found: "Radio: artist" opens and plays its first track.
+    let tracks = vec![
+        track(r"C:\Radio\a.flac", "Radio A"),
+        track(r"C:\Radio\b.flac", "Radio B"),
+    ];
+    c.artist_radio_ready(
+        &gfx,
+        Radio {
+            artist: "Library Artist".into(),
+            tracks,
+            source: Source::LastFm,
+            error: None,
+        },
+    );
+    assert_eq!(c.m.playlists.len(), tabs + 1);
+    let p = c.m.active_playlist().expect("active");
+    assert_eq!(p.name, "Radio: Library Artist");
+    assert_eq!(p.len(), 2);
+    assert_eq!(
+        c.m.now.as_ref().map(|n| n.info.title.as_str()),
+        Some("Radio A")
+    );
+    assert_eq!(c.m.status, PlayStatus::Playing);
 }

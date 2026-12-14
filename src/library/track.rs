@@ -35,6 +35,8 @@ pub struct TrackInfo {
     pub rg_album_peak: Option<f32>,
     pub rating: u8,
     pub play_count: u32,
+    /// Times the listener moved on early (Faz 29).
+    pub skip_count: u32,
     pub last_played: i64,
     pub has_art: bool,
     pub has_lyrics: bool,
@@ -152,6 +154,7 @@ impl TrackInfo {
             "path" => s(&self.path),
             "rating" => n(self.rating as u32),
             "playcount" => Some(self.play_count.to_string()),
+            "skipcount" => Some(self.skip_count.to_string()),
             _ => None,
         }
     }
@@ -186,6 +189,7 @@ pub enum FieldId {
     Path,
     Rating,
     PlayCount,
+    SkipCount,
     /// Any other name, compared through [`TrackInfo::field`] itself.
     Other(String),
 }
@@ -216,6 +220,7 @@ impl FieldId {
             "path" => FieldId::Path,
             "rating" => FieldId::Rating,
             "playcount" => FieldId::PlayCount,
+            "skipcount" => FieldId::SkipCount,
             other => FieldId::Other(other.to_string()),
         }
     }
@@ -247,6 +252,7 @@ impl FieldId {
             FieldId::Path => a.path == b.path,
             FieldId::Rating => a.rating == b.rating,
             FieldId::PlayCount => a.play_count == b.play_count,
+            FieldId::SkipCount => a.skip_count == b.skip_count,
             FieldId::Other(name) => a.field(name) == b.field(name),
         }
     }

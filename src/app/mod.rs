@@ -1,6 +1,7 @@
 //! Application entry point and top-level state.
 
 pub mod args;
+pub mod artist_radio;
 pub mod artwork;
 pub mod autoeq;
 pub mod commands;

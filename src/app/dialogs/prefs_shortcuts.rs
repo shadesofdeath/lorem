@@ -177,6 +177,18 @@ const NAMES: &[(&str, &[&str])] = &[
         &[PLAYBACK, ORDER, "menu.playback.order_shuffle"],
     ),
     (
+        "playback.order_smart_shuffle",
+        &[PLAYBACK, ORDER, "menu.playback.order_smart_shuffle"],
+    ),
+    (
+        "playback.artist_radio",
+        &[PLAYBACK, "menu.playback.artist_radio"],
+    ),
+    (
+        "list.artist_radio",
+        &[PLAYLIST, "menu.context.artist_radio"],
+    ),
+    (
         "playback.stop_after_current",
         &[PLAYBACK, "menu.playback.stop_after_current"],
     ),

@@ -832,15 +832,15 @@ pub const MATRIX: &[(&str, &str)] = &[
     ),
     (
         "a-light-menu-chapters",
-        "--layout a --theme light --state playing --chapters --menu menubar:Playback --hover 160,268",
+        "--layout a --theme light --state playing --chapters --menu menubar:Playback --hover 160,290",
     ),
     (
         "a-dark-menu-chapters-tr",
-        "--layout a --theme dark --state playing --chapters --lang tr --menu menubar:Playback --hover 300,268",
+        "--layout a --theme dark --state playing --chapters --lang tr --menu menubar:Playback --hover 300,290",
     ),
     (
         "a-dark-menu-sleep",
-        "--layout a --theme dark --state playing --menu menubar:Playback --hover 160,246",
+        "--layout a --theme dark --state playing --menu menubar:Playback --hover 160,268",
     ),
     (
         "a-light-menu-smart",
@@ -849,6 +849,18 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "a-dark-menu-tagging",
         "--layout a --theme dark --state playing --select 3,4 --menu menubar:Library --hover 240,224",
+    ),
+    (
+        "a-light-menu-radio",
+        "--layout a --theme light --state playing --menu menubar:Playback --hover 160,195",
+    ),
+    (
+        "a-dark-combo-order-tr",
+        "--layout a --theme dark --lang tr --menu combo:order",
+    ),
+    (
+        "a-dark-context-radio-tr",
+        "--layout a --theme dark --lang tr --menu context@700,224 --hover 760,282",
     ),
     ("a-dark-paused", "--layout a --theme dark --state paused"),
     ("a-dark-stopped", "--layout a --theme dark --state stopped"),
@@ -995,11 +1007,11 @@ pub const MATRIX: &[(&str, &str)] = &[
     ),
     (
         "a-light-context-rating",
-        "--layout a --theme light --menu context@700,224 --hover 760,355",
+        "--layout a --theme light --menu context@700,224 --hover 760,377",
     ),
     (
         "a-dark-context-rating",
-        "--layout a --theme dark --menu context@700,224 --hover 760,355",
+        "--layout a --theme dark --menu context@700,224 --hover 760,377",
     ),
     (
         "a-light-context-tab",

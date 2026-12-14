@@ -6,7 +6,7 @@
 //! Without a backend (snapshots, tests of the window logic) every call is a no-op and
 //! the model alone describes playback.
 
-use super::model::{Model, Order, PlayStatus};
+use super::model::{Model, PlayStatus};
 use super::playback::{self, Rng};
 use crate::audio::decoder::Spec;
 use crate::audio::dsp::gain::{replaygain_scale, ReplayGainParams};
@@ -98,7 +98,7 @@ pub fn same_album(a: &TrackInfo, b: &TrackInfo) -> bool {
 /// Smart mode: a playlist neighbour of the item is from the same album and the order
 /// keeps album sequences together (not Shuffle).
 fn album_context(m: &Model, info: &TrackInfo, pl: Option<usize>, item: Option<usize>) -> bool {
-    if m.order == Order::Shuffle {
+    if m.order.is_shuffle() {
         return false;
     }
     let (Some(pl), Some(i)) = (pl, item) else {
@@ -429,7 +429,7 @@ impl Player {
             return None;
         }
         // A shuffle pick stays while it is valid (no reshuffle on every refresh).
-        if m.order == Order::Shuffle && m.queue.is_empty() {
+        if m.order.is_shuffle() && m.queue.is_empty() {
             if let Some(Entry {
                 pl: Some(pl),
                 item: Some(i),
@@ -855,6 +855,7 @@ fn fill_info(m: &mut Model, track: u32, spec: &Spec, duration_ms: Option<u64>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::model::Order;
     use std::cell::RefCell;
     use std::rc::Rc;
 

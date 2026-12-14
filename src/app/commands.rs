@@ -76,6 +76,9 @@ pub enum Cmd {
     Chapter(u16),
     /// Playback › Chapters › Next chapter.
     NextChapter,
+    /// Faz 29: similar-artist radio of the playing track / the selection.
+    ArtistRadio,
+    ArtistRadioSelection,
     /// Playback › Chapters › Previous chapter.
     PreviousChapter,
     CursorFollowsPlayback,
@@ -253,6 +256,12 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
         "playback.order_repeat_track",
     ),
     (Cmd::SetOrder(Order::Shuffle), "playback.order_shuffle"),
+    (Cmd::ArtistRadio, "playback.artist_radio"),
+    (Cmd::ArtistRadioSelection, "list.artist_radio"),
+    (
+        Cmd::SetOrder(Order::SmartShuffle),
+        "playback.order_smart_shuffle",
+    ),
     (Cmd::StopAfterCurrent, "playback.stop_after_current"),
     (Cmd::Sleep(0), "playback.sleep_off"),
     (Cmd::Sleep(15), "playback.sleep_15"),

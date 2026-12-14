@@ -260,6 +260,8 @@ fn playback(e: &MenuEnv) -> Menu {
             .enabled(!idle_empty),
         Item::sep(),
         Item::sub(tx("menu.playback.order"), order),
+        e.item(tx("menu.playback.artist_radio"), Cmd::ArtistRadio)
+            .enabled(m.now.as_ref().is_some_and(|n| !n.info.is_stream()) || has_selection(m)),
         Item::sep(),
         e.item(
             tx("menu.playback.stop_after_current"),
@@ -384,6 +386,7 @@ fn order_label(o: Order) -> &'static str {
         Order::RepeatPlaylist => tx("menu.playback.order_repeat_playlist"),
         Order::RepeatTrack => tx("menu.playback.order_repeat_track"),
         Order::Shuffle => tx("menu.playback.order_shuffle"),
+        Order::SmartShuffle => tx("menu.playback.order_smart_shuffle"),
     }
 }
 
@@ -559,6 +562,8 @@ pub fn row_context(e: &MenuEnv) -> Menu {
             .bold()
             .enabled(sel),
         e.item(tx("menu.context.add_to_queue"), Cmd::AddToQueue)
+            .enabled(sel),
+        e.item(tx("menu.context.artist_radio"), Cmd::ArtistRadioSelection)
             .enabled(sel),
         e.item(tx("menu.context.remove"), Cmd::Remove)
             .enabled(sel && ed),

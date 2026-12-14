@@ -53,15 +53,24 @@ pub enum Order {
     RepeatPlaylist,
     RepeatTrack,
     Shuffle,
+    /// Faz 29: a weighted shuffle (rating, plays, skips, how recently heard)
+    /// that keeps artists and albums apart.
+    SmartShuffle,
 }
 
 impl Order {
-    pub const ALL: [Order; 4] = [
+    pub const ALL: [Order; 5] = [
         Order::Default,
         Order::RepeatPlaylist,
         Order::RepeatTrack,
         Order::Shuffle,
+        Order::SmartShuffle,
     ];
+
+    /// Both shuffles: the next track is drawn, Previous walks the history.
+    pub fn is_shuffle(self) -> bool {
+        matches!(self, Order::Shuffle | Order::SmartShuffle)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -69,6 +78,7 @@ impl Order {
             Order::RepeatPlaylist => crate::t!("controller.order_repeat_playlist"),
             Order::RepeatTrack => crate::t!("controller.order_repeat_track"),
             Order::Shuffle => crate::t!("controller.order_shuffle"),
+            Order::SmartShuffle => crate::t!("controller.order_smart_shuffle"),
         }
     }
 
@@ -78,6 +88,7 @@ impl Order {
             Order::RepeatPlaylist => "repeat_playlist",
             Order::RepeatTrack => "repeat_track",
             Order::Shuffle => "shuffle",
+            Order::SmartShuffle => "smart_shuffle",
         }
     }
 

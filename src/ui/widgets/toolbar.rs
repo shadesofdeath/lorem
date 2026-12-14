@@ -298,6 +298,7 @@ mod tests {
                 "menu.playback.order_repeat_playlist",
                 "menu.playback.order_repeat_track",
                 "menu.playback.order_shuffle",
+                "menu.playback.order_smart_shuffle",
             ] {
                 let text = crate::ui::menu::parse_label(text_in(lang, key)).0;
                 let w = gfx.measure(&text, font(1.0, W_REGULAR));

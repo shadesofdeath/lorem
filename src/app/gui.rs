@@ -311,6 +311,8 @@ pub struct Gui {
     chap_want: Option<(u32, String)>,
     chap_seq: u64,
     chap_slot: Arc<Mutex<Option<ChaptersRead>>>,
+    /// The similar-artist radio built by its worker (Faz 29).
+    radio_slot: Arc<Mutex<Option<crate::app::artist_radio::Radio>>>,
     /// Disk cache of downloaded covers (originals for Save cover as / Copy).
     art_cache: Option<Arc<Cache>>,
     /// Last art panel request and what it asked for (the same is not asked again).
@@ -502,6 +504,47 @@ impl Gui {
             });
         if let Err(e) = spawned {
             log_error!("chapters: {e}");
+        }
+    }
+
+    /// Builds a similar-artist radio of `seed` on a worker thread (Faz 29):
+    /// the library's tracks, and Last.fm's similar artists when Last.fm is on.
+    fn build_artist_radio(&self, seed: crate::library::track::TrackInfo) {
+        let Some(db) = self.paths.as_ref().map(|p| p.library_db()) else {
+            return;
+        };
+        let lastfm = &self.settings.lastfm;
+        let key = if lastfm.enabled {
+            crate::integrations::similar::api_key(&lastfm.api_key)
+        } else {
+            None
+        };
+        let http = self.http.clone();
+        let (slot, poster) = (Arc::clone(&self.radio_slot), self.main.poster());
+        let spawned = std::thread::Builder::new()
+            .name("artist radio".into())
+            .spawn(move || {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default();
+                let lastfm = match (&http, &key) {
+                    (Some(h), Some(k)) => Some((h.as_ref(), k.as_str())),
+                    _ => None,
+                };
+                let radio = crate::app::artist_radio::run(
+                    &db,
+                    lastfm,
+                    &seed,
+                    now.as_secs() as i64,
+                    now.subsec_nanos() as u64 ^ now.as_secs(),
+                );
+                if let Ok(mut s) = slot.lock() {
+                    *s = Some(radio);
+                }
+                poster.post(crate::app::controller::APP_ARTIST_RADIO, 0, 0);
+            });
+        if let Err(e) = spawned {
+            log_error!("artist radio: {e}");
         }
     }
 
@@ -2181,10 +2224,16 @@ impl Gui {
             for (key, when) in fx.played {
                 lib.record_play(key, when);
             }
+            for listen in fx.listened {
+                lib.record_listen(listen);
+            }
             for (keys, rating) in fx.rated {
                 lib.set_rating(keys, rating);
             }
             lib.import_tag_stats(fx.import_tag_stats);
+            if let Some(seed) = fx.artist_radio {
+                self.build_artist_radio(seed);
+            }
             if !fx.stats_wanted.is_empty() {
                 lib.request_stats(fx.stats_wanted);
             }
@@ -3042,6 +3091,12 @@ impl Gui {
 
     /// Exit: playlists (waiting for the writer), state and settings.
     fn save_all(&mut self) {
+        let listens = self.ctl.end_listen_at_exit();
+        if let Some(lib) = &self.library {
+            for listen in listens {
+                lib.record_listen(listen);
+            }
+        }
         self.ctl.save_playlists(true);
         self.save_state();
         self.save_settings();
@@ -3935,6 +3990,17 @@ impl Gui {
                 Some(0)
             }
             Event::App {
+                msg: crate::app::controller::APP_ARTIST_RADIO,
+                ..
+            } => {
+                let got = self.radio_slot.lock().ok().and_then(|mut s| s.take());
+                if let Some(radio) = got {
+                    self.ctl.artist_radio_ready(&self.gfx, radio);
+                    self.apply();
+                }
+                Some(0)
+            }
+            Event::App {
                 msg: crate::app::controller::APP_CHAPTERS,
                 ..
             } => {
@@ -4391,6 +4457,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         chap_want: None,
         chap_seq: 0,
         chap_slot: Arc::new(Mutex::new(None)),
+        radio_slot: Arc::new(Mutex::new(None)),
         art_cache: None,
         art_seq: 0,
         art_want: None,

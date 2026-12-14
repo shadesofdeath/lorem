@@ -211,7 +211,7 @@ impl std::error::Error for QueryError {}
 
 /// The field names of the grammar in their canonical spelling; [`order_by`]
 /// accepts these plus `"random"`.
-pub const FIELD_NAMES: [&str; 18] = [
+pub const FIELD_NAMES: [&str; 19] = [
     "artist",
     "album artist",
     "album",
@@ -225,6 +225,7 @@ pub const FIELD_NAMES: [&str; 18] = [
     "samplerate",
     "rating",
     "playcount",
+    "skipcount",
     "last played",
     "added",
     "path",
@@ -407,6 +408,7 @@ enum Field {
     SampleRate,
     Rating,
     PlayCount,
+    SkipCount,
     LastPlayed,
     Added,
     Path,
@@ -428,7 +430,7 @@ enum Kind {
 }
 
 impl Field {
-    const ALL: [Field; 18] = [
+    const ALL: [Field; 19] = [
         Field::Artist,
         Field::AlbumArtist,
         Field::Album,
@@ -442,6 +444,7 @@ impl Field {
         Field::SampleRate,
         Field::Rating,
         Field::PlayCount,
+        Field::SkipCount,
         Field::LastPlayed,
         Field::Added,
         Field::Path,
@@ -464,6 +467,7 @@ impl Field {
             Field::SampleRate => "samplerate",
             Field::Rating => "rating",
             Field::PlayCount => "playcount",
+            Field::SkipCount => "skipcount",
             Field::LastPlayed => "last played",
             Field::Added => "added",
             Field::Path => "path",
@@ -486,7 +490,8 @@ impl Field {
             | Field::Bitrate
             | Field::SampleRate
             | Field::Rating
-            | Field::PlayCount => Kind::Number,
+            | Field::PlayCount
+            | Field::SkipCount => Kind::Number,
             Field::LastPlayed | Field::Added => Kind::Time,
             Field::Artist
             | Field::AlbumArtist
@@ -517,6 +522,7 @@ impl Field {
             // 0 means "no rating", exactly like NULL.
             Field::Rating => "NULLIF(s.rating, 0)",
             Field::PlayCount => "COALESCE(s.play_count, 0)",
+            Field::SkipCount => "COALESCE(s.skip_count, 0)",
             Field::LastPlayed => "s.last_played",
             Field::Added => "t.added",
             Field::Path => "t.path",
@@ -537,12 +543,15 @@ impl Field {
     }
 
     fn uses_stats(self) -> bool {
-        matches!(self, Field::Rating | Field::PlayCount | Field::LastPlayed)
+        matches!(
+            self,
+            Field::Rating | Field::PlayCount | Field::SkipCount | Field::LastPlayed
+        )
     }
 
     /// Whether the column expression can be NULL.
     fn nullable(self) -> bool {
-        !matches!(self, Field::PlayCount | Field::Path)
+        !matches!(self, Field::PlayCount | Field::SkipCount | Field::Path)
     }
 }
 
@@ -1408,7 +1417,7 @@ fn predicate_sql(field: Field, test: &Test) -> Frag {
                 let text = format!("{col} IS NULL OR {col} = ''");
                 leaf(text, Vec::new(), Prec::Or, false)
             }
-            _ if field == Field::PlayCount => {
+            _ if matches!(field, Field::PlayCount | Field::SkipCount) => {
                 leaf(format!("{col} = 0"), Vec::new(), Prec::Cmp, false)
             }
             _ => leaf(format!("{col} IS NULL"), Vec::new(), Prec::Cmp, false),
@@ -1418,7 +1427,7 @@ fn predicate_sql(field: Field, test: &Test) -> Frag {
                 let text = format!("{col} IS NOT NULL AND {col} <> ''");
                 leaf(text, Vec::new(), Prec::And, false)
             }
-            _ if field == Field::PlayCount => {
+            _ if matches!(field, Field::PlayCount | Field::SkipCount) => {
                 leaf(format!("{col} <> 0"), Vec::new(), Prec::Cmp, false)
             }
             _ => leaf(format!("{col} IS NOT NULL"), Vec::new(), Prec::Cmp, false),
@@ -1572,7 +1581,7 @@ mod tests {
           has_art INTEGER, has_lyrics INTEGER, in_library INTEGER NOT NULL DEFAULT 0, missing INTEGER NOT NULL DEFAULT 0,
           UNIQUE(path, subsong));
         CREATE TABLE track_values(track_id INTEGER, field TEXT, value TEXT);
-        CREATE TABLE stats(key TEXT PRIMARY KEY, play_count INTEGER, first_played INTEGER, last_played INTEGER, rating INTEGER);
+        CREATE TABLE stats(key TEXT PRIMARY KEY, play_count INTEGER, first_played INTEGER, last_played INTEGER, rating INTEGER, skip_count INTEGER NOT NULL DEFAULT 0);
         CREATE VIRTUAL TABLE tracks_fts USING fts5(title, artist, album_artist, album, genre, content='tracks', content_rowid='id');
         CREATE INDEX tracks_album ON tracks(album_artist, album, disc_no, track_no);
         CREATE INDEX tracks_genre ON tracks(genre);

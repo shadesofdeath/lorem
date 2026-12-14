@@ -205,6 +205,7 @@ config_enum! {
         RepeatPlaylist = "repeat_playlist",
         RepeatTrack = "repeat_track",
         Shuffle = "shuffle",
+        SmartShuffle = "smart_shuffle",
     }
 }
 
@@ -1985,9 +1986,16 @@ client_id = ""
             ReplayGainMode::as_str,
             ReplayGainMode::parse,
         );
+        // README §8.1's four, then Faz 29's smart shuffle.
         assert_eq!(
             PlaybackOrder::KEYS,
-            ["default", "repeat_playlist", "repeat_track", "shuffle"]
+            [
+                "default",
+                "repeat_playlist",
+                "repeat_track",
+                "shuffle",
+                "smart_shuffle"
+            ]
         );
         assert_eq!(
             TreeView::KEYS,

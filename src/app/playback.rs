@@ -3,6 +3,7 @@
 //! only decide *what* plays.
 
 use super::model::{Model, NowPlaying, Order, PlayStatus};
+use crate::playlist::smart_shuffle::{self, Candidate};
 
 /// Small xorshift generator for Random / Shuffle (no external crates).
 #[derive(Clone, Debug)]
@@ -196,6 +197,7 @@ pub fn next_target(m: &Model, rng: &mut Rng) -> Option<(usize, usize)> {
     }
     match m.order {
         Order::Shuffle => Some((pl, random_other(n, i, rng))),
+        Order::SmartShuffle => smart_pick(m, pl, i, rng, |_| true).map(|k| (pl, k)),
         Order::RepeatPlaylist => Some((pl, (i + 1) % n)),
         Order::Default | Order::RepeatTrack => (i + 1 < n).then_some((pl, i + 1)),
     }
@@ -215,7 +217,7 @@ pub fn prev_target(m: &Model, rng: &mut Rng) -> Option<(usize, usize)> {
     match m.order {
         // Shuffle walks back through the history (see `previous`); without history
         // the playing track restarts.
-        Order::Shuffle => Some((pl, i)),
+        Order::Shuffle | Order::SmartShuffle => Some((pl, i)),
         Order::RepeatPlaylist => Some((pl, (i + n - 1) % n)),
         Order::Default | Order::RepeatTrack => Some((pl, i.saturating_sub(1))),
     }
@@ -249,8 +251,60 @@ pub fn auto_next_target(
         Order::Default | Order::RepeatTrack => (i + 1..n).find(|&k| ok(k)),
         Order::RepeatPlaylist => (1..=n).map(|d| (i + d) % n).find(|&k| ok(k)),
         Order::Shuffle => shuffle_pick(n, i, rng, ok),
+        Order::SmartShuffle => smart_pick(m, pl, i, rng, ok),
     };
     k.map(|k| (pl, k))
+}
+
+/// Smart shuffle (Faz 29): the next row of playlist `pl` after row `cur`, drawn
+/// by [`smart_shuffle::pick_next`] — weighted by rating, plays, skips and how
+/// recently the track was heard, the artists and albums just played kept apart,
+/// rows heard lately (the Previous history) not repeated while others are left.
+/// Only rows `ok` accepts; the only row of a one-row list repeats.
+fn smart_pick(
+    m: &Model,
+    pl: usize,
+    cur: usize,
+    rng: &mut Rng,
+    ok: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let p = m.playlists.get(pl)?;
+    match p.len() {
+        0 => return None,
+        1 => return ok(0).then_some(0),
+        _ => {}
+    }
+    let cands: Vec<Candidate> = p
+        .items
+        .iter()
+        .enumerate()
+        .map(|(k, id)| match m.store.get(*id) {
+            Some(t) => Candidate::from_track(k as i64, t, t.skip_count),
+            None => Candidate {
+                id: k as i64,
+                ..Candidate::default()
+            },
+        })
+        .collect();
+    let mut recent: Vec<usize> = m
+        .history
+        .iter()
+        .filter(|(hp, i, id)| *hp == pl && p.items.get(*i) == Some(id))
+        .map(|(_, i, _)| *i)
+        .collect();
+    if recent.last() != Some(&cur) {
+        recent.push(cur);
+    }
+    let opts = smart_shuffle::Options {
+        now: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+        ..smart_shuffle::Options::default()
+    };
+    smart_shuffle::pick_next(&cands, &recent, &opts, rng.next_u64(), |k| {
+        k != cur && ok(k)
+    })
 }
 
 /// A random row other than `cur` that passes `ok` (the only row of a one-row list
@@ -307,7 +361,7 @@ pub fn next(m: &mut Model, rng: &mut Rng) -> bool {
 }
 
 pub fn previous(m: &mut Model, rng: &mut Rng) -> bool {
-    if m.order == Order::Shuffle && m.now.is_some() {
+    if m.order.is_shuffle() && m.now.is_some() {
         if let Some((pl, i)) = history_back(m) {
             return set_now(m, pl, i);
         }
@@ -464,6 +518,53 @@ mod tests {
             let before = m.now.as_ref().and_then(|n| n.item);
             random(&mut m, &mut rng);
             assert_ne!(m.now.as_ref().and_then(|n| n.item), before);
+        }
+    }
+
+    /// Faz 29: Smart shuffle never repeats the playing row, keeps one artist's
+    /// tracks apart, passes over failed rows and walks back like Shuffle.
+    #[test]
+    fn smart_shuffle_spaces_artists_and_walks_back() {
+        let mut rng = Rng::new(11);
+        let mut m = demo(PlayStatus::Playing);
+        let ids = m.playlists[0].items.clone();
+        for (k, id) in ids.iter().enumerate() {
+            let mut t = crate::library::track::TrackInfo::clone(m.store.get(*id).expect("track"));
+            t.artist = format!("Artist {}", k % 4);
+            t.album_artist.clear();
+            t.album = format!("Album {}", k % 8);
+            m.store.upsert(t);
+        }
+        assert_eq!(Order::parse("smart_shuffle"), Some(Order::SmartShuffle));
+        assert!(Order::SmartShuffle.is_shuffle());
+        m.order = Order::SmartShuffle;
+        let artist = |m: &Model| {
+            m.now
+                .as_ref()
+                .map(|n| n.info.artist.clone())
+                .unwrap_or_default()
+        };
+        let mut played = vec![m.now.as_ref().and_then(|n| n.item)];
+        let mut last = artist(&m);
+        for _ in 0..30 {
+            let before = m.now.as_ref().and_then(|n| n.item);
+            assert!(next(&mut m, &mut rng));
+            assert_ne!(m.now.as_ref().and_then(|n| n.item), before);
+            let now = artist(&m);
+            assert_ne!(now, last, "one artist twice in a row");
+            last = now;
+            played.push(m.now.as_ref().and_then(|n| n.item));
+        }
+        for k in (25..30).rev() {
+            assert!(previous(&mut m, &mut rng));
+            assert_eq!(m.now.as_ref().and_then(|n| n.item), played[k]);
+        }
+        let cur = m.now.as_ref().and_then(|n| n.item).expect("row");
+        let n = m.playlists[0].len();
+        let failed: Vec<(usize, usize)> = (0..n).filter(|&k| k % 2 == 0).map(|k| (0, k)).collect();
+        for _ in 0..20 {
+            let t = auto_next_target(&m, &mut rng, &failed);
+            assert!(t.is_some_and(|(p, k)| p == 0 && k % 2 == 1 && k != cur));
         }
     }
 

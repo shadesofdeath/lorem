@@ -163,7 +163,7 @@ const TRACK_COLUMNS: &str = "t.id, t.path, t.subsong, t.size, t.mtime, t.added, 
      t.album_artist, t.album, t.date, t.genre, t.track_no, t.track_total, t.disc_no, \
      t.disc_total, t.comment, t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, \
      t.rg_album_peak, t.has_art, t.has_lyrics, s.play_count, s.last_played, s.rating, \
-     t.start_ms, t.end_ms";
+     t.start_ms, t.end_ms, s.skip_count";
 
 /// The statement shape [`query::compile`] targets (see also [`search_sql`]).
 const FROM_TRACKS: &str = "FROM tracks t LEFT JOIN stats s ON s.key = t.path || '#' || t.subsong";
@@ -199,6 +199,8 @@ pub struct Stats {
     pub last_played: i64,
     /// 1–5; 0 = unrated.
     pub rating: u8,
+    /// Times the listener moved on early (Faz 29).
+    pub skip_count: u32,
 }
 
 /// A library folder (Preferences › Library).
@@ -862,7 +864,8 @@ impl Db {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT play_count, first_played, last_played, rating FROM stats WHERE key = ?1",
+                "SELECT play_count, first_played, last_played, rating, skip_count FROM stats \
+                 WHERE key = ?1",
             )
             .db()?;
         let mut out = HashMap::new();
@@ -893,12 +896,13 @@ impl Db {
             let mut stmt = self
                 .conn
                 .prepare_cached(
-                    "SELECT play_count, first_played, last_played, rating, key FROM stats",
+                    "SELECT play_count, first_played, last_played, rating, skip_count, key \
+                     FROM stats",
                 )
                 .db()?;
             let rows = stmt
                 .query_map([], |r| {
-                    Ok((r.get::<_, Option<String>>(4)?, stats_from_row(r)?))
+                    Ok((r.get::<_, Option<String>>(5)?, stats_from_row(r)?))
                 })
                 .db()?;
             for row in rows {
@@ -939,7 +943,7 @@ impl Db {
                  ON CONFLICT(key) DO UPDATE SET play_count = COALESCE(play_count, 0) + 1,
                    first_played = COALESCE(NULLIF(first_played, 0), excluded.first_played),
                    last_played = excluded.last_played
-                 RETURNING play_count, first_played, last_played, rating",
+                 RETURNING play_count, first_played, last_played, rating, skip_count",
             )
             .db()?;
         stmt.query_row(params![key, when_unix], stats_from_row).db()
@@ -2724,6 +2728,7 @@ fn track_from_row(r: &Row<'_>) -> rusqlite::Result<(i64, TrackInfo)> {
         rating: int(32)?.clamp(0, 5) as u8,
         start_ms: int(33)?.max(0) as u64,
         end_ms: r.get::<_, Option<i64>>(34)?.map(|v| v.max(0) as u64),
+        skip_count: to_u32(int(35)?),
         ..TrackInfo::default()
     };
     Ok((r.get(0)?, track))
@@ -2745,6 +2750,7 @@ fn stats_from_row(r: &Row<'_>) -> rusqlite::Result<Stats> {
         first_played: int(1)?,
         last_played: int(2)?,
         rating: int(3)?.clamp(0, 5) as u8,
+        skip_count: to_u32(int(4)?),
     })
 }
 
@@ -3296,6 +3302,7 @@ mod tests {
             rg_album_peak: Some(1.0),
             rating: 4,
             play_count: 3,
+            skip_count: 1,
             last_played: NOW - 10,
             has_art: true,
             has_lyrics: true,
@@ -3308,6 +3315,14 @@ mod tests {
             db.record_play(&t.key(), when).expect("play");
         }
         db.set_rating(&t.key(), 4).expect("rate");
+        let skip = Listen {
+            key: t.key(),
+            started: NOW - 5,
+            listened_ms: 5_000,
+            duration_ms: t.duration_ms,
+            outcome: Outcome::Skipped,
+        };
+        db.record_listen(&skip).expect("skip");
         // Not stored: the app's id and the art key (the CUE region is, since version 2).
         let expected = TrackInfo {
             id: 0,
@@ -3483,6 +3498,7 @@ mod tests {
             first_played: NOW - 100,
             last_played: NOW - 100,
             rating: 0,
+            skip_count: 0,
         };
         assert_eq!(db.record_play(&key, NOW - 100), Ok(first));
         let second = Stats {
@@ -4269,7 +4285,8 @@ mod tests {
                 play_count: 7,
                 first_played: NOW - 900,
                 last_played: NOW - 100,
-                rating: 4
+                rating: 4,
+                skip_count: 0,
             })
         );
         assert_eq!(

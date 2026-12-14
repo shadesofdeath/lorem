@@ -90,6 +90,8 @@ enum WriteCmd {
         key: String,
         when: i64,
     },
+    /// A finished listen for the listening history (Faz 29).
+    RecordListen(crate::library::db::Listen),
     SetRating {
         keys: Vec<String>,
         rating: u8,
@@ -423,6 +425,12 @@ impl Library {
         let _ = self.write.send(WriteCmd::RecordPlay { key, when });
     }
 
+    /// Records a finished listen in the listening history (Faz 29).
+    pub fn record_listen(&self, listen: crate::library::db::Listen) {
+        self.stats_sent.fetch_add(1, Ordering::AcqRel);
+        let _ = self.write.send(WriteCmd::RecordListen(listen));
+    }
+
     pub fn set_rating(&self, keys: Vec<String>, rating: u8) {
         self.stats_sent.fetch_add(1, Ordering::AcqRel);
         let _ = self.write.send(WriteCmd::SetRating { keys, rating });
@@ -630,6 +638,9 @@ fn writer(
     if let Err(e) = db.purge_missing(now_unix(), PURGE_DAYS) {
         crate::log_error!("library purge: {e}");
     }
+    if let Err(e) = db.trim_history(crate::library::db::HISTORY_MAX) {
+        crate::log_error!("listening history: {e}");
+    }
     let mut watcher: Option<LibraryWatcher> = None;
     let mut paused = false;
     restart_watch(&db, &mut watcher, &tx, &out, paused);
@@ -774,6 +785,12 @@ fn writer(
             WriteCmd::RecordPlay { key, when } => {
                 if let Err(e) = db.record_play(&key, when) {
                     crate::log_error!("play count: {e}");
+                }
+                stats_done.fetch_add(1, Ordering::AcqRel);
+            }
+            WriteCmd::RecordListen(listen) => {
+                if let Err(e) = db.record_listen(&listen) {
+                    crate::log_error!("listening history: {e}");
                 }
                 stats_done.fetch_add(1, Ordering::AcqRel);
             }

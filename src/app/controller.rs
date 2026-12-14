@@ -29,6 +29,7 @@ use crate::ui::state::{LayoutKind, Pane, UiState};
 use crate::ui::theme::ThemeMode;
 use crate::ui::widgets::{listview, menubar, props};
 
+mod artist_radio;
 mod chapters;
 mod edit;
 mod library;
@@ -41,6 +42,7 @@ mod sleep;
 mod tags;
 mod transfer;
 mod tree;
+pub use artist_radio::APP_ARTIST_RADIO;
 pub use chapters::APP_CHAPTERS;
 pub use edit::{min_col_width, MIN_COL_W};
 pub use library::{SendMode, SMART_PLAYLISTS};
@@ -178,6 +180,10 @@ pub struct Effects {
     pub save_positions: bool,
     /// Plays to count in the library: (`path#subsong`, Unix time).
     pub played: Vec<(String, i64)>,
+    /// Finished listens for the listening history (Faz 29).
+    pub listened: Vec<crate::library::db::Listen>,
+    /// A similar-artist radio to build from this track (Faz 29).
+    pub artist_radio: Option<crate::library::track::TrackInfo>,
     /// "Now playing" / scrobble events for the scrobbler thread (§16).
     pub scrobble: Vec<crate::integrations::scrobble::ScrobbleEvent>,
     /// Ratings to store in the library: (keys, rating 0–5).
@@ -335,6 +341,9 @@ pub struct Controller {
     persist: Option<Persist>,
     /// Listening progress of the playing track (play counts).
     listen: library::Listen,
+    /// The track changed by itself (end of the previous one): its listen ended
+    /// as finished, not skipped (Faz 29).
+    listen_finished: bool,
     /// Listening time of the playing track for Last.fm / ListenBrainz.
     scrobbling: crate::integrations::scrobble::PlayTracker,
     /// A library service answers tree requests (otherwise the track store does).
@@ -396,6 +405,7 @@ impl Controller {
             histories: std::collections::HashMap::new(),
             persist: None,
             listen: library::Listen::default(),
+            listen_finished: false,
             scrobbling: Default::default(),
             library_backed: false,
             tree_seq: 0,
@@ -2394,6 +2404,7 @@ impl Controller {
             self.dirty(self.f.rows);
         }
         if out.track_changed {
+            self.listen_finished = true;
             // A gapless start of a long track continues at its resume point.
             if self.resume_long_track() {
                 self.player.seek(&self.m, (self.clock)());
@@ -2585,6 +2596,8 @@ impl Controller {
             Cmd::SmartPlaylist(i) => self.create_smart_playlist(gfx, usize::from(i)),
             Cmd::Chapter(i) => self.go_to_chapter(usize::from(i)),
             Cmd::NextChapter => self.next_chapter(),
+            Cmd::ArtistRadio => self.start_artist_radio(false),
+            Cmd::ArtistRadioSelection => self.start_artist_radio(true),
             Cmd::PreviousChapter => self.previous_chapter(),
             Cmd::SleepAfterTrack => self.sleep_after_track(),
             Cmd::CursorFollowsPlayback => {
