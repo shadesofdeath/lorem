@@ -997,3 +997,31 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 35] Explorer'da göster: ilk seçili albümün (seçim yoksa imlecin) ilk dosyası — mevcut komut tek dosya alıyor.
 - [Faz 35] Varsayılanlar: sıralama ve boyut varsayılandayken state.toml'a yazılmaz, `view.album_grid` varsayılan kapalı — mevcut state dosyaları ve golden görüntüler değişmez.
 - [Faz 35] Anlık görüntüler: yalnız xtask betikleri, MATRIX'e dokunulmadı — golden görüntüler ve paralel birleştirmelerle çakışma riski yok.
+- [Faz 44] Analiz hızı ve süresi: mono, 11025 Hz, dosyanın ilk 10 dakikası — tempo ve ton için yeterli bant, uzun miksler/konserlerde süre ve bellek sınırlı kalır; mevcut resampler ve çözücüler kullanılır.
+- [Faz 44] Tempo yöntemi: log sıkıştırmalı spektral akı → otokorelasyon (mevcut FFT) → 4 dişli tarak × 120 BPM merkezli log-normal öncül, 60–200 BPM, 0.01 inceltme, 0.1 BPM saklama — yeni crate yok, kısa parçalarda kararlı.
+- [Faz 44] Oktav kuralı: yarım/aynı/çift adaylardan backbeat'i (kick vuruşta, snare sonrakinde; 120 Hz altı/üstü bantlar) en güçlü olan seçilir; backbeat yoksa ve her vuruş eşitse (oran ≥ 0.7) 200'ü aşmadan iki katına çıkılır — D&B 174 olarak, house 128 olarak çıkar; belgelendi (tempo.rs), testler ±1 BPM.
+- [Faz 44] Sabit ton/sessizlik: onset zarfında 2.0'ı aşan en az 16 çerçeve yoksa tempo yok — sürekli tonun sızıntı dalgalanması sahte tempo vermez.
+- [Faz 44] Ton yöntemi: 55 Hz–2 kHz spektral tepe kromagramı (çerçeve başına normalize), Krumhansl–Kessler profilleri, Pearson; korelasyon < 0.55 ise ton yok — davul/gürültü 0.3–0.5, tonal müzik 0.8–0.97 ölçüldü.
+- [Faz 44] Saklama: `tracks.bpm`/`tracks.initial_key` etiket aynası (şema v6, TAGS_VERSION 2) — değer etikette yaşar, kitaplık yeniden taramada aynı sonucu bulur; analiz sonucu yalnızca etiket yazılınca kitaplığa girer.
+- [Faz 44] Ton biçimi: kitaplıkta standart kısa biçim (`Am`, `F#`, `Bb`), gösterim süreç genelinde `display.key_notation` ile (standard | camelot | openkey); Türkçede harf adları + majör/minör — sorgu her gösterimdeki değeri eşler.
+- [Faz 44] Ayar yeri: `[display] key_notation` (Preferences › Display › Library) — gösterim tercihi; `[library]` Reset all settings'te korunur ve canlı uygulanmaz.
+- [Faz 44] BPM etiket metni: ID3v2/MP4/WAV/AIFF'te tam sayı (TBPM tam sayı ister), Vorbis/APE'de kesirliyse bir ondalık — biçimlerin kendi kuralları.
+- [Faz 44] `%bpm%` yuvarlanmış, `%bpm_exact%` bir ondalık; sorguda `bpm` gösterildiği gibi (ROUND) karşılaştırılır — kullanıcının gördüğü değerle eşleşir.
+- [Faz 44] Onay: sonuçlar pencerede gösterilir, etiketler yalnızca Write tags ile yazılır; Close/Esc atar ve işi durdurur, Stop yarım sonuçları yazılabilir bırakır.
+- [Faz 44] Menü yeri: Tagging alt menüsü (Library › Tagging ve satır menüsü › Tagging ortak) — golden'lardaki üst düzey menüler değişmez; kısayol ağacında Library › Tagging altında.
+- [Faz 44] Kapsam: akışlar ve CUE bölgeleri analiz edilmez (`taggable` ile aynı) — CUE parçasının etiketi görüntü dosyasının tamamına yazılırdı.
+- [Faz 44] İş parçacığı: (çekirdek − 1).clamp(1, 8), dosya sayısını aşmaz; iş sırasında RG taraması da sürerse durum çubuğu ilerlemesi sonuncusunu gösterir.
+- [Faz 44] Pencere mesaj kimliği APP_BPMSCAN = 41 — boş aralık; birleşmede çakışma olursa değiştirilebilir.
+- [Faz 46] Ölçüm: tek `ebur128` durumu `Mode::I | TRUE_PEAK | LRA` ile; örnek tepe, gerçek tepe ve LRA aynı geçişte — ikinci çözme yok, yeni crate yok.
+- [Faz 46] Albüm değerleri: kazanç ortak geçitli loudness'tan (Faz 11 gibi), LRA tüm parçaların kısa süreli bloklarından birlikte (`loudness_range_multiple`), tepeler parçaların en yükseği — EBU 3342'nin "program" tanımına uyar; parça LRA'larının ortalaması değil.
+- [Faz 46] Tepe etiketleri: varsayılan örnek tepe (ReplayGain 2.0'ın `REPLAYGAIN_*_PEAK` tanımı); "Use true peak for peak tags" işaretliyse gerçek tepe — brief varsayılanı kapalı istiyor; Faz 11 gerçek tepe yazıyordu, bu bir davranış değişikliği (clipping önleme biraz daha az temkinli; isteyen kutuyu işaretler).
+- [Faz 46] Seçeneğin yeri: sonuç penceresindeki onay kutusu, durumu `[playback] rg_true_peak_tags` olarak saklanır (BEYOND_README) — Preferences'a eklenmedi; seçim yazma anında anlamlı, Reapply gerekmez (bir sonraki pencere okur).
+- [Faz 46] Onay: RG taraması da Faz 44 penceresini (`Kind::Loudness`) kullanır; etiketler yalnızca Write tags ile yazılır — brief sonuçların pencerede gösterilmesini istiyor ve iki analiz aynı akışı paylaşır; Faz 11'deki "bitince doğrudan yaz" ve `main.rg_skipped` mesajı kalktı (atlananlar pencerede).
+- [Faz 46] Saklama: gerçek tepe ve LRA etiket değil ölçüm; tarama bitince yazılsın yazılmasın kitaplığa (`Db::set_loudness`, UPDATE) ve depoya girer; etiket UPSERT'i bu sütunlara dokunmaz, `refresh_tracks` yeni kayıtta yoksa eskisini korur — tekrar taramadan kaybolmaz.
+- [Faz 46] Durdurma: Stop'ta ölçülen parça değerleri yazılabilir kalır, albüm değerleri hesaplanmaz (albüm çifti dokunulmaz) ve kitaplığa ölçüm saklanmaz — yarım albüm yanlış albüm değeri verirdi.
+- [Faz 46] Parça olarak tarama: önceki albüm gerçek tepe/LRA değerleri korunur (`Edit::ReplayGain { album: None }` ile aynı mantık).
+- [Faz 46] Remove ReplayGain tags: saklanan gerçek tepe/LRA silinmez — sesin ölçümüdür, etiketlerden bağımsız; yeni tarama üzerine yazar.
+- [Faz 46] Birimler ve biçim: gerçek tepe dBTP (`+0.48 dBTP`, işaretli, 0.01), örnek tepe pencerede dBFS, LRA `6.4 LU` (0.1); kitaplıkta dBTP/LU olarak REAL; dijital sessizlik −200 dB'e kıstırılır.
+- [Faz 46] Sorgu adları: `true peak`, `lra`, `album true peak`, `album lra` (diğer çok sözcüklü alanlar gibi boşluklu); ayrıştırıcıya üç sözcüklü alan adı bakışı eklendi; karşılaştırma gösterilen hassasiyette (ROUND 2 / 1).
+- [Faz 46] Properties: ReplayGain bölümüne dört satır yalnızca seçimde değer varsa — golden'lar (değersiz demo) değişmez; değerler alanların metniyle (`%true_peak%` …).
+- [Faz 46] Pencere boyutu: parça taraması 720×460, albüm taraması 880×460 (iki ek sütun), BPM/ton 640×440 olarak kaldı.
