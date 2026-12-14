@@ -83,6 +83,9 @@ pub struct TagStatsReport {
 enum WriteCmd {
     Rescan,
     AddFolder(String),
+    /// Folders listed in `config.toml` (`[library] folders`): the ones the
+    /// library does not have are added and read, with this watch flag.
+    AddListed(Vec<String>, bool),
     RemoveFolder(String),
     SetWatch(bool),
     Batch(Changes),
@@ -300,6 +303,20 @@ impl Library {
     /// Opens `db_path` on two threads and starts the startup work (purge,
     /// incremental rescan, watchers). `poster` wakes the UI (none in tests).
     pub fn start(db_path: &Path, poster: Option<Poster>) -> Library {
+        Library::start_with_folders(db_path, poster, Vec::new(), true)
+    }
+
+    /// [`Library::start`] that first adds the `listed` folders the database
+    /// does not have yet (`config.toml` `[library] folders`, README §17.1),
+    /// watched when `watch`; the startup scan then reads them. A folder that
+    /// is not listed is never removed: the database keeps the folders (§10),
+    /// so an empty or reset `config.toml` leaves the library as it is.
+    pub fn start_with_folders(
+        db_path: &Path,
+        poster: Option<Poster>,
+        listed: Vec<String>,
+        watch: bool,
+    ) -> Library {
         let (wtx, wrx) = mpsc::channel::<WriteCmd>();
         let (rtx, rrx) = mpsc::channel::<ReadCmd>();
         let (etx, erx) = mpsc::channel::<LibEvent>();
@@ -322,7 +339,18 @@ impl Library {
         );
         let writer_thread = std::thread::Builder::new()
             .name("lorem-library".into())
-            .spawn(move || writer(&path_w, wrx, wtx_w, out_w, cancel_w, done_w, ready_tx))
+            .spawn(move || {
+                writer(
+                    &path_w,
+                    (listed, watch),
+                    wrx,
+                    wtx_w,
+                    out_w,
+                    cancel_w,
+                    done_w,
+                    ready_tx,
+                )
+            })
             .ok();
         let (path_r, out_r, done_r) = (db_path.to_path_buf(), out, stats_done);
         let reader_thread = std::thread::Builder::new()
@@ -364,6 +392,15 @@ impl Library {
 
     pub fn remove_folder(&self, path: &str) {
         let _ = self.write.send(WriteCmd::RemoveFolder(path.to_string()));
+    }
+
+    /// Adds the folders of `folders` the library does not have (a folder
+    /// listed by hand in `config.toml` while running) and reads them; the
+    /// others stay as they are.
+    pub fn add_listed_folders(&self, folders: Vec<String>, watch: bool) {
+        if !folders.is_empty() {
+            let _ = self.write.send(WriteCmd::AddListed(folders, watch));
+        }
     }
 
     /// "Watch for changes" for every folder.
@@ -573,6 +610,71 @@ fn roots_of(folders: &[Folder]) -> Vec<PathBuf> {
     folders.iter().map(|f| PathBuf::from(&f.path)).collect()
 }
 
+/// What `config.toml`'s `[library]` becomes for the library's `folders`
+/// (README §17.1: the file shows them; the database keeps them, §10): `None`
+/// when it already says so. `watch` follows the folders, as "Watch for
+/// changes" does (on when one is watched); with no folders it stays.
+pub fn listed_folders(
+    lib: &crate::config::settings::LibrarySettings,
+    folders: &[Folder],
+) -> Option<(Vec<String>, bool)> {
+    let paths: Vec<String> = folders.iter().map(|f| f.path.clone()).collect();
+    let watch = if folders.is_empty() {
+        lib.watch
+    } else {
+        folders.iter().any(|f| f.watch)
+    };
+    (lib.folders != paths || lib.watch != watch).then_some((paths, watch))
+}
+
+/// The folders `new` lists that `old` did not (`config.toml` edited while
+/// running), compared as the library compares folders.
+pub fn newly_listed(
+    old: &crate::config::settings::LibrarySettings,
+    new: &crate::config::settings::LibrarySettings,
+) -> Vec<String> {
+    let norm = |p: &String| crate::library::db::normalize_path(p.trim());
+    new.folders
+        .iter()
+        .filter(|p| {
+            let n = norm(p);
+            !n.is_empty() && !old.folders.iter().any(|o| norm(o).eq_ignore_ascii_case(&n))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Adds the folders of `listed` that `db` does not have (compared as
+/// [`Db::add_folder`] compares them: normalized, ASCII case-insensitive) and
+/// returns the ones added; folders already there keep their watch flag.
+fn add_listed_folders(db: &Db, listed: &[String], watch: bool, out: &Out) -> Vec<PathBuf> {
+    let mut have: Vec<String> = db
+        .folders()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    let mut added = Vec::new();
+    for p in listed {
+        let path = crate::library::db::normalize_path(p.trim());
+        if path.is_empty() || have.iter().any(|h| h.eq_ignore_ascii_case(&path)) {
+            continue;
+        }
+        match db.add_folder(&path, watch) {
+            Ok(_) => {
+                crate::log_info!("library: added folder {path} (config.toml)");
+                added.push(PathBuf::from(&path));
+                have.push(path);
+            }
+            Err(e) => out.send(LibEvent::Error(crate::t!(
+                "library.add_folder_failed",
+                error = e
+            ))),
+        }
+    }
+    added
+}
+
 /// Restarts the folder watcher on the watched folders and reports the list.
 fn restart_watch(
     db: &Db,
@@ -614,8 +716,10 @@ fn restart_watch(
     out.send(LibEvent::Folders(folders));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn writer(
     path: &Path,
+    (listed, listed_watch): (Vec<String>, bool),
     rx: Receiver<WriteCmd>,
     tx: Sender<WriteCmd>,
     out: Out,
@@ -641,6 +745,9 @@ fn writer(
     if let Err(e) = db.trim_history(crate::library::db::HISTORY_MAX) {
         crate::log_error!("listening history: {e}");
     }
+    // Folders listed in config.toml that the database lacks: in the first
+    // folder report and read by the startup scan.
+    add_listed_folders(&db, &listed, listed_watch, &out);
     let mut watcher: Option<LibraryWatcher> = None;
     let mut paused = false;
     restart_watch(&db, &mut watcher, &tx, &out, paused);
@@ -668,6 +775,14 @@ fn writer(
                         "library.add_folder_failed",
                         error = e
                     ))),
+                }
+            }
+            WriteCmd::AddListed(listed, watch) => {
+                let added = add_listed_folders(&db, &listed, watch, &out);
+                if !added.is_empty() {
+                    restart_watch(&db, &mut watcher, &tx, &out, paused);
+                    // Only the new folders need reading.
+                    run_scan(&mut db, &added, &out, &cancel);
                 }
             }
             WriteCmd::RemoveFolder(p) => {
@@ -1218,5 +1333,60 @@ mod tests {
         assert_eq!(parse_sort("artist"), Ok(Some(("artist".into(), false))));
         assert_eq!(parse_sort("Year DESC"), Ok(Some(("year".into(), true))));
         assert!(parse_sort("nonsense").is_err());
+    }
+
+    fn lib_settings(folders: &[&str], watch: bool) -> crate::config::settings::LibrarySettings {
+        crate::config::settings::LibrarySettings {
+            folders: folders.iter().map(|f| f.to_string()).collect(),
+            watch,
+        }
+    }
+
+    fn folder(path: &str, watch: bool) -> Folder {
+        Folder {
+            id: 0,
+            path: path.into(),
+            watch,
+        }
+    }
+
+    #[test]
+    fn config_toml_shows_the_library_folders() {
+        // Nothing to write when the file already says it.
+        let s = lib_settings(&[r"D:\Music"], true);
+        assert_eq!(listed_folders(&s, &[folder(r"D:\Music", true)]), None);
+        // Folders added in Preferences (or by an older version) appear.
+        let s = lib_settings(&[], true);
+        assert_eq!(
+            listed_folders(&s, &[folder(r"D:\Music", true), folder(r"E:\Rips", false)]),
+            Some((vec![r"D:\Music".to_string(), r"E:\Rips".to_string()], true))
+        );
+        // A path written by hand takes the library's spelling.
+        let s = lib_settings(&["d:/music/"], true);
+        assert_eq!(
+            listed_folders(&s, &[folder(r"D:\Music", true)]),
+            Some((vec![r"D:\Music".to_string()], true))
+        );
+        // Watching follows the folders ("Watch for changes" off for all) ...
+        let s = lib_settings(&[r"D:\Music"], true);
+        assert_eq!(
+            listed_folders(&s, &[folder(r"D:\Music", false)]),
+            Some((vec![r"D:\Music".to_string()], false))
+        );
+        // ... and stays as it is without folders.
+        let s = lib_settings(&[r"D:\Gone"], false);
+        assert_eq!(listed_folders(&s, &[]), Some((Vec::new(), false)));
+        assert_eq!(listed_folders(&lib_settings(&[], false), &[]), None);
+    }
+
+    #[test]
+    fn folders_listed_while_running_are_the_new_ones() {
+        let old = lib_settings(&[r"D:\Music"], true);
+        let new = lib_settings(&["d:/music/", r"E:\Rips", "  ", r"e:\rips\"], true);
+        // The same folder spelled differently is not new; blanks are skipped;
+        // a folder listed twice is the library's to merge.
+        assert_eq!(newly_listed(&old, &new), [r"E:\Rips", r"e:\rips\"]);
+        // Left out is not removed: nothing new to add.
+        assert!(newly_listed(&new, &lib_settings(&[], true)).is_empty());
     }
 }

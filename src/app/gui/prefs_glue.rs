@@ -91,6 +91,12 @@ impl Gui {
     /// applied at once (§17.2) through the paths the menus, the toolbar and
     /// the dialogs use; saving is up to the caller.
     fn put_settings(&mut self, old: &Settings, new: Settings) -> Vec<Reapply> {
+        // Folders listed by hand in config.toml: the library adds the ones it
+        // lacks (none are removed for being left out, README §10).
+        let listed = crate::app::library::newly_listed(&old.library, &new.library);
+        if let Some(lib) = &self.library {
+            lib.add_listed_folders(listed, new.library.watch);
+        }
         let what = reapply::reapply(old, &new);
         self.settings = new;
         if what.is_empty() {

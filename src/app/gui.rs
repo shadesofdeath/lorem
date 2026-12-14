@@ -3805,6 +3805,15 @@ impl Gui {
                 }
                 LibEvent::Folders(f) => {
                     self.lib_folders = f.iter().map(|x| x.path.clone()).collect();
+                    // config.toml shows the library's folders (README §17.1);
+                    // the database keeps them (§10).
+                    if let Some((folders, watch)) =
+                        crate::app::library::listed_folders(&self.settings.library, &f)
+                    {
+                        self.settings.library.folders = folders;
+                        self.settings.library.watch = watch;
+                        self.save_settings_now();
+                    }
                     if let Some(w) = self.prefs.as_mut() {
                         w.set_folders(f);
                     }
@@ -4611,7 +4620,13 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         if !owed.moved.is_empty() {
             gui.ctl.files_moved(&owed.moved);
         }
-        gui.library = Some(Library::start(&paths.library_db(), Some(main.poster())));
+        // Folders listed in config.toml that the database lacks are added first.
+        gui.library = Some(Library::start_with_folders(
+            &paths.library_db(),
+            Some(main.poster()),
+            gui.settings.library.folders.clone(),
+            gui.settings.library.watch,
+        ));
         gui.ctl.library_backed = true;
         if let Some(lib) = &gui.library {
             lib.tree(gui.ctl.u.tree.view());

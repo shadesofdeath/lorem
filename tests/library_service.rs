@@ -353,6 +353,96 @@ fn watched_folders_pick_up_new_renamed_and_deleted_files() {
     assert!(search(&mut lib, 5, "cold fruit").is_empty());
 }
 
+/// The folders of a `LibEvent::Folders` report, as (lower-case path, watch).
+fn folder_report(ev: &[LibEvent]) -> Vec<(String, bool)> {
+    match ev.last() {
+        Some(LibEvent::Folders(f)) => {
+            let mut v: Vec<(String, bool)> =
+                f.iter().map(|f| (f.path.to_lowercase(), f.watch)).collect();
+            v.sort();
+            v
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn folders_listed_in_config_toml_are_added_once_and_never_removed() {
+    let home = TempDir::new("liblisted-home");
+    let a = TempDir::new("liblisted-a");
+    let b = TempDir::new("liblisted-b");
+    let c = TempDir::new("liblisted-c");
+    wav(
+        &a.0,
+        "Northern Static",
+        "Low Tide Radio",
+        "Indie Rock",
+        2019,
+        1,
+        "Harbour Lights",
+    );
+    wav(
+        &b.0,
+        "Mara Velden",
+        "Glass Orchard",
+        "Jazz",
+        2021,
+        1,
+        "Cold Fruit",
+    );
+    wav(
+        &c.0,
+        "Ilse Corva",
+        "Paper Satellites",
+        "Electronic",
+        2023,
+        1,
+        "Apogee",
+    );
+    let db = home.0.join("library.db");
+    let lower = |d: &TempDir| d.0.to_string_lossy().to_lowercase();
+
+    // A folder added in Preferences (watched).
+    let mut lib = Events::new(Library::start(&db, None));
+    lib.wait("startup", |e| matches!(e, LibEvent::Changed));
+    lib.lib.add_folder(&a.0);
+    lib.wait("first scan", |e| matches!(e, LibEvent::Scanned(_)));
+    drop(lib);
+
+    // config.toml lists it again in another spelling, and B by hand
+    // (`watch = false`): B is added, A keeps its watch flag, and the first
+    // folder report already has both.
+    let a_again = a.0.to_string_lossy().to_uppercase() + "\\";
+    let b_by_hand = b.0.to_string_lossy().replace('\\', "/") + "/";
+    let mut lib = Events::new(Library::start_with_folders(
+        &db,
+        None,
+        vec![a_again, b_by_hand],
+        false,
+    ));
+    let ev = lib.wait("folders", |e| matches!(e, LibEvent::Folders(_)));
+    let mut want = vec![(lower(&a), true), (lower(&b), false)];
+    want.sort();
+    assert_eq!(folder_report(&ev), want);
+    lib.wait("startup scan", |e| matches!(e, LibEvent::Scanned(_)));
+    assert_eq!(search(&mut lib, 1, "cold fruit"), ["Cold Fruit"]);
+    assert_eq!(search(&mut lib, 2, "harbour"), ["Harbour Lights"]);
+
+    // Listed while running (config.toml edited): read at once.
+    lib.lib
+        .add_listed_folders(vec![c.0.to_string_lossy().into_owned()], true);
+    lib.wait("listed scan", |e| matches!(e, LibEvent::Scanned(_)));
+    assert_eq!(search(&mut lib, 3, "apogee"), ["Apogee"]);
+    drop(lib);
+
+    // Left out of config.toml (or the file reset): every folder stays.
+    let mut lib = Events::new(Library::start_with_folders(&db, None, Vec::new(), true));
+    let ev = lib.wait("folders", |e| matches!(e, LibEvent::Folders(_)));
+    let mut want = vec![(lower(&a), true), (lower(&b), false), (lower(&c), true)];
+    want.sort();
+    assert_eq!(folder_report(&ev), want);
+}
+
 #[test]
 fn written_tags_update_library_records() {
     let home = TempDir::new("libsvc-tags-home");

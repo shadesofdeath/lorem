@@ -71,8 +71,10 @@ pub enum Reapply {
 
 /// What must be applied again for `new` to be in effect where `old` was.
 /// Keys without a live effect: `playback.resume` (read at start-up) and
-/// `[library]` (the library database keeps the folders and their watch flags,
-/// README §10).
+/// `[library]`, whose folders and watch flags the library database keeps
+/// (README §10): a folder newly listed there is added by the window itself
+/// (`newly_listed`, watched as `watch` says), and the file then shows the
+/// database's list (`listed_folders`).
 pub fn reapply(old: &Settings, new: &Settings) -> Vec<Reapply> {
     let (g, h) = (&old.general, &new.general);
     let (d, e) = (&old.display, &new.display);
