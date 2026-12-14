@@ -713,7 +713,11 @@ pub fn advanced() -> Vec<Row> {
             |v, _, i| v.log_level = pick(&LEVELS, i, v.log_level),
         ),
         Row::title("prefs.advanced.data"),
-        Row::buttons(&[("prefs.advanced.open_data_folder", PrefsCmd::OpenDataFolder)]),
+        Row::buttons(&[
+            ("prefs.advanced.open_data_folder", PrefsCmd::OpenDataFolder),
+            ("prefs.advanced.backup", PrefsCmd::Backup),
+            ("prefs.advanced.restore", PrefsCmd::Restore),
+        ]),
         Row::title("prefs.advanced.reset"),
         Row::buttons(&[("prefs.advanced.reset_all", PrefsCmd::ResetAllSettings)]),
     ]
@@ -1180,6 +1184,8 @@ mod tests {
             cmds,
             [
                 Effect::Command(PrefsCmd::OpenDataFolder),
+                Effect::Command(PrefsCmd::Backup),
+                Effect::Command(PrefsCmd::Restore),
                 Effect::Command(PrefsCmd::ResetAllSettings)
             ]
         );

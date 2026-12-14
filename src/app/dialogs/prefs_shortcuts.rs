@@ -91,6 +91,8 @@ const NAMES: &[(&str, &[&str])] = &[
     ("file.new_playlist", &[FILE, "menu.new_playlist"]),
     ("file.load_playlist", &[FILE, "menu.file.load_playlist"]),
     ("file.save_playlist", &[FILE, "menu.file.save_playlist"]),
+    ("file.backup", &[FILE, "menu.file.backup"]),
+    ("file.restore", &[FILE, "menu.file.restore"]),
     ("file.preferences", &[FILE, "menu.file.preferences"]),
     ("file.exit", &[FILE, "menu.file.exit"]),
     ("edit.undo", &[EDIT, "menu.edit.undo"]),

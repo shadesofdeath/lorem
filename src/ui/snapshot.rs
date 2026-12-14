@@ -502,7 +502,7 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | mini-player[:width] | equalizer[:Save] |
 /// parametric-eq[:profile|search] | speed | add-location | radio |
-/// about[:licenses]`: the dialog's client area at its default size
+/// restore[:nolibrary] | about[:licenses]`: the dialog's client area at its default size
 /// (`lyrics`: layout A's Lyrics window; `mini-player`: the mini player, `:width`
 /// in 96-DPI px; `equalizer:save`: with the Save preset… name box open;
 /// `parametric-eq:profile`: a headphone profile just loaded,
@@ -744,6 +744,12 @@ fn render_dialog(
             &u.t,
             u.scale,
             "http://radio.example:8000/night-ferry.pls",
+        ),
+        "restore" => crate::app::dialogs::restore::snapshot(
+            gfx,
+            &u.t,
+            u.scale,
+            !page.trim().eq_ignore_ascii_case("nolibrary"),
         ),
         "radio" => crate::app::dialogs::radio::snapshot(
             gfx,
@@ -1564,6 +1570,11 @@ pub const MATRIX: &[(&str, &str)] = &[
         "dialog-preferences-advanced-dark",
         "--theme dark --dialog preferences:Advanced",
     ),
+    // Faz 37: Back up… and Restore… beside Open data folder.
+    (
+        "dialog-preferences-advanced-tr-light",
+        "--theme light --lang tr --dialog preferences:Advanced",
+    ),
     (
         "dialog-preferences-general-150",
         "--theme light --scale 1.5 --dialog preferences:General",
@@ -1689,6 +1700,17 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-add-location-dark",
         "--theme dark --dialog add-location",
+    ),
+    // Faz 37: File › Restore….
+    ("dialog-restore-light", "--theme light --dialog restore"),
+    ("dialog-restore-dark", "--theme dark --dialog restore"),
+    (
+        "dialog-restore-tr-light",
+        "--theme light --lang tr --dialog restore",
+    ),
+    (
+        "dialog-restore-nolibrary-150",
+        "--theme dark --scale 1.5 --dialog restore:nolibrary",
     ),
     // Faz 12: radio browser.
     ("dialog-radio-light", "--theme light --dialog radio"),

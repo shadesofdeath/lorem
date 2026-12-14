@@ -41,6 +41,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod backup;
 mod history;
 mod scrobble_queue;
 pub use history::{Listen, Outcome, SkipStats, HISTORY_MAX};

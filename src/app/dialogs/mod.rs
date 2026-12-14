@@ -36,6 +36,7 @@ pub mod prefs_plugins;
 pub mod prefs_shortcuts;
 pub mod properties;
 pub mod radio;
+pub mod restore;
 pub mod search;
 pub mod speed;
 pub mod stats;
@@ -45,6 +46,8 @@ pub mod stats;
 pub enum Action {
     /// Destroy the dialog.
     Close,
+    /// File › Restore… › Full restore or Ratings and statistics only (Faz 37).
+    Restore(Box<crate::config::backup::Backup>, restore::RestoreMode),
     /// Run Library search number `seq`.
     Search {
         seq: u64,
@@ -216,6 +219,10 @@ pub enum PrefsCmd {
     ExportRadioFavorites,
     /// Advanced › Open data folder.
     OpenDataFolder,
+    /// Advanced › Back up… and Restore… (Faz 37; also `Cmd::Backup`,
+    /// `Cmd::Restore`).
+    Backup,
+    Restore,
     /// Advanced › Reset all settings (the application asks first).
     ResetAllSettings,
     /// Display › Formatting › Reset: the format string back to its default

@@ -241,6 +241,8 @@ impl Gui {
             },
             PrefsCmd::ExportRadioFavorites => self.export_radio_favorites(),
             PrefsCmd::OpenDataFolder => self.open_data_folder(),
+            PrefsCmd::Backup => self.backup(),
+            PrefsCmd::Restore => self.restore(),
             PrefsCmd::ResetAllSettings => {
                 self.prefs_dialog(|owner| {
                     dialogs::ask(Some(owner), "Lorem", t!("prefs.advanced.reset_question"))
