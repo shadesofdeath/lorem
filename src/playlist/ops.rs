@@ -138,6 +138,7 @@ fn trim_zeros(digits: &[u8]) -> &[u8] {
 /// - numbers, 0 = empty: `duration`, `disc`, `bitrate`, `samplerate`,
 ///   `rating`, `last_played`; `playcount` (0 is a count, not empty);
 /// - `bpm` (tenths) and `key` (around the Camelot wheel, other text after);
+/// - `true_peak`, `lra` and their album values (hundredths);
 /// - `tracknumber`: disc, then track (a missing disc counts as disc 1;
 ///   empty without a track number);
 /// - `mark` is always empty; other keys use [`TrackInfo::field`] as text.
@@ -170,6 +171,18 @@ pub fn sort_value(t: &TrackInfo, key: &str) -> SortValue {
         "bpm" => t.bpm.map_or(SortValue::Empty, |b| {
             SortValue::nonzero((f64::from(b) * 10.0).round() as u64)
         }),
+        // Faz 46: dB and LU in hundredths (true peaks from −200 dBTP up).
+        "true_peak" | "album_true_peak" | "lra" | "album_lra" => {
+            let v = match key {
+                "true_peak" => t.true_peak,
+                "album_true_peak" => t.album_true_peak,
+                "lra" => t.lra,
+                _ => t.album_lra,
+            };
+            v.map_or(SortValue::Empty, |v| {
+                SortValue::Number(((f64::from(v) + 200.0).max(0.0) * 100.0).round() as u64)
+            })
+        }
         "key" => match crate::library::musickey::Key::parse(&t.key) {
             Some(k) => SortValue::Number(u64::from(k.order())),
             None if t.key.is_empty() => SortValue::Empty,
@@ -575,6 +588,33 @@ mod tests {
         };
         assert_eq!(sort_value(&untagged, "last_played"), SortValue::Empty);
         assert_eq!(sort_value(&untagged, "path"), SortValue::Empty);
+    }
+
+    /// Faz 44 / 46: tempo, key and the scan's loudness values sort as numbers, the
+    /// tracks without one last.
+    #[test]
+    fn measured_values_sort_as_numbers() {
+        let t = |bpm: Option<f32>, key: &str, tp: Option<f32>, lra: Option<f32>| TrackInfo {
+            bpm,
+            key: key.into(),
+            true_peak: tp,
+            lra,
+            album_true_peak: tp,
+            album_lra: lra,
+            ..Default::default()
+        };
+        let a = t(Some(92.4), "Am", Some(-3.5), Some(4.2));
+        let b = t(Some(128.0), "C", Some(0.48), Some(11.0));
+        let none = t(None, "", None, None);
+        for key in ["bpm", "true_peak", "lra", "album_true_peak", "album_lra"] {
+            assert!(sort_value(&a, key) < sort_value(&b, key), "{key}");
+            assert_eq!(sort_value(&none, key), SortValue::Empty, "{key}");
+        }
+        assert_eq!(sort_value(&a, "bpm"), SortValue::Number(924));
+        assert_eq!(sort_value(&b, "true_peak"), SortValue::Number(20_048));
+        // Am and C share the Camelot number (8A, 8B).
+        assert!(sort_value(&a, "key") < sort_value(&b, "key"));
+        assert_eq!(sort_value(&none, "key"), SortValue::Empty);
     }
 
     #[test]

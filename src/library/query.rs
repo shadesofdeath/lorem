@@ -39,7 +39,7 @@
 //! field     := artist | album artist | album | title | genre | composer | date
 //!            | year | tracknumber | codec | bitrate | samplerate | rating
 //!            | playcount | skipcount | last played | added | path | filename
-//!            | comment | bpm | key
+//!            | comment | bpm | key | true peak | lra | album true peak | album lra
 //! value     := plain word | "quoted text" | number
 //! word      := plain word | "quoted phrase"
 //! ```
@@ -212,7 +212,7 @@ impl std::error::Error for QueryError {}
 
 /// The field names of the grammar in their canonical spelling; [`order_by`]
 /// accepts these plus `"random"`.
-pub const FIELD_NAMES: [&str; 22] = [
+pub const FIELD_NAMES: [&str; 26] = [
     "artist",
     "album artist",
     "album",
@@ -235,6 +235,10 @@ pub const FIELD_NAMES: [&str; 22] = [
     "comment",
     "bpm",
     "key",
+    "true peak",
+    "lra",
+    "album true peak",
+    "album lra",
 ];
 
 /// Compiles `query` into a `WHERE` expression; `now_unix` anchors
@@ -423,6 +427,12 @@ enum Field {
     Bpm,
     /// Faz 44: the musical key; values in any notation (`A minor`, `8A`, `1m`).
     Key,
+    /// Faz 46: true peak (dBTP, compared as shown: 0.01) and loudness range (LU,
+    /// 0.1) of the track and of its album, from the ReplayGain scan.
+    TruePeak,
+    Lra,
+    AlbumTruePeak,
+    AlbumLra,
 }
 
 /// How a field compares.
@@ -439,7 +449,7 @@ enum Kind {
 }
 
 impl Field {
-    const ALL: [Field; 22] = [
+    const ALL: [Field; 26] = [
         Field::Artist,
         Field::AlbumArtist,
         Field::Album,
@@ -462,6 +472,10 @@ impl Field {
         Field::Comment,
         Field::Bpm,
         Field::Key,
+        Field::TruePeak,
+        Field::Lra,
+        Field::AlbumTruePeak,
+        Field::AlbumLra,
     ];
 
     fn name(self) -> &'static str {
@@ -488,6 +502,10 @@ impl Field {
             Field::Comment => "comment",
             Field::Bpm => "bpm",
             Field::Key => "key",
+            Field::TruePeak => "true peak",
+            Field::Lra => "lra",
+            Field::AlbumTruePeak => "album true peak",
+            Field::AlbumLra => "album lra",
         }
     }
 
@@ -507,7 +525,11 @@ impl Field {
             | Field::Rating
             | Field::PlayCount
             | Field::SkipCount
-            | Field::Bpm => Kind::Number,
+            | Field::Bpm
+            | Field::TruePeak
+            | Field::Lra
+            | Field::AlbumTruePeak
+            | Field::AlbumLra => Kind::Number,
             Field::LastPlayed | Field::Added => Kind::Time,
             Field::Artist
             | Field::AlbumArtist
@@ -549,6 +571,10 @@ impl Field {
             Field::Comment => "t.comment",
             Field::Bpm => "ROUND(t.bpm)",
             Field::Key => "t.initial_key",
+            Field::TruePeak => "ROUND(t.true_peak, 2)",
+            Field::Lra => "ROUND(t.lra, 1)",
+            Field::AlbumTruePeak => "ROUND(t.album_true_peak, 2)",
+            Field::AlbumLra => "ROUND(t.album_lra, 1)",
         }
     }
 
@@ -980,6 +1006,20 @@ impl<'a> Parser<'a> {
     /// number of tokens the field name spans.
     fn field_ahead(&self) -> Option<(Field, Op, usize)> {
         let first = self.peek()?;
+        // Faz 46: `album true peak GREATER …` without quotes.
+        if let (Some(second), Some(third), Some(op)) = (
+            self.peek_at(1),
+            self.peek_at(2),
+            self.peek_at(3).and_then(Token::op),
+        ) {
+            let words = [first, second, third]
+                .iter()
+                .all(|t| t.kind == TokKind::Word);
+            let name = format!("{} {} {}", first.folded, second.folded, third.folded);
+            if let Some(field) = words.then(|| Field::lookup(&name)).flatten() {
+                return Some((field, op, 3));
+            }
+        }
         // `album artist HAS …` / `last played DURING …` without quotes.
         if let (Some(second), Some(op)) = (self.peek_at(1), self.peek_at(2).and_then(Token::op)) {
             let words = first.kind == TokKind::Word && second.kind == TokKind::Word;
@@ -1612,7 +1652,8 @@ mod tests {
           track_no INTEGER, track_total INTEGER, disc_no INTEGER, disc_total INTEGER, comment TEXT,
           rg_track_gain REAL, rg_track_peak REAL, rg_album_gain REAL, rg_album_peak REAL,
           has_art INTEGER, has_lyrics INTEGER, in_library INTEGER NOT NULL DEFAULT 0, missing INTEGER NOT NULL DEFAULT 0,
-          composer TEXT, bpm REAL, initial_key TEXT, UNIQUE(path, subsong));
+          composer TEXT, bpm REAL, initial_key TEXT, true_peak REAL, lra REAL,
+          album_true_peak REAL, album_lra REAL, UNIQUE(path, subsong));
         CREATE TABLE track_values(track_id INTEGER, field TEXT, value TEXT);
         CREATE TABLE stats(key TEXT PRIMARY KEY, play_count INTEGER, first_played INTEGER, last_played INTEGER, rating INTEGER, skip_count INTEGER NOT NULL DEFAULT 0);
         CREATE VIRTUAL TABLE tracks_fts USING fts5(title, artist, album_artist, album, genre, content='tracks', content_rowid='id');
@@ -2149,6 +2190,41 @@ mod tests {
         assert_eq!(ids(&conn, "bpm GREATER 120 AND key IS 8A"), [1]);
         assert!(order_by("bpm", true).is_some());
         assert!(order_by("key", false).is_some());
+    }
+
+    /// Faz 46: true peak and loudness range compare as shown (0.01 dBTP, 0.1 LU);
+    /// three-word field names need no quotes.
+    #[test]
+    fn loudness_fields() {
+        let conn = sample_db();
+        for (id, tp, lra, atp, alra) in [
+            (1, Some(0.483), Some(6.43), Some(0.9), Some(8.0)),
+            (2, Some(-1.204), Some(12.0), Some(0.9), Some(8.0)),
+            (3, Some(-0.001), None, None, None),
+        ] {
+            conn.execute(
+                "UPDATE tracks SET true_peak = ?2, lra = ?3, album_true_peak = ?4,
+                 album_lra = ?5 WHERE id = ?1",
+                params![id, tp, lra, atp, alra],
+            )
+            .expect("update");
+        }
+        assert_eq!(ids(&conn, "true peak GREATER 0"), [1]);
+        assert_eq!(ids(&conn, "\"true peak\" LESS -1"), [2]);
+        assert_eq!(ids(&conn, "true_peak IS 0.48"), [1]);
+        assert_eq!(ids(&conn, "true peak IS 0"), [3]);
+        assert_eq!(ids(&conn, "true peak IS -1.2"), [2]);
+        assert_eq!(ids(&conn, "lra IS 6.4"), [1]);
+        assert_eq!(ids(&conn, "lra GREATER 10"), [2]);
+        assert_eq!(ids(&conn, "lra MISSING").len(), 28);
+        assert_eq!(ids(&conn, "album true peak GREATER 0.5"), [1, 2]);
+        assert_eq!(ids(&conn, "album_true_peak PRESENT"), [1, 2]);
+        assert_eq!(ids(&conn, "album lra IS 8"), [1, 2]);
+        assert_eq!(ids(&conn, "album lra IS 8 AND lra LESS 10"), [1]);
+        // `album` alone is still a field: the third word is the value.
+        assert_eq!(ids(&conn, "album true peak").len(), 0);
+        assert!(order_by("true peak", true).is_some());
+        assert!(order_by("album lra", false).is_some());
     }
 
     // -----------------------------------------------------------------------

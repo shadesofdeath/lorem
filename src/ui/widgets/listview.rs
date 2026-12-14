@@ -36,6 +36,11 @@ pub enum Col {
     Bpm,
     /// Musical key in the chosen notation (Faz 44).
     Key,
+    /// True peak and loudness range of the track and its album (Faz 46).
+    TruePeak,
+    Lra,
+    AlbumTruePeak,
+    AlbumLra,
     /// A user-defined column (Faz 19), by id: its name, template and alignment
     /// come from [`CustomColumns`].
     Custom(u32),
@@ -43,7 +48,7 @@ pub enum Col {
 
 impl Col {
     /// Optional columns offered in the header context menu (§15 "Sütunlar").
-    pub const OPTIONAL: [Col; 14] = [
+    pub const OPTIONAL: [Col; 18] = [
         Col::AlbumArtist,
         Col::Date,
         Col::Genre,
@@ -58,6 +63,10 @@ impl Col {
         Col::Path,
         Col::Bpm,
         Col::Key,
+        Col::TruePeak,
+        Col::Lra,
+        Col::AlbumTruePeak,
+        Col::AlbumLra,
     ];
 
     /// Header text in the current language (`#` is the same everywhere).
@@ -83,6 +92,10 @@ impl Col {
             Col::Path => crate::t!("list.col_path"),
             Col::Bpm => crate::t!("list.col_bpm"),
             Col::Key => crate::t!("list.col_key"),
+            Col::TruePeak => crate::t!("list.col_true_peak"),
+            Col::Lra => crate::t!("list.col_lra"),
+            Col::AlbumTruePeak => crate::t!("list.col_album_true_peak"),
+            Col::AlbumLra => crate::t!("list.col_album_lra"),
             // Named by the user: see [`col_label`].
             Col::Custom(_) => "",
         }
@@ -112,6 +125,10 @@ impl Col {
             Col::Path => "path",
             Col::Bpm => "bpm",
             Col::Key => "key",
+            Col::TruePeak => "true_peak",
+            Col::Lra => "lra",
+            Col::AlbumTruePeak => "album_true_peak",
+            Col::AlbumLra => "album_lra",
             Col::Custom(id) => return Cow::Owned(columns::key_of(id)),
         })
     }
@@ -146,7 +163,11 @@ impl Col {
             | Col::Bitrate
             | Col::SampleRate
             | Col::PlayCount
-            | Col::Bpm => Align::Right,
+            | Col::Bpm
+            | Col::TruePeak
+            | Col::Lra
+            | Col::AlbumTruePeak
+            | Col::AlbumLra => Align::Right,
             Col::Mark => Align::Center,
             _ => Align::Left,
         }
@@ -165,6 +186,10 @@ impl Col {
                 | Col::LastPlayed
                 | Col::Date
                 | Col::Bpm
+                | Col::TruePeak
+                | Col::Lra
+                | Col::AlbumTruePeak
+                | Col::AlbumLra
         )
     }
 
@@ -181,6 +206,8 @@ impl Col {
             Col::PlayCount | Col::Bitrate | Col::Codec => 64,
             Col::Bpm => 48,
             Col::Key => 90,
+            Col::TruePeak | Col::AlbumTruePeak => 96,
+            Col::Lra | Col::AlbumLra => 72,
             Col::SampleRate => 80,
             Col::Date => 64,
             Col::LastPlayed => 120,
@@ -510,6 +537,12 @@ pub fn cell_str<'a>(col: Col, t: &'a TrackInfo, buf: &'a mut String) -> &'a str 
         Col::Key => {
             if !t.key.is_empty() {
                 buf.push_str(&crate::library::musickey::shown(&t.key));
+            }
+            buf.as_str()
+        }
+        Col::TruePeak | Col::Lra | Col::AlbumTruePeak | Col::AlbumLra => {
+            if let Some(v) = t.field(&col.key()) {
+                buf.push_str(&v);
             }
             buf.as_str()
         }

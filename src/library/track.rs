@@ -41,6 +41,12 @@ pub struct TrackInfo {
     pub rg_track_peak: Option<f32>,
     pub rg_album_gain: Option<f32>,
     pub rg_album_peak: Option<f32>,
+    /// True peak (dBTP) and loudness range (LU) of the track and its album from the
+    /// last ReplayGain scan (Faz 46). Not tags: the library keeps them.
+    pub true_peak: Option<f32>,
+    pub lra: Option<f32>,
+    pub album_true_peak: Option<f32>,
+    pub album_lra: Option<f32>,
     pub rating: u8,
     pub play_count: u32,
     /// Times the listener moved on early (Faz 29).
@@ -174,6 +180,11 @@ impl TrackInfo {
             "key" | "initialkey" => s(&self.key).map(|k| crate::library::musickey::shown(&k)),
             "key_camelot" => crate::library::musickey::Key::parse(&self.key).map(|k| k.camelot()),
             "key_openkey" => crate::library::musickey::Key::parse(&self.key).map(|k| k.open_key()),
+            // Faz 46: `+0.48 dBTP`, `6.4 LU`.
+            "true_peak" | "true peak" => self.true_peak.map(dbtp),
+            "album_true_peak" | "album true peak" => self.album_true_peak.map(dbtp),
+            "lra" => self.lra.map(lu),
+            "album_lra" | "album lra" => self.album_lra.map(lu),
             _ => None,
         }
     }
@@ -185,6 +196,14 @@ impl TrackInfo {
 }
 
 pub use crate::util::text::format_duration;
+
+fn dbtp(db: f32) -> String {
+    crate::audio::replaygain::format_dbtp(f64::from(db))
+}
+
+fn lu(lu: f32) -> String {
+    crate::audio::replaygain::format_lra(f64::from(lu))
+}
 
 /// A name [`TrackInfo::field`] knows, resolved once. Group headers compare
 /// neighbouring tracks by the fields their format uses and format only where those
@@ -472,5 +491,23 @@ mod tests {
         assert_eq!(variants[9].field("key").as_deref(), Some("8A?"));
         assert_eq!(variants[9].field("key_camelot"), None);
         assert_eq!(base.field("bpm"), None);
+    }
+
+    /// Faz 46: true peak and loudness range as the columns and formats show them.
+    #[test]
+    fn loudness_fields() {
+        let t = TrackInfo {
+            true_peak: Some(0.483),
+            lra: Some(6.43),
+            album_true_peak: Some(-1.2),
+            album_lra: Some(9.0),
+            ..Default::default()
+        };
+        assert_eq!(t.field("true_peak").as_deref(), Some("+0.48 dBTP"));
+        assert_eq!(t.field("true peak").as_deref(), Some("+0.48 dBTP"));
+        assert_eq!(t.field("lra").as_deref(), Some("6.4 LU"));
+        assert_eq!(t.field("album_true_peak").as_deref(), Some("-1.20 dBTP"));
+        assert_eq!(t.field("album lra").as_deref(), Some("9.0 LU"));
+        assert_eq!(TrackInfo::default().field("lra"), None);
     }
 }

@@ -285,6 +285,12 @@ mod tests {
             |s| s.display.vis_refresh_hz = VisRefresh::Hz60,
             &[Reapply::VisRefresh],
         ),
+        // Faz 46: read by the next ReplayGain results window only.
+        (
+            "playback.rg_true_peak_tags",
+            |s| s.playback.rg_true_peak_tags = true,
+            &[],
+        ),
         (
             "display.key_notation",
             |s| s.display.key_notation = KeyNotation::Camelot,

@@ -195,6 +195,43 @@ fn bpm_key_header_menu(c: &mut Controller, g: &Gfx) {
     right_click(c, g, 500, 88);
 }
 
+/// Faz 46: a ReplayGain scan's true peak and loudness range on the demo tracks
+/// (one never scanned), with the True peak and LRA columns shown.
+fn loudness_columns(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::widgets::listview::Col;
+    let ids: Vec<u32> =
+        c.m.active_playlist()
+            .map(|p| p.items.clone())
+            .unwrap_or_default();
+    for (i, id) in ids.into_iter().enumerate() {
+        let Some(t) = c.m.store.get(id) else {
+            continue;
+        };
+        let mut t = lorem::library::track::TrackInfo::clone(t);
+        if i % 7 != 5 {
+            let f = (i % 6) as f32;
+            t.true_peak = Some(0.48 - f * 0.37);
+            t.lra = Some(4.2 + f * 1.3);
+            t.album_true_peak = Some(0.61);
+            t.album_lra = Some(7.9);
+        }
+        c.m.store.upsert(t);
+    }
+    c.u.invalidate_lists();
+    for col in [Col::TruePeak, Col::Lra] {
+        if let Some(k) = Col::OPTIONAL.iter().position(|&o| o == col) {
+            c.exec(g, Cmd::ToggleColumn(k as u8));
+        }
+    }
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+/// Faz 46: the header menu with True peak and LRA checked.
+fn loudness_header_menu(c: &mut Controller, g: &Gfx) {
+    loudness_columns(c, g);
+    right_click(c, g, 500, 88);
+}
+
 /// Phase 5: the header menu after showing Date (checked).
 fn header_menu(c: &mut Controller, g: &Gfx) {
     use lorem::ui::widgets::listview::Col;
@@ -602,6 +639,24 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
         "faz44-columns-header-menu-light",
         "a-light-playing",
         bpm_key_header_menu,
+    ),
+    // Faz 46: the True peak and LRA columns.
+    ("faz46-columns-light", "a-light-playing", loudness_columns),
+    ("faz46-columns-dark", "a-dark-playing", loudness_columns),
+    (
+        "faz46-columns-tr-dark",
+        "faz44-base-tr-dark",
+        loudness_columns,
+    ),
+    (
+        "faz46-columns-scale-1.5-light",
+        "faz44-base-scale-1.5-light",
+        loudness_columns,
+    ),
+    (
+        "faz46-columns-header-menu-light",
+        "a-light-playing",
+        loudness_header_menu,
     ),
     (
         "a-light-script-custom-column",

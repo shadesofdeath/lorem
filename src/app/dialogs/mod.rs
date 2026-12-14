@@ -103,6 +103,9 @@ pub enum Action {
     /// Analysis results › Stop: end the running analysis (Faz 44); the window
     /// keeps what is done (`AnalysisDialog::stopped`).
     AnalysisStop,
+    /// ReplayGain results › "Use true peak for peak tags" toggled (Faz 46): kept
+    /// as `playback.rg_true_peak_tags`.
+    RgTruePeakTags(bool),
     /// Properties › Tools › Format from file name…: open the pattern dialog for
     /// the window's files.
     OpenFormat(Vec<String>),

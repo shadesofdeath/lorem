@@ -177,7 +177,8 @@ const TRACK_COLUMNS: &str = "t.id, t.path, t.subsong, t.size, t.mtime, t.added, 
      t.album_artist, t.album, t.date, t.genre, t.track_no, t.track_total, t.disc_no, \
      t.disc_total, t.comment, t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, \
      t.rg_album_peak, t.has_art, t.has_lyrics, s.play_count, s.last_played, s.rating, \
-     t.start_ms, t.end_ms, s.skip_count, t.composer, t.bpm, t.initial_key";
+     t.start_ms, t.end_ms, s.skip_count, t.composer, t.bpm, t.initial_key, t.true_peak, \
+     t.lra, t.album_true_peak, t.album_lra";
 
 /// The statement shape [`query::compile`] targets (see also [`search_sql`]).
 const FROM_TRACKS: &str = "FROM tracks t LEFT JOIN stats s ON s.key = t.path || '#' || t.subsong";
@@ -1038,6 +1039,29 @@ impl Db {
         tx.commit().db()
     }
 
+    /// Stores the true peak (dBTP) and loudness range (LU) of a track and its album
+    /// measured by the ReplayGain scan (Faz 46); `None` clears a value. Only rows
+    /// the library has; returns whether one changed.
+    pub fn set_loudness(&self, path: &str, subsong: u32, l: &Loudness) -> Result<bool, String> {
+        let n = self
+            .conn
+            .prepare_cached(
+                "UPDATE tracks SET true_peak = ?3, lra = ?4, album_true_peak = ?5,
+                 album_lra = ?6 WHERE path = ?1 AND subsong = ?2",
+            )
+            .db()?
+            .execute(params![
+                path,
+                subsong,
+                l.true_peak.map(f64::from),
+                l.lra.map(f64::from),
+                l.album_true_peak.map(f64::from),
+                l.album_lra.map(f64::from)
+            ])
+            .db()?;
+        Ok(n > 0)
+    }
+
     /// Sets the rating (clamped to 5); 0 clears it.
     pub fn set_rating(&self, key: &str, rating: u8) -> Result<(), String> {
         let key = self.canonical_key(key)?.unwrap_or_else(|| key.to_owned());
@@ -1707,12 +1731,48 @@ fn migrate_v5(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
 
 /// Version 6 (Faz 44): `bpm` (the `BPM` tag, 0.1 steps) and `initial_key` (the
 /// standard short form, `Am`). Rows from before read as stale ([`TAGS_VERSION`] 2),
-/// so the next scan reads their tags again and fills both.
+/// so the next scan reads their tags again and fills both. Faz 46: `true_peak`
+/// (dBTP), `lra` (LU) and their album values from the ReplayGain scan; no tag holds
+/// them, so the upsert of a tag reading leaves them alone ([`Db::set_loudness`]).
 fn migrate_v6(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
     tx.execute_batch(
         "ALTER TABLE tracks ADD COLUMN bpm REAL;
-         ALTER TABLE tracks ADD COLUMN initial_key TEXT;",
+         ALTER TABLE tracks ADD COLUMN initial_key TEXT;
+         ALTER TABLE tracks ADD COLUMN true_peak REAL;
+         ALTER TABLE tracks ADD COLUMN lra REAL;
+         ALTER TABLE tracks ADD COLUMN album_true_peak REAL;
+         ALTER TABLE tracks ADD COLUMN album_lra REAL;",
     )
+}
+
+/// What the ReplayGain scan measured beyond the tags (Faz 46): true peak in dBTP,
+/// loudness range in LU, of the track and of its album.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Loudness {
+    pub true_peak: Option<f32>,
+    pub lra: Option<f32>,
+    pub album_true_peak: Option<f32>,
+    pub album_lra: Option<f32>,
+}
+
+impl Loudness {
+    /// The values of `t`.
+    pub fn of(t: &TrackInfo) -> Loudness {
+        Loudness {
+            true_peak: t.true_peak,
+            lra: t.lra,
+            album_true_peak: t.album_true_peak,
+            album_lra: t.album_lra,
+        }
+    }
+
+    /// Puts the values into `t`.
+    pub fn apply(&self, t: &mut TrackInfo) {
+        t.true_peak = self.true_peak;
+        t.lra = self.lra;
+        t.album_true_peak = self.album_true_peak;
+        t.album_lra = self.album_lra;
+    }
 }
 
 fn text_or_null(s: &str) -> Option<&str> {
@@ -2829,6 +2889,10 @@ fn track_from_row(r: &Row<'_>) -> rusqlite::Result<(i64, TrackInfo)> {
         composer: text(36)?,
         bpm: real(37)?,
         key: text(38)?,
+        true_peak: real(39)?,
+        lra: real(40)?,
+        album_true_peak: real(41)?,
+        album_lra: real(42)?,
         ..TrackInfo::default()
     };
     Ok((r.get(0)?, track))
@@ -3404,6 +3468,10 @@ mod tests {
             rg_track_peak: Some(0.988_123),
             rg_album_gain: Some(-7.25),
             rg_album_peak: Some(1.0),
+            true_peak: Some(0.48),
+            lra: Some(6.5),
+            album_true_peak: Some(1.25),
+            album_lra: Some(9.0),
             rating: 4,
             play_count: 3,
             skip_count: 1,
@@ -3415,6 +3483,8 @@ mod tests {
             art_key: 99,
         };
         let ids = insert(&mut db, std::slice::from_ref(&t));
+        // The scan's measurements are stored apart from the tags (Faz 46).
+        assert_eq!(db.set_loudness(&t.path, 2, &Loudness::of(&t)), Ok(true));
         for when in [NOW - 30, NOW - 20, NOW - 10] {
             db.record_play(&t.key(), when).expect("play");
         }
@@ -3452,6 +3522,48 @@ mod tests {
             db.track_by_path(&bare.path, 0),
             Ok(Some((bare_id[0], bare)))
         );
+    }
+
+    /// Faz 46: the scan's true peak and loudness range stay through the upserts of
+    /// tag readings (writing the ReplayGain tags changes the file) and reach the
+    /// query language; unknown files are left alone.
+    #[test]
+    fn loudness_survives_tag_readings() {
+        let mut db = mem();
+        let a = track(r"C:\M\a.flac", "A", "X", "Al", "Rock");
+        let b = track(r"C:\M\b.flac", "B", "X", "Al", "Rock");
+        let ids_ab = insert(&mut db, &[a.clone(), b.clone()]);
+        let l = Loudness {
+            true_peak: Some(0.48),
+            lra: Some(6.4),
+            album_true_peak: Some(0.9),
+            album_lra: Some(8.25),
+        };
+        assert_eq!(db.set_loudness(r"c:\m\A.FLAC", 0, &l), Ok(true));
+        assert_eq!(db.set_loudness(r"C:\M\none.flac", 0, &l), Ok(false));
+        let reread = TrackInfo {
+            rg_track_gain: Some(-6.5),
+            mtime: a.mtime + 10,
+            ..a.clone()
+        };
+        db.upsert_tracks(&[reread], true).expect("upsert");
+        let (_, t) = db.track_by_path(&a.path, 0).expect("lookup").expect("row");
+        assert_eq!(Loudness::of(&t), l);
+        assert_eq!(t.rg_track_gain, Some(-6.5));
+        assert_eq!(ids(&db, "true peak GREATER 0"), vec![ids_ab[0]]);
+        assert_eq!(ids(&db, "true peak IS 0.48"), vec![ids_ab[0]]);
+        assert_eq!(ids(&db, "lra LESS 7"), vec![ids_ab[0]]);
+        assert_eq!(ids(&db, "album lra IS 8.3"), vec![ids_ab[0]]);
+        assert_eq!(ids(&db, "album true peak GREATER 0.5"), vec![ids_ab[0]]);
+        assert_eq!(ids(&db, "lra MISSING"), vec![ids_ab[1]]);
+        // Cleared again.
+        db.set_loudness(&a.path, 0, &Loudness::default())
+            .expect("clear");
+        let (_, t) = db.track_by_path(&a.path, 0).expect("lookup").expect("row");
+        assert_eq!(Loudness::of(&t), Loudness::default());
+        let mut c = b.clone();
+        l.apply(&mut c);
+        assert_eq!(Loudness::of(&c), l);
     }
 
     #[test]

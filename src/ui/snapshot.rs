@@ -507,8 +507,9 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// `--dialog library-search | new-autoplaylist | custom-column | customize-layout |
 /// convert[:opus|running|done] | organize[:rename|nofolder|running|done|undone] |
 /// stats[:week|year|last-year|all|time|albums|tracks|genres|skipped|hover|empty|quiet|reading|min] |
-/// bulk-tags[:errors|musicbrainz] | bpm-key[:running] | preferences[:Page[:variant]] |
-/// properties[:Details] | properties-readonly | format-from-file-name |
+/// bulk-tags[:errors|musicbrainz] | bpm-key[:running] |
+/// replaygain[:albums|running|truepeak] | preferences[:Page[:variant]] |
+/// properties[:Details|loudness] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | mini-player[:width] | equalizer[:Save] |
 /// parametric-eq[:profile|search] | speed | add-location | radio |
 /// about[:licenses]`: the dialog's client area at its default size
@@ -616,8 +617,8 @@ fn render_dialog(
                 .unwrap_or_default();
             crate::app::dialogs::bulk_tags::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
         }
-        "bpm-key" => {
-            // The demo playlist's tracks (the window's selection), Faz 44.
+        "bpm-key" | "replaygain" => {
+            // The demo playlist's tracks (the window's selection), Faz 44 / 46.
             let tracks: Vec<crate::library::track::TrackInfo> = m
                 .active_playlist()
                 .map(|p| {
@@ -629,7 +630,10 @@ fn render_dialog(
                         .collect()
                 })
                 .unwrap_or_default();
-            crate::app::dialogs::analysis::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
+            let loudness = name.trim().eq_ignore_ascii_case("replaygain");
+            crate::app::dialogs::analysis::demo_snapshot(
+                gfx, &u.t, u.scale, &tracks, loudness, page,
+            )
         }
         "health" => {
             // The whole demo library (the window reads every track).
@@ -694,16 +698,27 @@ fn render_dialog(
             .map_err(SysError::msg)
         }
         "properties" | "properties-readonly" => {
-            let tab = usize::from(page.trim().eq_ignore_ascii_case("details"));
+            let page = page.trim();
+            // Faz 46: `loudness` is the Details tab with a ReplayGain scan's true
+            // peak and loudness range.
+            let loudness = page.eq_ignore_ascii_case("loudness");
+            let tab = usize::from(page.eq_ignore_ascii_case("details") || loudness);
             let writable = name.trim().eq_ignore_ascii_case("properties");
-            crate::app::dialogs::properties::snapshot(
-                gfx,
-                &u.t,
-                u.scale,
-                tab,
-                &demo_selection(m),
-                writable,
-            )
+            let mut tracks = demo_selection(m);
+            if loudness {
+                for (i, t) in tracks.iter_mut().enumerate() {
+                    let t = std::sync::Arc::make_mut(t);
+                    t.rg_track_gain = Some(-7.12 + i as f32 * 0.4);
+                    t.rg_track_peak = Some(0.988);
+                    t.rg_album_gain = Some(-7.84);
+                    t.rg_album_peak = Some(0.998);
+                    t.true_peak = Some(0.42 - i as f32 * 0.1);
+                    t.lra = Some(6.4 + i as f32);
+                    t.album_true_peak = Some(0.61);
+                    t.album_lra = Some(7.9);
+                }
+            }
+            crate::app::dialogs::properties::snapshot(gfx, &u.t, u.scale, tab, &tracks, writable)
         }
         "format-from-file-name" => {
             let paths: Vec<String> = m
@@ -1362,6 +1377,42 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "faz44-preferences-display-tr-dark",
         "--theme dark --lang tr --dialog preferences:Display",
+    ),
+    // Faz 46: the ReplayGain results (true peak, loudness range), the Properties
+    // dialog's loudness rows and the columns (script `faz46-columns-*`).
+    ("faz46-replaygain-light", "--theme light --dialog replaygain"),
+    ("faz46-replaygain-dark", "--theme dark --dialog replaygain"),
+    (
+        "faz46-replaygain-albums-light",
+        "--theme light --dialog replaygain:albums",
+    ),
+    (
+        "faz46-replaygain-albums-tr-dark",
+        "--theme dark --lang tr --dialog replaygain:albums",
+    ),
+    (
+        "faz46-replaygain-running-light",
+        "--theme light --dialog replaygain:running",
+    ),
+    (
+        "faz46-replaygain-truepeak-tr-light",
+        "--theme light --lang tr --dialog replaygain:truepeak",
+    ),
+    (
+        "faz46-replaygain-scale-1.5-dark",
+        "--theme dark --scale 1.5 --dialog replaygain:albums",
+    ),
+    (
+        "faz46-properties-loudness-light",
+        "--theme light --select 2,5-7 --dialog properties:loudness",
+    ),
+    (
+        "faz46-properties-loudness-tr-dark",
+        "--theme dark --lang tr --dialog properties:loudness",
+    ),
+    (
+        "faz46-properties-loudness-scale-1.5-light",
+        "--theme light --scale 1.5 --dialog properties:loudness",
     ),
     ("dialog-health-light", "--theme light --dialog health"),
     ("dialog-health-dark", "--theme dark --dialog health"),

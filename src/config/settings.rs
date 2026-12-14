@@ -370,6 +370,9 @@ pub struct PlaybackSettings {
     pub rg_preamp_untagged_db: f32,
     /// Lower the gain when the track peak would clip.
     pub rg_prevent_clipping: bool,
+    /// The ReplayGain scan writes the true peak into `REPLAYGAIN_*_PEAK` instead of
+    /// the sample peak (Faz 46; the results window's option).
+    pub rg_true_peak_tags: bool,
     /// Crossfade on automatic transitions, seconds; 0 = gapless
     /// ([`limits::CROSSFADE_S`]).
     #[serde(serialize_with = "ser_f32")]
@@ -394,6 +397,7 @@ impl Default for PlaybackSettings {
             rg_preamp_db: 0.0,
             rg_preamp_untagged_db: 0.0,
             rg_prevent_clipping: true,
+            rg_true_peak_tags: false,
             crossfade_s: 0.0,
             crossfade_same_album: false,
             fade_ms: 150,
@@ -1502,9 +1506,9 @@ client_id = ""
         assert_eq!(r.needs_write, !BEYOND_README.is_empty());
     }
 
-    /// Keys added after README §17.1 by the user-requested phases (Faz 19–44):
+    /// Keys added after README §17.1 by the user-requested phases (Faz 19–46):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 13] = [
+    const BEYOND_README: [(&str, &str); 14] = [
         ("buffer_ms = 100\n", "dsd_output = \"pcm\"\n"),
         // Faz 34: ASIO output channels.
         ("dsd_output = \"pcm\"\n", "asio_channel_offset = 0\n"),
@@ -1529,6 +1533,8 @@ client_id = ""
         ),
         // Faz 44: the notation of musical keys.
         ("vis_refresh_hz = 30\n", "key_notation = \"standard\"\n"),
+        // Faz 46: peak tags from the true peak.
+        ("rg_prevent_clipping = true\n", "rg_true_peak_tags = false\n"),
     ];
 
     /// The README schema with the later keys in place.
@@ -1564,6 +1570,26 @@ client_id = ""
         }
         let text = toml::to_string(&Settings::default()).expect("serialize");
         assert!(text.contains("key_notation = \"standard\""), "{text}");
+    }
+
+    /// Faz 46: `playback.rg_true_peak_tags` is a bool, off by default.
+    #[test]
+    fn true_peak_tags_is_read_and_checked() {
+        assert!(!Settings::default().playback.rg_true_peak_tags);
+        let r = from_text("[playback]\nrg_true_peak_tags = true\n");
+        assert!(r.settings.playback.rg_true_peak_tags);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        for bad in ["\"yes\"", "1"] {
+            let r = from_text(&format!("[playback]\nrg_true_peak_tags = {bad}\n"));
+            assert!(!r.settings.playback.rg_true_peak_tags, "{bad}");
+            assert!(
+                texts(&r)
+                    .iter()
+                    .any(|w| w.contains("playback.rg_true_peak_tags")),
+                "{bad}: {:?}",
+                texts(&r)
+            );
+        }
     }
 
     /// Faz 32: `display.vis_refresh_hz` takes 30 or 60; anything else is an
@@ -1812,6 +1838,7 @@ client_id = ""
                 rg_preamp_db: 3.5,
                 rg_preamp_untagged_db: -6.1,
                 rg_prevent_clipping: false,
+                rg_true_peak_tags: true,
                 crossfade_s: 2.5,
                 crossfade_same_album: true,
                 fade_ms: 300,
