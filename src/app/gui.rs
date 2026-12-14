@@ -25,6 +25,7 @@ use super::dialogs::peq::{PeqDialog, PeqState};
 use super::dialogs::prefs::PrefsWindow;
 use super::dialogs::properties::{self as props_dlg, PropertiesWindow};
 use super::dialogs::radio::RadioBrowser;
+use super::dialogs::restore::RestoreDialog;
 use super::dialogs::search::SearchWindow;
 use super::dialogs::speed::SpeedDialog;
 use super::dialogs::stats::StatsDialog;
@@ -72,6 +73,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+mod backup;
 mod desktop;
 mod language;
 mod plugins;
@@ -126,6 +128,8 @@ enum DialogResult {
     Failed(String),
     /// A deferred Preferences action (§17.2) finished.
     Prefs(prefs_glue::PrefsDone),
+    /// A step of File › Backup… or Restore… (Faz 37).
+    Backup(backup::BackupDone),
 }
 
 /// Parametric EQ › Import…: the file's bytes, refused above
@@ -358,6 +362,10 @@ pub struct Gui {
     peq_dlg: Option<PeqDialog>,
     speed_dlg: Option<SpeedDialog>,
     location_dlg: Option<LocationDialog>,
+    /// File › Restore…'s confirmation (Faz 37).
+    restore_dlg: Option<RestoreDialog>,
+    /// A backup or restore step runs on its thread.
+    backup_busy: bool,
     /// Help › About Lorem and its Third-party licenses window (§7.7).
     about: Option<AboutDialog>,
     /// Library › Radio browser… (§14.2).
@@ -437,6 +445,8 @@ enum DialogKind {
     PeqPopup,
     Speed,
     Location,
+    /// File › Restore…'s confirmation (Faz 37).
+    Restore,
     Radio,
     /// The radio browser's combo lists, tag suggestions or station menu.
     RadioPopup,
@@ -1353,6 +1363,9 @@ impl Gui {
         if let Some(w) = self.location_dlg.as_mut() {
             w.retheme(&env);
         }
+        if let Some(w) = self.restore_dlg.as_mut() {
+            w.retheme(&env);
+        }
         if let Some(w) = self.radio.as_mut() {
             w.retheme(&env);
         }
@@ -1742,6 +1755,7 @@ impl Gui {
                         w.set_asio_status(crate::audio::asio::status());
                         w.set_bit_perfect(bit_perfect);
                         w.set_file_types(crate::app::filetypes::file_types_registered());
+                        w.set_format_sample(&self.ctl.m);
                         if cmd == Cmd::ConfigureFolders {
                             w.set_page(dlg::prefs::LIBRARY);
                         }
@@ -1815,6 +1829,8 @@ impl Gui {
                 }
             }
             Cmd::RadioBrowser => self.open_radio(),
+            Cmd::Backup => self.backup(),
+            Cmd::Restore => self.restore(),
             Cmd::SpeedCustom => {
                 if let Some(w) = &self.speed_dlg {
                     w.activate();
@@ -2338,6 +2354,7 @@ impl Gui {
                 }
                 DialogResult::Failed(text) => self.ctl.message(text),
                 DialogResult::Prefs(r) => self.prefs_done(r),
+                DialogResult::Backup(d) => self.backup_done(d),
             }
         }
     }
@@ -2546,6 +2563,10 @@ impl Gui {
         // The mini player follows playback and the cover.
         if let Some(w) = &mut self.mini {
             w.update(&self.ctl.m, self.ctl.u.art.as_ref());
+        }
+        // Display › Formatting previews the playing (or selected) track.
+        if let Some(w) = &mut self.prefs {
+            w.set_format_sample(&self.ctl.m);
         }
         if !demo.is_empty() {
             for (seq, key, res) in demo {
@@ -3467,6 +3488,8 @@ impl Gui {
             Some(DialogKind::Speed)
         } else if self.location_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Location)
+        } else if self.restore_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Restore)
         } else if self.radio.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Radio)
         } else if self.radio.as_ref().is_some_and(|w| w.popup() == Some(id)) {
@@ -3594,6 +3617,7 @@ impl Gui {
                 }
                 DialogKind::Speed => self.speed_dlg = None,
                 DialogKind::Location => self.location_dlg = None,
+                DialogKind::Restore => self.restore_dlg = None,
                 DialogKind::Radio => self.radio = None,
                 DialogKind::About => self.about = None,
                 DialogKind::AboutLicenses => {
@@ -3686,6 +3710,10 @@ impl Gui {
                 .location_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Restore => self
+                .restore_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Radio => self
                 .radio
                 .as_mut()
@@ -3721,6 +3749,7 @@ impl Gui {
         match a {
             // Destroying an owned window activates its owner again.
             Action::Close => from.destroy(),
+            Action::Restore(b, mode) => self.restore_chosen(*b, mode),
             Action::Search { seq, query } => {
                 if let Some(lib) = &self.library {
                     lib.search(seq, &query, None);
@@ -4106,6 +4135,7 @@ impl Gui {
                         lib.request_stats(keys);
                     }
                 }
+                LibEvent::Merged(r) => self.merged(r),
                 LibEvent::Error(e) => self.ctl.message(e),
             }
         }
@@ -4764,6 +4794,10 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         if let Some(w) = warnings.first() {
             ctl.message(w.clone());
         }
+        // A full restore was finished at this start (Faz 37).
+        if let Some(a) = crate::config::backup::take_outcome() {
+            ctl.message(a.message());
+        }
     }
     ctl.menu_delay_ms = window::menu_show_delay_ms();
     ctl.wheel_lines = window::wheel_scroll_lines();
@@ -4862,6 +4896,8 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         peq_dlg: None,
         speed_dlg: None,
         location_dlg: None,
+        restore_dlg: None,
+        backup_busy: false,
         about: None,
         radio: None,
         settings_dirty: false,

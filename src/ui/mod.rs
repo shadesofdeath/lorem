@@ -3,6 +3,7 @@
 pub mod art;
 pub mod draw;
 pub mod fmt;
+pub mod formats;
 pub mod frame;
 pub mod hit;
 pub mod hittest;

@@ -38,6 +38,7 @@ use crate::sys::edit::Edit;
 use crate::sys::mmdevice::DeviceInfo;
 use crate::sys::window::{Mods, WindowId};
 use crate::ui::draw::{Ctx, W_REGULAR, W_SEMIBOLD};
+use crate::ui::formats::{self, FormatKind, Sample};
 use crate::ui::layout::slider_frac_at;
 use crate::ui::menu::{Item, Menu};
 use crate::ui::widgets::controls::{
@@ -86,7 +87,7 @@ const VK_DOWN: u32 = 0x28;
 const VK_F4: u32 = 0x73;
 
 /// What the pages show that only the application knows.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppInfo {
     /// Output › Device: the active render endpoints.
     pub devices: Vec<DeviceInfo>,
@@ -98,6 +99,8 @@ pub struct AppInfo {
     pub bit_perfect: String,
     /// General › File types: whether Lorem's associations are registered.
     pub file_types: Option<bool>,
+    /// Display › Formatting: the track the previews format (Faz 36).
+    pub sample: Sample,
 }
 
 /// The values a window starts from before the application sends its own.
@@ -260,6 +263,10 @@ pub enum Kind {
         title: Getter<String>,
         empty: &'static str,
     },
+    /// What a format string of `[display]` gives for [`AppInfo::sample`]
+    /// (Display › Formatting, Faz 36), in a box under its text box; why the
+    /// pattern is not used instead of a broken one.
+    FormatPreview(FormatKind),
 }
 
 pub struct Row {
@@ -350,6 +357,11 @@ impl Row {
         Row::new(label, Kind::Preview { title, empty })
     }
 
+    /// The result of format string `kind`, under the controls column.
+    pub fn format_preview(kind: FormatKind) -> Row {
+        Row::new("", Kind::FormatPreview(kind))
+    }
+
     pub fn enabled_if(mut self, f: Getter<bool>) -> Row {
         self.enabled = Some(f);
         self
@@ -390,7 +402,11 @@ impl Row {
     /// The label goes in the label column.
     fn uses_column(&self) -> bool {
         match self.kind {
-            Kind::Combo(_) | Kind::Slider(_) | Kind::Text(_) | Kind::Preview { .. } => true,
+            Kind::Combo(_)
+            | Kind::Slider(_)
+            | Kind::Text(_)
+            | Kind::Preview { .. }
+            | Kind::FormatPreview(_) => true,
             Kind::Info(_) | Kind::Buttons(_) => !self.label.is_empty(),
             Kind::Title | Kind::Line | Kind::Check { .. } => false,
         }
@@ -399,7 +415,7 @@ impl Row {
     /// Height (96 DPI).
     fn height(&self) -> i32 {
         match &self.kind {
-            Kind::Title | Kind::Line | Kind::Info(_) => LINE_H,
+            Kind::Title | Kind::Line | Kind::Info(_) | Kind::FormatPreview(_) => LINE_H,
             Kind::Check { .. } => CHECK_ROW,
             Kind::Combo(_) | Kind::Slider(_) | Kind::Preview { .. } => CONTROL_H,
             Kind::Text(b) if b.button.is_some() => BUTTON_H,
@@ -664,6 +680,10 @@ impl FormPage {
                     rl.ctrl = Rect::new(cx, y, px(TEXT_W, s).min(right - cx).max(0), h);
                     rl.ctrl.right()
                 }
+                Kind::FormatPreview(_) => {
+                    rl.ctrl = Rect::new(cx, y, (right - cx).max(0), h);
+                    right
+                }
             };
             if row.note.is_some() {
                 let nx = end + px(NOTE_GAP, s);
@@ -716,7 +736,11 @@ impl FormPage {
                     }
                 }
                 Kind::Buttons(list) => out.extend((0..list.len()).map(|part| Target { row, part })),
-                Kind::Title | Kind::Line | Kind::Info(_) | Kind::Preview { .. } => {}
+                Kind::Title
+                | Kind::Line
+                | Kind::Info(_)
+                | Kind::Preview { .. }
+                | Kind::FormatPreview(_) => {}
             }
         }
         out
@@ -984,7 +1008,11 @@ impl FormPage {
                 .iter()
                 .position(|b| b.contains(x, y))
                 .map(|part| Target { row, part }),
-            Kind::Title | Kind::Line | Kind::Info(_) | Kind::Preview { .. } => None,
+            Kind::Title
+            | Kind::Line
+            | Kind::Info(_)
+            | Kind::Preview { .. }
+            | Kind::FormatPreview(_) => None,
         }
     }
 
@@ -1052,7 +1080,11 @@ impl FormPage {
                 *hover = Some(t);
                 (t, Effect::Redraw, true)
             }
-            Kind::Title | Kind::Line | Kind::Info(_) | Kind::Preview { .. } => return None,
+            Kind::Title
+            | Kind::Line
+            | Kind::Info(_)
+            | Kind::Preview { .. }
+            | Kind::FormatPreview(_) => return None,
         })
     }
 
@@ -1226,6 +1258,9 @@ impl FormPage {
                 Kind::Preview { title, empty } => {
                     paint_preview(cx, rl.ctrl, &title(p.values), text(lang, empty))
                 }
+                Kind::FormatPreview(kind) => {
+                    paint_format_preview(cx, rl.ctrl, lang, *kind, p.values, &p.info.sample)
+                }
             }
             if let Some(note) = r.note {
                 let color = if enabled {
@@ -1351,6 +1386,17 @@ impl FormPage {
                     let room = rl.ctrl.w - 2 - px(13, s);
                     out.extend(cut("preview", text(lang, empty), W_REGULAR, room));
                 }
+                Kind::FormatPreview(_) => {
+                    // Every reason a pattern is not used and the empty
+                    // result, as `paint_format_preview` places them.
+                    let room = rl.ctrl.w - 2 - px(13, s);
+                    for e in pattern_errors() {
+                        let msg = formats::error_text_in(lang, &e);
+                        out.extend(cut("format error", &msg, W_REGULAR, room));
+                    }
+                    let empty = text(lang, "format_strings.empty");
+                    out.extend(cut("format preview", empty, W_REGULAR, room));
+                }
             }
             let last_button = match &r.kind {
                 Kind::Buttons(list) => list.last().map(|&(k, _)| k),
@@ -1411,6 +1457,62 @@ fn paint_preview(cx: &Ctx, r: Rect, title: &str, empty: &str) {
     let lx = text_r.x + cx.measure(title, W_SEMIBOLD) + cx.px(8);
     if lx < text_r.right() {
         cx.c.hline(lx, inner.y + inner.h / 2, text_r.right() - lx, t.line);
+    }
+}
+
+/// Every error [`formats::compile`] can give (an unknown filter named
+/// `shout`), for the layout tests.
+#[cfg(test)]
+pub fn pattern_errors() -> Vec<formats::PatternError> {
+    use crate::playlist::titleformat::{Problem, ProblemKind};
+    use formats::PatternError;
+    let kinds = [
+        ProblemKind::UnclosedBrace,
+        ProblemKind::BadExpression,
+        ProblemKind::UnknownFilter("shout".into()),
+        ProblemKind::StrayKeyword,
+        ProblemKind::UnclosedIf,
+        ProblemKind::UnbalancedBracket,
+    ];
+    let mut out: Vec<PatternError> = kinds
+        .into_iter()
+        .map(|kind| PatternError::Syntax(Problem { pos: 0, kind }))
+        .collect();
+    out.push(PatternError::TooLong);
+    out
+}
+
+/// Display › Formatting: what `kind`'s pattern in `v` gives for `sample` in
+/// a `surface` box (`(empty)` in `text.secondary` for nothing), or why the
+/// pattern is not used (no box, in `text`); both start where the text of the
+/// box above does.
+fn paint_format_preview(
+    cx: &Ctx,
+    r: Rect,
+    lang: Lang,
+    kind: FormatKind,
+    v: &PrefsValues,
+    sample: &Sample,
+) {
+    let t = cx.t;
+    let inner = r.inset(1, 1, 1, 1);
+    let text_r = Rect::new(
+        inner.x + cx.px(7),
+        inner.y,
+        (inner.w - cx.px(13)).max(0),
+        inner.h,
+    );
+    match formats::preview(kind, kind.get(&v.settings.display), sample) {
+        Ok(shown) => {
+            cx.c.fill(r, t.surface);
+            cx.c.frame(r, t.line, 1);
+            if shown.trim().is_empty() {
+                cx.text(text(lang, "format_strings.empty"), text_r, t.text_secondary);
+            } else {
+                cx.c.text(&shown, text_r, &cx.style(t.text).tnum(true));
+            }
+        }
+        Err(e) => cx.text(&formats::error_text_in(lang, &e), text_r, t.text),
     }
 }
 

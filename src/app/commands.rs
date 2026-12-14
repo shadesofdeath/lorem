@@ -14,6 +14,9 @@ pub enum Cmd {
     NewPlaylist,
     LoadPlaylist,
     SavePlaylist,
+    /// File › Backup… and Restore… (Faz 37).
+    Backup,
+    Restore,
     Preferences,
     Exit,
     // Edit
@@ -247,6 +250,8 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::NewPlaylist, "file.new_playlist"),
     (Cmd::LoadPlaylist, "file.load_playlist"),
     (Cmd::SavePlaylist, "file.save_playlist"),
+    (Cmd::Backup, "file.backup"),
+    (Cmd::Restore, "file.restore"),
     (Cmd::Preferences, "file.preferences"),
     (Cmd::Exit, "file.exit"),
     (Cmd::Undo, "edit.undo"),

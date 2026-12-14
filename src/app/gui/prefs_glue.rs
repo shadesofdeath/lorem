@@ -163,6 +163,7 @@ impl Gui {
                 | Reapply::LyricsView
                 | Reapply::TreeView
                 | Reapply::VisRefresh
+                | Reapply::Formats
                 | Reapply::Order
                 | Reapply::Volume
                 | Reapply::Speed
@@ -247,12 +248,16 @@ impl Gui {
                     crate::audio::asio::control_panel(&name);
                 }
             }
+            PrefsCmd::Backup => self.backup(),
+            PrefsCmd::Restore => self.restore(),
             PrefsCmd::ResetAllSettings => {
                 self.prefs_dialog(|owner| {
                     dialogs::ask(Some(owner), "Lorem", t!("prefs.advanced.reset_question"))
                         .then_some(PrefsDone::Reset)
                 });
             }
+            // The window resets the box itself.
+            PrefsCmd::ResetFormat(_) => {}
         }
         self.apply();
     }

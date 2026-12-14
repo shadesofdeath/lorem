@@ -44,6 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod backup;
 mod history;
 mod scrobble_queue;
 pub use history::{Listen, Outcome, SkipStats, HISTORY_MAX};
@@ -1631,12 +1632,18 @@ fn user_version(conn: &Connection) -> rusqlite::Result<i32> {
 /// Brings the schema to [`SCHEMA_VERSION`], one transaction per step. The version is
 /// re-read under the write lock since another connection may have migrated meanwhile.
 fn migrate(conn: &mut Connection, fts: bool) -> Result<(), String> {
+    migrate_to(conn, fts, SCHEMA_VERSION)
+}
+
+/// [`migrate`] up to `target` (at most [`SCHEMA_VERSION`]); a newer database is an
+/// error.
+fn migrate_to(conn: &mut Connection, fts: bool, target: i32) -> Result<(), String> {
     loop {
         let version = user_version(conn).db()?;
-        if version == SCHEMA_VERSION {
+        if version == target {
             return Ok(());
         }
-        if !(0..SCHEMA_VERSION).contains(&version) {
+        if !(0..target).contains(&version) {
             return Err(format!("unsupported library database version {version}"));
         }
         let tx = conn
@@ -1652,6 +1659,16 @@ fn migrate(conn: &mut Connection, fts: bool) -> Result<(), String> {
             tx.commit().db()?;
         }
     }
+}
+
+/// Tests: a library database at schema `version`, as an older Lorem left it (the
+/// migrations up to there, with the full-text index and its functions).
+#[cfg(test)]
+pub(crate) fn create_at_version(path: &Path, version: i32) -> Result<Connection, String> {
+    let mut conn = Connection::open(path).db()?;
+    register_functions(&conn).db()?;
+    migrate_to(&mut conn, true, version)?;
+    Ok(conn)
 }
 
 fn migrate_v1(tx: &Transaction<'_>, fts: bool) -> rusqlite::Result<()> {

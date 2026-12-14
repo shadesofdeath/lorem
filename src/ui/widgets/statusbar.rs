@@ -23,6 +23,20 @@ pub fn draw(cx: &Ctx, r: Rect, l: &StatusLayout, v: &StatusView) {
     cx.c.fill(r, t.chrome_bg);
     cx.c.fill(l.border, t.line);
     let mut left = l.left;
+    // The layout measured the right text; one that grew since (a format with
+    // the elapsed time, Faz 36) takes room from the left part.
+    let mut right_r = l.right;
+    let need = cx.measure(v.right, crate::ui::draw::W_REGULAR);
+    if need > right_r.w {
+        let x = (right_r.right() - need).max(l.left.x);
+        right_r = Rect::new(x, right_r.y, right_r.right() - x, right_r.h);
+        let gap = l.right.x - l.left.right();
+        left.w = (right_r.x - gap - left.x).max(0).min(left.w);
+    }
+    let l = &StatusLayout {
+        right: right_r,
+        ..*l
+    };
     if let Some(p) = v.progress {
         let w = cx.measure(p, crate::ui::draw::W_REGULAR);
         let gap = cx.px(16);

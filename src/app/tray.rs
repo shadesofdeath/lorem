@@ -4,7 +4,7 @@
 //! glue is `gui::desktop`.
 
 use super::commands::Cmd;
-use super::model::{Model, PlayStatus};
+use super::model::Model;
 use crate::config::settings::GeneralSettings;
 use crate::sys::tray::{
     MenuEntry, CONTEXT_MENU_EVENT, DOUBLE_CLICK_EVENT, KEY_SELECT_EVENT, SELECT_EVENT, TIP_MAX,
@@ -129,14 +129,16 @@ pub fn fit_utf16(s: &str, max: usize) -> String {
 }
 
 /// Tooltip (§16): `Artist – Title` of the playing or paused track (the stream
-/// title for radio), "Lorem" when stopped; one line, at most [`TIP_MAX`] units.
+/// title for radio; `display.tray_tooltip`, Faz 36), "Lorem" when stopped;
+/// one line, at most [`TIP_MAX`] units.
 pub fn tooltip(m: &Model) -> String {
-    let text = match m.status {
-        PlayStatus::Stopped => None,
-        PlayStatus::Playing | PlayStatus::Paused => crate::ui::fmt::artist_title(m),
+    use crate::ui::formats::{Fields, FormatKind};
+    let text = if crate::ui::fmt::is_active(m) {
+        m.formats.eval(FormatKind::TrayTooltip, &Fields::of(m))
+    } else {
+        String::new()
     };
     let text: String = text
-        .unwrap_or_default()
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
@@ -187,6 +189,7 @@ pub fn menu_command(menu: &Menu, id: u32) -> Option<Cmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::model::PlayStatus;
 
     const OFF: TrayOptions = TrayOptions {
         minimize_to_tray: false,

@@ -45,6 +45,27 @@ pub mod updater;
 use crate::config::Paths;
 use crate::util::log::{self, Level};
 use crate::{log_error, log_info};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set when the window closes for a full restore (Faz 37): start again.
+static RELAUNCH: AtomicBool = AtomicBool::new(false);
+
+/// After the window closes, start Lorem again (File › Restore… › Full
+/// restore): this instance lets go of the single-instance mutex first, so the
+/// new one owns it and finishes the restore before reading anything.
+pub fn request_relaunch() {
+    RELAUNCH.store(true, Ordering::Release);
+}
+
+/// Starts this executable again, without arguments, with this environment
+/// (`LOREM_HOME`, `LOREM_NULL_OUTPUT` and the rest stay).
+fn relaunch() {
+    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
+    match started {
+        Ok(_) => log_info!("Lorem: started again to finish the restore"),
+        Err(e) => log_error!("restart after restore: {e}"),
+    }
+}
 
 /// Runs the application; returns the process exit code.
 pub fn run() -> i32 {
@@ -91,7 +112,7 @@ pub fn run() -> i32 {
     }
     // Single instance (§16); the demo fixture (scripts, visual checks) runs beside
     // anything else and touches no settings or library.
-    let _instance = if parsed.fixture_demo {
+    let instance = if parsed.fixture_demo {
         None
     } else {
         match instance::claim(&parsed.commands) {
@@ -106,9 +127,22 @@ pub fn run() -> i32 {
             }
         }
     };
+    // A full restore staged before the last exit (Faz 37) replaces the files
+    // now, before they are read; the window reports how it went.
+    if instance.is_some() {
+        let applied = crate::config::backup::apply_pending(&paths);
+        if applied.is_some() {
+            paths.ensure();
+        }
+        crate::config::backup::set_outcome(applied);
+    }
     // Only the instance that shows the window updates the jump list (`gui::run`,
     // once the interface language is known).
     let code = gui::run(&parsed, &paths);
     log_info!("Lorem exiting ({code})");
+    if RELAUNCH.load(Ordering::Acquire) {
+        drop(instance);
+        relaunch();
+    }
     code
 }

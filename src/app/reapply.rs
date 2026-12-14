@@ -42,6 +42,9 @@ pub enum Reapply {
     TreeView,
     /// `display.vis_refresh_hz`: the visualization panels' timer (Faz 32).
     VisRefresh,
+    /// The format strings of `[display]` (Faz 36): window title, status bar,
+    /// tray tooltip and mini player.
+    Formats,
     /// `playback.order`.
     Order,
     /// `playback.volume_db`.
@@ -106,6 +109,12 @@ pub fn reapply(old: &Settings, new: &Settings) -> Vec<Reapply> {
         ),
         (d.tree_view != e.tree_view, Reapply::TreeView),
         (d.vis_refresh_hz != e.vis_refresh_hz, Reapply::VisRefresh),
+        (
+            crate::ui::formats::FormatKind::ALL
+                .iter()
+                .any(|k| k.get(d) != k.get(e)),
+            Reapply::Formats,
+        ),
         (p.order != q.order, Reapply::Order),
         (p.volume_db != q.volume_db, Reapply::Volume),
         (p.speed != q.speed, Reapply::Speed),
@@ -281,6 +290,36 @@ mod tests {
             "display.vis_refresh_hz",
             |s| s.display.vis_refresh_hz = VisRefresh::Hz60,
             &[Reapply::VisRefresh],
+        ),
+        (
+            "display.window_title",
+            |s| s.display.window_title = "%title%".into(),
+            &[Reapply::Formats],
+        ),
+        (
+            "display.status_bar",
+            |s| s.display.status_bar = "%playback_time%".into(),
+            &[Reapply::Formats],
+        ),
+        (
+            "display.status_bar_right",
+            |s| s.display.status_bar_right = String::new(),
+            &[Reapply::Formats],
+        ),
+        (
+            "display.tray_tooltip",
+            |s| s.display.tray_tooltip = "%title%".into(),
+            &[Reapply::Formats],
+        ),
+        (
+            "display.mini_player_title",
+            |s| s.display.mini_player_title = "%artist%".into(),
+            &[Reapply::Formats],
+        ),
+        (
+            "display.mini_player_info",
+            |s| s.display.mini_player_info = "%album%".into(),
+            &[Reapply::Formats],
         ),
         (
             "playback.order",

@@ -11,6 +11,7 @@ use crate::audio::dsp::crossfeed::CrossfeedSettings;
 use crate::audio::dsp::peq::{Band, PeqSettings};
 use crate::i18n::{self, Lang};
 use crate::t;
+use crate::ui::formats;
 use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -335,6 +336,18 @@ pub struct DisplaySettings {
     pub tree_view: TreeView,
     /// Visualization panels' redraws per second (Faz 32).
     pub vis_refresh_hz: VisRefresh,
+    /// Main window title while a track plays (Faz 36; empty: the default).
+    pub window_title: String,
+    /// Left part of the status bar while a track plays.
+    pub status_bar: String,
+    /// Right part of the status bar (the playlist summary), in every state.
+    pub status_bar_right: String,
+    /// Tray icon tooltip while a track plays.
+    pub tray_tooltip: String,
+    /// Mini player, first line while a track plays.
+    pub mini_player_title: String,
+    /// Mini player, second line while a track plays.
+    pub mini_player_info: String,
 }
 
 impl Default for DisplaySettings {
@@ -346,6 +359,12 @@ impl Default for DisplaySettings {
             lyrics_align: LyricsAlign::Left,
             tree_view: TreeView::ArtistAlbum,
             vis_refresh_hz: VisRefresh::Hz30,
+            window_title: formats::DEFAULT_WINDOW_TITLE.to_owned(),
+            status_bar: formats::DEFAULT_STATUS_BAR.to_owned(),
+            status_bar_right: formats::DEFAULT_STATUS_BAR_RIGHT.to_owned(),
+            tray_tooltip: formats::DEFAULT_TRAY_TOOLTIP.to_owned(),
+            mini_player_title: formats::DEFAULT_MINI_TITLE.to_owned(),
+            mini_player_info: formats::DEFAULT_MINI_INFO.to_owned(),
         }
     }
 }
@@ -973,6 +992,7 @@ impl Settings {
         file::drop_invalid::<Settings>(&mut doc, |section, key, value| {
             warnings.push(invalid_value(&schema, section, key, value));
         });
+        fix_formats(&mut doc, &mut warnings);
 
         let mut settings = match Settings::deserialize(Value::Table(doc)) {
             Ok(settings) => settings,
@@ -1214,6 +1234,33 @@ fn fix_peq_band(value: Value, clamped: &mut bool) -> Option<Value> {
 /// Checks the hand-written `[plugins]` lists entry by entry, so that one typo
 /// costs its key rather than the whole list: an unknown list or entry key, an
 /// entry that is not a table and a value of the wrong type are dropped with a
+/// Checks the `[display]` format strings (Faz 36): one longer than
+/// [`formats::PATTERN_MAX`] takes its default, one with a syntax problem is
+/// kept as written (Preferences shows the problem) while its default is used;
+/// one warning each.
+fn fix_formats(doc: &mut Table, warnings: &mut Vec<Warning>) {
+    let Some(Value::Table(display)) = doc.get_mut("display") else {
+        return;
+    };
+    for kind in formats::FormatKind::ALL {
+        let Some(Value::String(pattern)) = display.get_mut(kind.key()) else {
+            continue;
+        };
+        let Err(e) = formats::compile(pattern) else {
+            continue;
+        };
+        if e == formats::PatternError::TooLong {
+            kind.default_pattern().clone_into(pattern);
+        }
+        let setting = format!("display.{}", kind.key());
+        let problem = formats::error_text_in(i18n::lang(), &e);
+        warnings.push(Warning::new(
+            "format_strings.config_invalid",
+            &[("setting", &setting), ("problem", &problem)],
+        ));
+    }
+}
+
 /// warning each (`plugins.command[0].enabled: expected true or false; …`).
 /// Unknown spellings (`mode = "every"`) are kept: they are saved back as
 /// written and reported by the plugin checks (Preferences › Plugins).
@@ -1486,9 +1533,36 @@ client_id = ""
         assert_eq!(r.needs_write, !BEYOND_README.is_empty());
     }
 
-    /// Keys added after README §17.1 by the user-requested phases (Faz 19–34):
+    /// Keys added after README §17.1 by the user-requested phases (Faz 19–36):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 12] = [
+    const BEYOND_README: [(&str, &str); 18] = [
+        // Faz 36: the window title, status bar, tray and mini player formats.
+        (
+            "year_album | folder\n",
+            "window_title = \"[%artist% \u{2013} ]%title%[ %paused%] \u{2014} Lorem\"\n",
+        ),
+        (
+            "%paused%] \u{2014} Lorem\"\n",
+            "status_bar = \"[%codec% | ][%bitrate% kbps | ][%samplerate% Hz | ][%channel_mode% | ]\
+             %playback_time%[ / %length%][ | %chapter%][ %paused%][ | %speed%]\"\n",
+        ),
+        (
+            "[ | %speed%]\"\n",
+            "status_bar_right = \"[%playlist_tracks% | %playlist_length%]\"\n",
+        ),
+        (
+            "%playlist_length%]\"\n",
+            "tray_tooltip = \"[%artist% \u{2013} ]%title%\"\n",
+        ),
+        (
+            "tray_tooltip = \"[%artist% \u{2013} ]%title%\"\n",
+            "mini_player_title = \"%title%\"\n",
+        ),
+        (
+            "mini_player_title = \"%title%\"\n",
+            "mini_player_info = \"{if station}{if stream_title}%station%{end}{else}\
+             {if artist|album artist}{artist|album artist}[ \u{00B7} %album%]{else}%album%{end}{end}\"\n",
+        ),
         ("buffer_ms = 100\n", "dsd_output = \"pcm\"\n"),
         // Faz 34: ASIO output channels.
         ("dsd_output = \"pcm\"\n", "asio_channel_offset = 0\n"),
@@ -1588,6 +1662,46 @@ client_id = ""
         let r = from_text("[output]\nasio_mono = 3\n");
         assert!(!r.settings.output.asio_mono);
         assert!(!r.warnings.is_empty());
+    }
+
+    /// Faz 36: the `[display]` format strings: a broken one is kept as
+    /// written with a warning (its default is used), one that is too long
+    /// takes its default; any text is a pattern.
+    #[test]
+    fn format_strings_are_read_and_checked() {
+        let r = from_text(
+            "[display]\nwindow_title = \"%title% \u{2014} Lorem\"\nstatus_bar = \"{codec:shout}\"\n\
+             mini_player_title = \"\"\n",
+        );
+        assert_eq!(r.settings.display.window_title, "%title% \u{2014} Lorem");
+        assert_eq!(r.settings.display.status_bar, "{codec:shout}");
+        assert_eq!(r.settings.display.mini_player_title, "");
+        assert_eq!(
+            texts(&r),
+            ["display.status_bar: Unknown filter \u{201C}shout\u{201D}. The default is used."]
+        );
+        let tr = r.warnings[0].text_in(Lang::Tr);
+        assert!(
+            tr.ends_with("Varsay\u{0131}lan kullan\u{0131}l\u{0131}yor."),
+            "{tr}"
+        );
+        let long = "%title%".repeat(200);
+        let r = from_text(&format!("[display]\ntray_tooltip = \"{long}\"\n"));
+        assert_eq!(
+            r.settings.display.tray_tooltip,
+            formats::DEFAULT_TRAY_TOOLTIP
+        );
+        assert_eq!(
+            texts(&r),
+            ["display.tray_tooltip: Longer than 1024 characters. The default is used."]
+        );
+        // Not a text: the type check, then the default.
+        let r = from_text("[display]\nmini_player_info = 3\n");
+        assert_eq!(
+            r.settings.display.mini_player_info,
+            formats::DEFAULT_MINI_INFO
+        );
+        assert_eq!(r.warnings.len(), 1);
     }
 
     /// Faz 26: `dsp.peq_bands` as inline tables or `[[dsp.peq_bands]]`, values
@@ -1760,6 +1874,12 @@ client_id = ""
                 lyrics_align: LyricsAlign::Center,
                 tree_view: TreeView::GenreArtistAlbum,
                 vis_refresh_hz: VisRefresh::Hz60,
+                window_title: "%title% [(%artist%)] \u{2014} Lorem".to_owned(),
+                status_bar: "%codec% | %playback_time%[ / %length%]".to_owned(),
+                status_bar_right: "%playlist_name%: %playlist_count%".to_owned(),
+                tray_tooltip: "%title%{if paused} %paused%{end}".to_owned(),
+                mini_player_title: "{title:upper}".to_owned(),
+                mini_player_info: "'quoted' \"text\" %album%".to_owned(),
             },
             playback: PlaybackSettings {
                 order: PlaybackOrder::RepeatTrack,

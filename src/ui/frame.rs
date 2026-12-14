@@ -292,7 +292,12 @@ impl RightStatus {
     /// The text for the current state: this one while its inputs are unchanged
     /// (the playlist total is cached in the model), a fresh one otherwise.
     pub fn current(&self, m: &Model, u: &UiState) -> std::borrow::Cow<'_, str> {
-        let same = self.tracks == summary_inputs(m)
+        // A format reading more than the summary (Faz 36) is made anew.
+        let summary_only = m
+            .formats
+            .is_summary_only(super::formats::FormatKind::StatusBarRight);
+        let same = summary_only
+            && self.tracks == summary_inputs(m)
             && self.notice == u.update_notice
             && self.lang == crate::i18n::lang();
         if same {

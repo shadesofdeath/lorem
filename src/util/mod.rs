@@ -3,3 +3,4 @@
 pub mod log;
 pub mod regex;
 pub mod text;
+pub mod zip;

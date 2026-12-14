@@ -71,6 +71,8 @@ pub enum LibEvent {
         keys: Vec<String>,
         report: TagStatsReport,
     },
+    /// Restore › Ratings and statistics only finished (Faz 37).
+    Merged(Result<crate::library::db::backup::MergeReport, String>),
     /// Something failed (status bar message).
     Error(String),
 }
@@ -109,6 +111,9 @@ enum WriteCmd {
     },
     /// Ratings and play counts from the tags of (key, path) (Faz 24).
     ImportTagStats(Vec<(String, String)>),
+    /// The ratings, statistics and listening history of the library database
+    /// at this path (a backup's, Faz 37) merged in; the file is removed after.
+    MergeUserData(PathBuf),
     /// Fresh information of files whose tags were written.
     Tagged(Vec<TrackInfo>),
     /// The organizer is about to move files (Faz 22): stop watching (changes
@@ -505,6 +510,14 @@ impl Library {
         }
         self.stats_sent.fetch_add(1, Ordering::AcqRel);
         let _ = self.write.send(WriteCmd::ImportTagStats(items));
+    }
+
+    /// Merges the ratings, statistics, listening history, lyrics offsets and
+    /// added dates of the library database `path` (unpacked from a backup;
+    /// removed afterwards) by file path; answers with [`LibEvent::Merged`].
+    pub fn merge_user_data(&self, path: PathBuf) {
+        self.stats_sent.fetch_add(1, Ordering::AcqRel);
+        let _ = self.write.send(WriteCmd::MergeUserData(path));
     }
 
     /// Searches the library ([`LibEvent::Search`]; large results grouped with the
@@ -978,6 +991,21 @@ fn writer(
                 stats_done.fetch_add(1, Ordering::AcqRel);
                 let keys = items.into_iter().map(|(k, _)| k).collect();
                 out.send(LibEvent::TagStats { keys, report });
+            }
+            WriteCmd::MergeUserData(path) => {
+                let r = db.merge_user_data(&path);
+                if let Err(e) = std::fs::remove_file(&path) {
+                    crate::log_error!("restore: removing {}: {e}", path.display());
+                }
+                if let Err(e) = db.trim_history(crate::library::db::HISTORY_MAX) {
+                    crate::log_error!("listening history: {e}");
+                }
+                stats_done.fetch_add(1, Ordering::AcqRel);
+                let changed = r.is_ok();
+                out.send(LibEvent::Merged(r));
+                if changed {
+                    out.send(LibEvent::Changed);
+                }
             }
         }
     }
