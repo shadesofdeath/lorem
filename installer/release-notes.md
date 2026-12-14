@@ -6,6 +6,13 @@ Lorem is a dense, native music player for Windows, written in Rust on Win32 and
 Direct2D/DirectWrite: compact, plain and functional, with Light and Dark themes that follow
 Windows and an English and Turkish interface.
 
+## New in 0.2.1
+
+- The main window opens smaller (1000×600) and centred on the screen. A window saved by 0.2.0
+  that is larger than the screen opens at the new size once; sizes that fit are kept.
+- **Icons in every menu:** the menu bar, context menus and the tray menu. They are line icons
+  drawn sharp at any scale, in the theme's text colour.
+
 ## New in 0.2.0
 
 - **ASIO output**, with DoP for DSD.
@@ -72,7 +79,8 @@ Windows and an English and Turkish interface.
   standard input and output.
 - **Audio CDs:** playback and secure ripping with AccurateRip.
 - **Settings:** a Preferences window and a TOML config file, customizable keyboard shortcuts,
-  toolbar, menus, colours and fonts, backup and restore, and a portable mode.
+  toolbar, menus, colours and fonts, backup and restore, and a portable mode. Every menu item
+  has its own icon.
 
 ## Downloads
 
