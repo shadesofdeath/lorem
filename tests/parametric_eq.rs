@@ -41,6 +41,7 @@ fn env<'a>(c: &'a Controller, keys: &'a KeyMap, crossfeed: bool) -> MenuEnv<'a> 
         can_redo: false,
         lyrics_visible: false,
         sleep_left_ms: None,
+        quick_tags: &[],
     }
 }
 

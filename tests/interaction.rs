@@ -601,6 +601,7 @@ fn view_mini_player_toggles_and_is_saved() {
             can_redo: false,
             lyrics_visible: false,
             sleep_left_ms: None,
+            quick_tags: &[],
         };
         let view = menus::menubar(2, &env);
         let item = view

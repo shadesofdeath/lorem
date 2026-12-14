@@ -2417,6 +2417,7 @@ mod tests {
             can_redo: false,
             lyrics_visible: false,
             sleep_left_ms: None,
+            quick_tags: &[],
         };
         for (lang, label) in [
             (Lang::En, "Listening st&atistics\u{2026}"),

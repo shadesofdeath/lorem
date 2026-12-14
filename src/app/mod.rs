@@ -30,6 +30,7 @@ pub mod player;
 pub mod plugins;
 pub mod positions;
 pub mod presence;
+pub mod quick_tags;
 pub mod radio;
 pub mod reapply;
 pub mod rgscan;

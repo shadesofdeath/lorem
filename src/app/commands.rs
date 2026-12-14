@@ -116,6 +116,14 @@ pub enum Cmd {
     FormatFromFileName,
     /// Library › Tagging › Bulk tag editor… (Faz 28).
     BulkTagEditor,
+    /// Quick tag preset N (0-based, `[[tagging.quick]]`, Faz 45) for the
+    /// selected rows (Edit › Quick tags, the row menu, `tags.quick.N+1`).
+    QuickTag(u8),
+    /// Quick tag preset N for the tracks of the library tree's node (not
+    /// bindable).
+    TreeQuickTag(u8),
+    /// Edit › Quick tags › Edit quick tags…: Preferences › Tagging.
+    EditQuickTags,
     /// Properties › Tools › Capitalize (not bindable: it acts on the window's fields).
     Capitalize,
     /// Equalizer window › preset list: preset N of the window's list (not bindable).
@@ -368,6 +376,28 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::Rate(4), "list.rate_4"),
     (Cmd::Rate(5), "list.rate_5"),
     (Cmd::Rate(0), "list.rate_clear"),
+    // Faz 45: the quick tag presets, by position.
+    (Cmd::QuickTag(0), "tags.quick.1"),
+    (Cmd::QuickTag(1), "tags.quick.2"),
+    (Cmd::QuickTag(2), "tags.quick.3"),
+    (Cmd::QuickTag(3), "tags.quick.4"),
+    (Cmd::QuickTag(4), "tags.quick.5"),
+    (Cmd::QuickTag(5), "tags.quick.6"),
+    (Cmd::QuickTag(6), "tags.quick.7"),
+    (Cmd::QuickTag(7), "tags.quick.8"),
+    (Cmd::QuickTag(8), "tags.quick.9"),
+    (Cmd::QuickTag(9), "tags.quick.10"),
+    (Cmd::QuickTag(10), "tags.quick.11"),
+    (Cmd::QuickTag(11), "tags.quick.12"),
+    (Cmd::QuickTag(12), "tags.quick.13"),
+    (Cmd::QuickTag(13), "tags.quick.14"),
+    (Cmd::QuickTag(14), "tags.quick.15"),
+    (Cmd::QuickTag(15), "tags.quick.16"),
+    (Cmd::QuickTag(16), "tags.quick.17"),
+    (Cmd::QuickTag(17), "tags.quick.18"),
+    (Cmd::QuickTag(18), "tags.quick.19"),
+    (Cmd::QuickTag(19), "tags.quick.20"),
+    (Cmd::EditQuickTags, "tags.edit_quick"),
 ];
 
 /// Default key bindings (§6.1). Global shortcuts default to none.

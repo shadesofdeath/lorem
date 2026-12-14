@@ -78,6 +78,7 @@ const LYRICS: &str = "menu.lyrics.title";
 const PLAYLIST: &str = "shortcuts.playlist";
 const TAB: &str = "shortcuts.tab";
 const RATING: &str = "menu.context.rating";
+const QUICK: &str = "menu.edit.quick_tags";
 
 /// Readable names of the bindable commands: the menu path, as text keys of the
 /// menus (shown without `&` and `…`); commands without a menu item are named
@@ -361,6 +362,30 @@ const NAMES: &[(&str, &[&str])] = &[
     (
         "list.rate_clear",
         &[PLAYLIST, RATING, "menu.context.rating_clear"],
+    ),
+    ("tags.quick.1", &[EDIT, QUICK, "1"]),
+    ("tags.quick.2", &[EDIT, QUICK, "2"]),
+    ("tags.quick.3", &[EDIT, QUICK, "3"]),
+    ("tags.quick.4", &[EDIT, QUICK, "4"]),
+    ("tags.quick.5", &[EDIT, QUICK, "5"]),
+    ("tags.quick.6", &[EDIT, QUICK, "6"]),
+    ("tags.quick.7", &[EDIT, QUICK, "7"]),
+    ("tags.quick.8", &[EDIT, QUICK, "8"]),
+    ("tags.quick.9", &[EDIT, QUICK, "9"]),
+    ("tags.quick.10", &[EDIT, QUICK, "10"]),
+    ("tags.quick.11", &[EDIT, QUICK, "11"]),
+    ("tags.quick.12", &[EDIT, QUICK, "12"]),
+    ("tags.quick.13", &[EDIT, QUICK, "13"]),
+    ("tags.quick.14", &[EDIT, QUICK, "14"]),
+    ("tags.quick.15", &[EDIT, QUICK, "15"]),
+    ("tags.quick.16", &[EDIT, QUICK, "16"]),
+    ("tags.quick.17", &[EDIT, QUICK, "17"]),
+    ("tags.quick.18", &[EDIT, QUICK, "18"]),
+    ("tags.quick.19", &[EDIT, QUICK, "19"]),
+    ("tags.quick.20", &[EDIT, QUICK, "20"]),
+    (
+        "tags.edit_quick",
+        &[EDIT, QUICK, "menu.edit.quick_tags_edit"],
     ),
 ];
 
@@ -1574,6 +1599,7 @@ mod tests {
             can_redo: true,
             lyrics_visible: false,
             sleep_left_ms: None,
+            quick_tags: &[],
         }
     }
 

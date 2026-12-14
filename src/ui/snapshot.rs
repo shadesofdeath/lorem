@@ -322,6 +322,9 @@ fn render_with_menu(
     if o.plugins {
         ctl.set_plugins(crate::app::plugins::demo_config().command, false);
     }
+    if o.quick_tags {
+        ctl.set_quick_tags(&crate::app::quick_tags::demo());
+    }
     ctl.layout(gfx, w, h);
     ctl.take_effects();
     match spec {
@@ -1843,6 +1846,56 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "c-dark-vis-menu-scope-tr",
         "--layout c --theme dark --lang tr --state playing --custom spectrum,peak_meter,spectrogram,oscilloscope --menu context@1130,500",
+    ),
+    // Faz 45: quick tag presets — Preferences › Tagging, Edit › Quick tags
+    // (none defined, then the demo presets) and the row and tree menus.
+    (
+        "dialog-preferences-tagging-light",
+        "--theme light --dialog preferences:tagging",
+    ),
+    (
+        "dialog-preferences-tagging-dark",
+        "--theme dark --dialog preferences:tagging:second",
+    ),
+    (
+        "dialog-preferences-tagging-tr-light",
+        "--theme light --lang tr --dialog preferences:tagging",
+    ),
+    (
+        "dialog-preferences-tagging-150",
+        "--theme dark --scale 1.5 --dialog preferences:tagging",
+    ),
+    (
+        "dialog-preferences-tagging-empty",
+        "--theme light --dialog preferences:tagging:empty",
+    ),
+    (
+        "a-light-menu-edit-quick-empty",
+        "--layout a --theme light --menu menubar:Edit --hover 150,326",
+    ),
+    (
+        "a-light-menu-edit-quick",
+        "--layout a --theme light --quick-tags --menu menubar:Edit --hover 150,326",
+    ),
+    (
+        "a-dark-menu-edit-quick-tr",
+        "--layout a --theme dark --lang tr --quick-tags --menu menubar:Edit --hover 150,326",
+    ),
+    (
+        "a-light-context-quick",
+        "--layout a --theme light --quick-tags --menu context@700,224 --hover 760,443",
+    ),
+    (
+        "a-dark-context-quick-tr",
+        "--layout a --theme dark --lang tr --quick-tags --menu context@700,224 --hover 760,443",
+    ),
+    (
+        "b-light-context-tree-quick",
+        "--layout b --theme light --quick-tags --menu context@100,192 --hover 160,301",
+    ),
+    (
+        "a-light-context-quick-150",
+        "--layout a --theme light --scale 1.5 --quick-tags --menu context@700,224 --hover 780,553",
     ),
 ];
 

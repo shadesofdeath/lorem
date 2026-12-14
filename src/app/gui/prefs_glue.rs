@@ -57,6 +57,7 @@ impl Gui {
             settings,
             log_level: self.state.prefs.log_level.into(),
             keep_stop_after_current: self.ctl.m.keep_stop_after_current,
+            quick_sel: Default::default(),
         }
     }
 
@@ -155,6 +156,7 @@ impl Gui {
                 Reapply::Language => self.apply_language(),
                 // Hooks, plugin processes and the menus' custom commands.
                 Reapply::Plugins => self.plugins_reloaded(old),
+                Reapply::Tagging => self.ctl.set_quick_tags(&self.settings.tagging.quick),
                 // The controller took these.
                 Reapply::Theme
                 | Reapply::Layout
@@ -242,6 +244,11 @@ impl Gui {
             PrefsCmd::ExportRadioFavorites => self.export_radio_favorites(),
             PrefsCmd::OpenDataFolder => self.open_data_folder(),
             // The driver chosen on the page: its own settings dialog (Faz 34).
+            // The window edits its quick tag list itself.
+            PrefsCmd::QuickAdd
+            | PrefsCmd::QuickRemove
+            | PrefsCmd::QuickUp
+            | PrefsCmd::QuickDown => {}
             PrefsCmd::AsioControlPanel => {
                 if let Some(name) = self.prefs.as_ref().and_then(|w| w.asio_driver()) {
                     crate::audio::asio::control_panel(&name);

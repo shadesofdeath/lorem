@@ -19,7 +19,7 @@ pub fn taggable(t: &TrackInfo) -> bool {
 
 /// `Cannot write tags: <file> (<reason>)`, with the number of other failures
 /// (in the interface language, §18; the reason as the tag writer words it).
-fn cannot_write(errors: &[(String, String)]) -> Option<String> {
+pub(super) fn cannot_write(errors: &[(String, String)]) -> Option<String> {
     let (path, reason) = errors.first()?;
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
     let msg = crate::t!("tags.cannot_write", name = name, reason = reason);

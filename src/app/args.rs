@@ -46,6 +46,8 @@ pub struct SnapshotOpts {
     /// `--plugins`: the demo `[plugins]` custom commands are in the menus
     /// (Faz 30).
     pub plugins: bool,
+    /// `--quick-tags`: the demo quick tag presets (Faz 45) are in the menus.
+    pub quick_tags: bool,
     /// `--custom lt,lb,rt,rb[,density]`: the custom layout's panels by place
     /// (`-` for none; Faz 32's visualization snapshots).
     pub custom: Option<crate::ui::layout_c::Spec>,
@@ -80,6 +82,7 @@ impl Default for SnapshotOpts {
             waveform: false,
             chapters: false,
             plugins: false,
+            quick_tags: false,
             custom: None,
         }
     }
@@ -313,6 +316,9 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Args {
             }
             "--chapters" => {
                 snap.get_or_insert_with(SnapshotOpts::default).chapters = true;
+            }
+            "--quick-tags" => {
+                snap.get_or_insert_with(SnapshotOpts::default).quick_tags = true;
             }
             "--plugins" => {
                 snap.get_or_insert_with(SnapshotOpts::default).plugins = true;

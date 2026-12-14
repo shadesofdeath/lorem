@@ -192,6 +192,21 @@ pub struct PrefsValues {
     /// Playback › keep "Stop after current" on after it has stopped playback
     /// (and across restarts) instead of clearing it.
     pub keep_stop_after_current: bool,
+    /// Tagging › the quick tag preset being edited (Faz 45): window state,
+    /// never kept and never a change ([`UiIndex`] values are all equal).
+    pub quick_sel: UiIndex,
+}
+
+/// An index the pages keep with the values (the preset being edited) that
+/// never makes two [`PrefsValues`] differ: OK / Apply and the dirty check
+/// see only what is kept.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UiIndex(pub usize);
+
+impl PartialEq for UiIndex {
+    fn eq(&self, _: &UiIndex) -> bool {
+        true
+    }
 }
 
 /// Preferences buttons that act at once (§17.2).
@@ -220,6 +235,13 @@ pub enum PrefsCmd {
     ResetAllSettings,
     /// Output › ASIO › Control panel… of the chosen driver (Faz 34).
     AsioControlPanel,
+    /// Tagging › quick tags (Faz 45): a new preset, removing or moving the
+    /// one being edited. The window does these itself (the list is kept with
+    /// OK / Apply).
+    QuickAdd,
+    QuickRemove,
+    QuickUp,
+    QuickDown,
 }
 
 /// The Radio browser's left list (§14.2).

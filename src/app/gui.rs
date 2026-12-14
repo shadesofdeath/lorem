@@ -1717,11 +1717,16 @@ impl Gui {
                     self.auto_dlg = AutoplaylistDialog::open(self.main, &env);
                 }
             }
-            Cmd::ConfigureFolders | Cmd::Preferences => {
+            Cmd::ConfigureFolders | Cmd::Preferences | Cmd::EditQuickTags => {
+                let page = match cmd {
+                    Cmd::ConfigureFolders => Some(dlg::prefs::LIBRARY),
+                    Cmd::EditQuickTags => Some(dlg::prefs::TAGGING),
+                    _ => None,
+                };
                 if let Some(w) = &mut self.prefs {
                     w.activate();
-                    if cmd == Cmd::ConfigureFolders {
-                        w.set_page(dlg::prefs::LIBRARY);
+                    if let Some(page) = page {
+                        w.set_page(page);
                     }
                 } else {
                     let env = dlg::Env {
@@ -1742,8 +1747,8 @@ impl Gui {
                         w.set_asio_status(crate::audio::asio::status());
                         w.set_bit_perfect(bit_perfect);
                         w.set_file_types(crate::app::filetypes::file_types_registered());
-                        if cmd == Cmd::ConfigureFolders {
-                            w.set_page(dlg::prefs::LIBRARY);
+                        if let Some(page) = page {
+                            w.set_page(page);
                         }
                     }
                     self.init_prefs_integrations();
@@ -2255,6 +2260,7 @@ impl Gui {
                     self.ctl.tags_written(results);
                     self.art_files_changed(&written);
                 }
+                TagEvent::Planned { batch, errors } => self.ctl.quick_planned(batch, &errors),
             }
         }
         self.apply();
@@ -2448,6 +2454,9 @@ impl Gui {
         if let Some(t) = &self.tagger {
             for batch in fx.tag_writes {
                 t.write(batch);
+            }
+            for (op, paths) in fx.quick_plans {
+                t.plan_quick(op, paths);
             }
         }
         if let Some(lib) = &self.library {
@@ -4942,6 +4951,8 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         gui.start_config_watch();
     }
     gui.init_integrations(saving.then(|| paths.library_db()));
+    // Quick tag presets (Faz 45) for the menus and the shortcuts.
+    gui.ctl.set_quick_tags(&gui.settings.tagging.quick);
     // Plugins (Faz 30): normal runs only; the demo fixture starts no program.
     if saving {
         gui.start_plugins();
