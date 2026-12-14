@@ -1080,3 +1080,20 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 39] Parça numaraları yalnızca etiket olarak düzenlenir; okunacak disk parçası TOC numarasıdır — etiket düzeltmesi yanlış parçayı okutmasın.
 - [Faz 39] `[cd]` aralıkları: read_offset −3000…3000, passes 2…8, max_rereads 0…50; bilinmeyen biçim ve bozuk sürücü kayması uyarıyla atılır — mevcut uyarılı doğrulama düzeni.
 - [Faz 39] Birleştirmede Türkçe Çalma menüsü erişim tuşları: "Ses &CD'si çal", "DSP &yöneticisi…", "Ç&ıkış aygıtı" (noktasız ı) — menüdeki öbür harflerin hepsi dolu; CD için en doğal harf c, ı Türkçe klavyelerde ayrı tuş.
+- [Faz 40] Görünüm › Çalma listesi yöneticisi: yüzen pencere değil, A ve B'de çalma listesinin soluna yerleşen bölme. A'da yan panelle liste arasında çerçeveli, B'de kitaplıkla liste arasında düz; kendi ayırıcısı var, 160–400 px, varsayılan 220. Dar pencerede önce bölme daralır — kapalıyken dikdörtgenler birebir eskisi gibi kalır, altın görüntüler değişmez.
+- [Faz 40] Özel düzende Görünüm öğesi gri, panel yerleşikse işaretli — orada panel Düzeni özelleştir ile yerleşir; iki ayrı yerleşim aynı anda olmasın.
+- [Faz 40] Kısayol Ctrl+M — README'de ve varsayılanlarda boştu; Ctrl+G (albüm ızgarası) ile yan yana.
+- [Faz 40] Yöneticinin seçimi etkin listedir; tıklama, oklar ve yazarak bulma sekmedeki gibi etkinleştirir — tek seçim kavramı, sekmeyle tutarlı.
+- [Faz 40] Sağ tık satırı etkinleştirip menüyü açar — tüm menü komutları (Farklı kaydet dahil) etkin listeye uygulanır, `context_tab` sıfırlanması sorun olmaz.
+- [Faz 40] Enter ve çift tıklama listeyi ilk parçasından çalar — liste düzeyinde "oynat" beklentisi.
+- [Faz 40] Sil onay sormaz — sekme kapatma da sormuyor, aynı kural.
+- [Faz 40] Sıralama yalnız yöneticinin görünüm sırasıdır; "El ile" sekme sırasıdır ve sürükleme yalnız orada sekmeleri taşır — sekme sırası tek doğruluk kaynağı kalır.
+- [Faz 40] "Oluşturma tarihi" için Playlist'e `created` (unix sn) eklendi; playlists.toml'da isteğe bağlı, 0/bilinmeyen en sonda — eski dosyalar aynen okunur.
+- [Faz 40] Süreler liste başına (dosya kimliği, rev, uzunluk, depo boyu) anahtarlı önbellekte — her boyamada toplam hesaplanmaz; yerinde değişen parça süresi `Model::playlist_duration` ile aynı sınırı taşır.
+- [Faz 40] Yeniden adlandırma mevcut satır içi EDIT'i (ID_RENAME) satırın ad satırına koyar; sekme şeridi dokunulmaz — yeni yerel denetim gerekmez.
+- [Faz 40] Arama kutusu filtre panelindeki gibi yerel EDIT (ID 103), görünüşe uyduğu için eklendi — aynı görsel dil, aynı odak kuralları.
+- [Faz 40] Satır bırakma kopyalar, Shift taşır; kaynak liste, otomatik ve salt okunur listeler hedef olmaz; salt okunur kaynaktan kopyalamaya izin var — kaynaktan silinemiyorsa taşıma kopyaya döner.
+- [Faz 40] Ağaçtan sürükleme yalnız yöneticiye bırakmak içindir (yeni `TreeAction::AddTo`), basit tıklama davranışı değişmez — ağacın başka sürükleme hedefi yok.
+- [Faz 40] Menüdeki Sil ipucu sabit "Del" — yöneticinin Delete tuşu sabit, satırların Remove atamasına bağlı değil.
+- [Faz 40] Sorguyu düzenle mevcut otomatik liste penceresini düzenleme kipinde açar; ad korunur, yalnız sorgu/sıralama değişip yeniden sorgulanır — yeni pencere gerekmez.
+- [Faz 40] Klasör desteği eklenmedi — kapsam dışı (istenmedi).
