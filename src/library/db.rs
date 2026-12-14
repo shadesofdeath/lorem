@@ -8,8 +8,11 @@
 //!   every connection registers together with `lfilename()` (see [`query`]) and
 //!   `lkey()` (the library tree's grouping key), so the database must only be written
 //!   through a [`Db`].
-//! * `track_values` holds one row per value of artist, album artist and genre (tags
-//!   join several values with `; `).
+//! * `track_values` holds one row per value of artist, album artist, genre and
+//!   composer (tags join several values with `; `).
+//! * `tags_version` is the [`TAGS_VERSION`] of the tag reading that wrote a row: the
+//!   scanner reads a file again when its row is older, even if the file did not
+//!   change, so fields added later (composer, version 5) fill in by themselves.
 //! * `stats` is keyed by `path#subsong` ([`TrackInfo::key`]) and is independent of
 //!   `tracks`: rescans, missing files and purges never touch it; renames move it.
 //! * `missing` is the Unix time a file was found missing (0 = present), so that
@@ -47,7 +50,12 @@ pub use history::{Listen, Outcome, SkipStats, HISTORY_MAX};
 pub use scrobble_queue::QueuedScrobble;
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
+
+/// What a row's tag reading covers (`tracks.tags_version`): rows written with an
+/// older value are read again by the next scan (see [`RowState::stale_tags`]).
+/// 1: composer (schema version 5); rows from before have 0.
+pub const TAGS_VERSION: i64 = 1;
 
 /// How long a statement waits for another connection's write transaction.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -64,7 +72,7 @@ type Migration = fn(&Transaction<'_>, bool) -> rusqlite::Result<()>;
 
 /// `MIGRATIONS[n]` upgrades version `n` to `n + 1`. Append new steps; never change a
 /// shipped one.
-const MIGRATIONS: &[Migration] = &[migrate_v1, migrate_v2, migrate_v3, migrate_v4];
+const MIGRATIONS: &[Migration] = &[migrate_v1, migrate_v2, migrate_v3, migrate_v4, migrate_v5];
 
 const _: () = assert!(MIGRATIONS.len() == SCHEMA_VERSION as usize);
 
@@ -130,17 +138,18 @@ BEGIN
 END;
 ";
 
-/// `?1`–`?33`: path, subsong, size, mtime, added, duration, codec, bitrate, samplerate,
+/// `?1`–`?35`: path, subsong, size, mtime, added, duration, codec, bitrate, samplerate,
 /// channels, bits, lossless, title, artist, album artist, album, date, year, genre,
 /// track, tracks, disc, discs, comment, four ReplayGain values, art, lyrics, library,
-/// region start and end.
+/// region start and end, composer and the tags version.
 const UPSERT_SQL: &str = "
 INSERT INTO tracks(path, subsong, size, mtime, added, duration_ms, codec, bitrate, samplerate,
   channels, bits, lossless, title, artist, album_artist, album, date, year, genre, track_no,
   track_total, disc_no, disc_total, comment, rg_track_gain, rg_track_peak, rg_album_gain,
-  rg_album_peak, has_art, has_lyrics, in_library, missing, start_ms, end_ms)
+  rg_album_peak, has_art, has_lyrics, in_library, missing, start_ms, end_ms, composer,
+  tags_version)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-  ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, 0, ?32, ?33)
+  ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, 0, ?32, ?33, ?34, ?35)
 ON CONFLICT(path, subsong) DO UPDATE SET
   size = excluded.size, mtime = excluded.mtime, added = COALESCE(NULLIF(added, 0), excluded.added),
   duration_ms = excluded.duration_ms, codec = excluded.codec, bitrate = excluded.bitrate,
@@ -154,7 +163,8 @@ ON CONFLICT(path, subsong) DO UPDATE SET
   rg_album_gain = excluded.rg_album_gain, rg_album_peak = excluded.rg_album_peak,
   has_art = excluded.has_art, has_lyrics = excluded.has_lyrics,
   in_library = MAX(in_library, excluded.in_library), missing = 0,
-  start_ms = excluded.start_ms, end_ms = excluded.end_ms
+  start_ms = excluded.start_ms, end_ms = excluded.end_ms, composer = excluded.composer,
+  tags_version = excluded.tags_version
 RETURNING id";
 
 /// Columns read by [`track_from_row`], over the aliases of [`FROM_TRACKS`].
@@ -163,7 +173,7 @@ const TRACK_COLUMNS: &str = "t.id, t.path, t.subsong, t.size, t.mtime, t.added, 
      t.album_artist, t.album, t.date, t.genre, t.track_no, t.track_total, t.disc_no, \
      t.disc_total, t.comment, t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, \
      t.rg_album_peak, t.has_art, t.has_lyrics, s.play_count, s.last_played, s.rating, \
-     t.start_ms, t.end_ms, s.skip_count";
+     t.start_ms, t.end_ms, s.skip_count, t.composer";
 
 /// The statement shape [`query::compile`] targets (see also [`search_sql`]).
 const FROM_TRACKS: &str = "FROM tracks t LEFT JOIN stats s ON s.key = t.path || '#' || t.subsong";
@@ -187,7 +197,7 @@ const ARTIST_SPELLINGS: &str = "SELECT DISTINCT COALESCE(NULLIF(t.album_artist, 
 /// Every stored genre spelling (of any row), from a walk of `tracks_genre` alone.
 const GENRE_SPELLINGS: &str = "SELECT DISTINCT genre FROM tracks INDEXED BY tracks_genre";
 
-const STATE_COLUMNS: &str = "id, path, subsong, size, mtime, in_library, missing";
+const STATE_COLUMNS: &str = "id, path, subsong, size, mtime, in_library, missing, tags_version";
 
 /// Play statistics of one `path#subsong` key.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -223,6 +233,8 @@ pub(crate) struct RowState {
     pub mtime: i64,
     pub in_library: bool,
     pub missing: bool,
+    /// Written by an older tag reading ([`TAGS_VERSION`]): read the file again.
+    pub stale_tags: bool,
 }
 
 /// A connection to the library database.
@@ -854,13 +866,16 @@ impl Db {
 
     /// The values the filter panel groups (Faz 32b) of every library track, in
     /// library order: one walk of `tracks_library`, the order [`Pick::All`] gives.
+    /// The titles (only the search box looks at them) are read when `titles`.
     pub fn facet_rows(
         &self,
+        titles: bool,
         mut each: impl FnMut(i64, &super::facets::Source<'_>),
     ) -> Result<(), String> {
+        let title = if titles { "t.title" } else { "NULL" };
         let sql = format!(
-            "SELECT t.id, t.artist, t.album_artist, t.album, t.genre, t.year, t.codec \
-             FROM tracks t INDEXED BY tracks_library \
+            "SELECT t.id, t.artist, t.album_artist, t.album, t.genre, t.year, t.codec, \
+             t.composer, {title} FROM tracks t INDEXED BY tracks_library \
              WHERE t.in_library = 1 AND t.missing = 0 ORDER BY {LIBRARY_ORDER}"
         );
         let mut stmt = self.conn.prepare_cached(&sql).db()?;
@@ -871,7 +886,7 @@ impl Db {
                 Ok(sql_text(r.get_ref(i).db()?).unwrap_or_default())
             };
             let (artist, album_artist, album, genre) = (text(1)?, text(2)?, text(3)?, text(4)?);
-            let codec = text(6)?;
+            let (codec, composer, title) = (text(6)?, text(7)?, text(8)?);
             let year = match r.get_ref(5).db()? {
                 ValueRef::Integer(n) => Some(n),
                 _ => None,
@@ -885,6 +900,8 @@ impl Db {
                     genre: &genre,
                     year,
                     codec: &codec,
+                    composer: &composer,
+                    title: &title,
                 },
             );
         }
@@ -1133,6 +1150,15 @@ impl Db {
         let moved = move_all(&tx, moves).db()?;
         tx.commit().db()?;
         Ok(moved)
+    }
+
+    /// Every row as written by tag reading `version` (tests: rows from before
+    /// a [`TAGS_VERSION`] change).
+    #[cfg(test)]
+    pub(crate) fn set_tags_version(&self, version: i64) {
+        self.conn
+            .execute("UPDATE tracks SET tags_version = ?1", [version])
+            .expect("tags version");
     }
 
     /// Marks rows present; `true` also puts them in the library.
@@ -1662,6 +1688,19 @@ fn migrate_v4(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
     tx.execute_batch(history::SCHEMA_V4)
 }
 
+/// Version 5 (Faz 32c): the composer (multi-value: its single values go to
+/// `track_values` as `composer`) and `tags_version`. Existing rows have no
+/// composer and tags version 0, so the next scan reads their files again (see
+/// [`TAGS_VERSION`]); that refresh is the upsert of a changed file, which keeps the
+/// row's id, `added` time and library flag, and statistics and the listening
+/// history are keyed by path, so nothing stored per track is lost.
+fn migrate_v5(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE tracks ADD COLUMN composer TEXT;
+         ALTER TABLE tracks ADD COLUMN tags_version INTEGER NOT NULL DEFAULT 0;",
+    )
+}
+
 fn text_or_null(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
 }
@@ -1736,6 +1775,8 @@ fn upsert_all(
                 in_library,
                 to_i64(t.start_ms),
                 t.end_ms.map(to_i64),
+                text_or_null(&t.composer),
+                TAGS_VERSION,
             ],
             |r| r.get(0),
         )?;
@@ -1744,6 +1785,7 @@ fn upsert_all(
             ("artist", &t.artist),
             ("album_artist", &t.album_artist),
             ("genre", &t.genre),
+            ("composer", &t.composer),
         ] {
             for value in split_values(joined) {
                 add.execute(params![id, field, value])?;
@@ -2768,6 +2810,7 @@ fn track_from_row(r: &Row<'_>) -> rusqlite::Result<(i64, TrackInfo)> {
         start_ms: int(33)?.max(0) as u64,
         end_ms: r.get::<_, Option<i64>>(34)?.map(|v| v.max(0) as u64),
         skip_count: to_u32(int(35)?),
+        composer: text(36)?,
         ..TrackInfo::default()
     };
     Ok((r.get(0)?, track))
@@ -2805,6 +2848,7 @@ fn state_from_row(r: &Row<'_>) -> rusqlite::Result<RowState> {
         mtime: int(4, -1)?,
         in_library: int(5, 0)? != 0,
         missing: int(6, 0)? != 0,
+        stale_tags: int(7, 0)? < TAGS_VERSION,
     })
 }
 
@@ -3320,6 +3364,7 @@ mod tests {
             album: "Album".into(),
             date: "1999-05-01".into(),
             genre: "Rock; Pop".into(),
+            composer: "Lennon; McCartney".into(),
             comment: "Remastered".into(),
             track_no: 1,
             track_total: 12,
@@ -4314,7 +4359,7 @@ mod tests {
             tx.commit().expect("commit");
         }
         let mut db = Db::open(&v3).expect("upgrade");
-        assert_eq!(db.schema_version(), Ok(4));
+        assert_eq!(db.schema_version(), Ok(SCHEMA_VERSION));
         // Tracks, statistics and the other tables keep their rows.
         let keys = [a.clone(), b.clone()];
         let stats = db.stats_for(&keys).expect("stats");
@@ -4390,7 +4435,7 @@ mod tests {
         drop(db);
         // Opening again does not migrate again.
         let db = Db::open(&v3).expect("reopen");
-        assert_eq!(db.schema_version(), Ok(4));
+        assert_eq!(db.schema_version(), Ok(SCHEMA_VERSION));
         assert_eq!(db.history_len(), Ok(1));
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
@@ -5027,6 +5072,110 @@ mod tests {
             assert!(n > 0, "{label}");
             println!("{:>8.1} ms  tracks_for({label}): {n} tracks", ms(best));
         }
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Version 5 (Faz 32c): a version 4 file gains the composer and the tags
+    /// version. Its rows read as stale (the next scan reads their files again
+    /// once); a new reading fills the composer and keeps the row's id, added
+    /// time, statistics and listening history.
+    #[test]
+    fn version_4_files_gain_the_composer() {
+        let dir = temp_dir("migrate-v5");
+        let v4 = dir.join("v4.db");
+        let a = r"C:\Music\a.flac#0".to_owned();
+        {
+            let mut conn = Connection::open(&v4).expect("open v4");
+            register_functions(&conn).expect("functions");
+            let fts = fts5_compiled(&conn);
+            let tx = conn.transaction().expect("tx");
+            migrate_v1(&tx, fts).expect("schema v1");
+            migrate_v2(&tx, fts).expect("schema v2");
+            migrate_v3(&tx, fts).expect("schema v3");
+            migrate_v4(&tx, fts).expect("schema v4");
+            tx.pragma_update(None, "user_version", 4).expect("version");
+            for (i, path) in [r"C:\Music\a.flac", r"C:\Music\b.flac"].iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO tracks(path, subsong, size, mtime, added, title, artist, \
+                     in_library) VALUES (?1, 0, 100, ?2, ?3, ?4, 'X', 1)",
+                    params![path, NOW - 500, NOW - 1000, format!("T{i}")],
+                )
+                .expect("row");
+            }
+            tx.execute(
+                "INSERT INTO stats(key, play_count, first_played, last_played, rating) \
+                 VALUES (?1, 7, ?2, ?3, 4)",
+                params![a, NOW - 900, NOW - 100],
+            )
+            .expect("stats");
+            tx.commit().expect("commit");
+        }
+        let mut db = Db::open(&v4).expect("upgrade");
+        assert_eq!(db.schema_version(), Ok(SCHEMA_VERSION));
+        assert_eq!(SCHEMA_VERSION, 5);
+        // The rows from before have no composer and an older tag reading.
+        let rows = db.rows_at_or_under(r"C:\Music").expect("rows");
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.stale_tags), "{rows:?}");
+        let (id, before) = db
+            .track_by_path(r"C:\Music\a.flac", 0)
+            .expect("lookup")
+            .expect("row");
+        assert_eq!(before.composer, "");
+        assert!(ids(&db, "composer IS bach").is_empty());
+        db.record_listen(&Listen {
+            key: a.clone(),
+            started: NOW - 50,
+            listened_ms: 30_000,
+            duration_ms: 200_000,
+            outcome: Outcome::Completed,
+        })
+        .expect("listen");
+        // The scanner's reading of the unchanged file.
+        let fresh = TrackInfo {
+            path: r"C:\Music\a.flac".into(),
+            title: "T0".into(),
+            artist: "X".into(),
+            composer: "Bach; Händel".into(),
+            size: 100,
+            mtime: NOW - 500,
+            added: NOW,
+            ..TrackInfo::default()
+        };
+        db.upsert_tracks(&[fresh], true).expect("upsert");
+        let (id_after, after) = db
+            .track_by_path(r"C:\Music\a.flac", 0)
+            .expect("lookup")
+            .expect("row");
+        assert_eq!(id_after, id);
+        assert_eq!(after.composer, "Bach; Händel");
+        assert_eq!(after.added, NOW - 1000);
+        assert_eq!((after.play_count, after.rating), (7, 4));
+        assert_eq!(db.history_len(), Ok(1));
+        assert_eq!(db.listens_of(&a, 10).expect("listens").len(), 1);
+        let stale: Vec<(String, bool)> = db
+            .rows_at_or_under(r"C:\Music")
+            .expect("rows")
+            .into_iter()
+            .map(|r| (r.path, r.stale_tags))
+            .collect();
+        assert_eq!(
+            stale,
+            vec![
+                (r"C:\Music\a.flac".to_owned(), false),
+                (r"C:\Music\b.flac".to_owned(), true)
+            ]
+        );
+        // Each composer is a value of its own for the query language.
+        assert_eq!(ids(&db, "composer IS händel"), vec![id]);
+        assert_eq!(ids(&db, "composer IS HANDEL").len(), 0);
+        assert_eq!(ids(&db, "composer HAS bach"), vec![id]);
+        let ok: String = db
+            .conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .expect("integrity");
+        assert_eq!(ok, "ok");
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }

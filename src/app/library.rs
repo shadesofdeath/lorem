@@ -265,11 +265,13 @@ enum ReadCmd {
         seq: u64,
         pick: crate::library::tree::Pick,
     },
-    /// The filter panel's lists ([`LibEvent::Facets`]) and, with `tracks`, the
-    /// tracks they let through as [`LibEvent::TreeTracks`] number `tracks`.
+    /// The filter panel's lists ([`LibEvent::Facets`]) over the tracks the search
+    /// box text `search` lets through and, with `tracks`, the tracks they let
+    /// through as [`LibEvent::TreeTracks`] number `tracks`.
     Facets {
         seq: u64,
         levels: Vec<facets::Level>,
+        search: String,
         tracks: Option<u64>,
     },
     Quit,
@@ -530,11 +532,19 @@ impl Library {
     }
 
     /// The filter panel's lists for `levels` ([`LibEvent::Facets`] number `seq`)
-    /// and, with `tracks`, the tracks they let through (Faz 32b).
-    pub fn facets(&self, seq: u64, levels: Vec<facets::Level>, tracks: Option<u64>) {
+    /// over the tracks the search box text `search` lets through (Faz 32c) and,
+    /// with `tracks`, the tracks they let through (Faz 32b).
+    pub fn facets(
+        &self,
+        seq: u64,
+        levels: Vec<facets::Level>,
+        search: String,
+        tracks: Option<u64>,
+    ) {
         let _ = self.read.send(ReadCmd::Facets {
             seq,
             levels,
+            search,
             tracks,
         });
     }
@@ -1051,8 +1061,9 @@ fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out, stats_done: &AtomicU64) 
         ReadCmd::Facets {
             seq,
             levels,
+            search,
             tracks,
-        } => read_facets(&db, &mut facet_cache, &out, seq, &levels, tracks),
+        } => read_facets(&db, &mut facet_cache, &out, seq, &levels, &search, tracks),
         cmd => handle_read(&db, cmd, &out),
     };
     loop {
@@ -1091,6 +1102,7 @@ fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out, stats_done: &AtomicU64) 
             Some(ReadCmd::Facets {
                 mut seq,
                 mut levels,
+                mut search,
                 mut tracks,
             }) => {
                 let mut quit = false;
@@ -1099,10 +1111,12 @@ fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out, stats_done: &AtomicU64) 
                         ReadCmd::Facets {
                             seq: s,
                             levels: l,
+                            search: q,
                             tracks: t,
                         } => {
                             seq = s;
                             levels = l;
+                            search = q;
                             tracks = t.or(tracks);
                         }
                         ReadCmd::Quit => {
@@ -1119,6 +1133,7 @@ fn reader(path: &Path, rx: Receiver<ReadCmd>, out: Out, stats_done: &AtomicU64) 
                     ReadCmd::Facets {
                         seq,
                         levels,
+                        search,
                         tracks,
                     },
                     &mut waiting,
@@ -1182,31 +1197,40 @@ pub fn read_search(
 
 /// The reader's filter panel index (Faz 32b): built on the first request, again
 /// when the library changed (the writer sent [`LibEvent::Changed`]) or a list
-/// shows a field it lacks. It holds values and track ids, never rows.
+/// shows a field it lacks, or the search box is used and it lacks the titles
+/// (Faz 32c). It holds values, folded titles and track ids, never rows.
 #[derive(Default)]
 struct FacetCache {
     /// [`Out::changes`] when `index` was read.
     changes: u64,
     index: Option<FacetIndex>,
+    /// The folded text of the last search over `index` and the tracks it let
+    /// through: selections change more often than the search text.
+    search: Option<(String, Vec<u32>)>,
 }
 
 impl FacetCache {
-    /// The index with every field of `fields`, read from `db` when stale.
+    /// The index with every field of `fields` (and, with `search`, what the
+    /// search box looks in), read from `db` when stale.
     fn index(
         &mut self,
         db: &Db,
         changes: u64,
         fields: &[facets::Field],
+        search: bool,
     ) -> Result<&FacetIndex, String> {
         let same = self.changes == changes;
-        if !same || !self.index.as_ref().is_some_and(|ix| ix.has(fields)) {
+        let fits = |ix: &FacetIndex| ix.has(fields) && (!search || ix.searchable());
+        if !same || !self.index.as_ref().is_some_and(fits) {
             let mut want = fields.to_vec();
+            let mut with_search = search;
             if let Some(ix) = self.index.as_ref().filter(|_| same) {
                 want.extend(ix.fields().into_iter().filter(|f| !fields.contains(f)));
+                with_search |= ix.searchable();
             }
             let started = std::time::Instant::now();
-            let mut b = facets::Builder::new(&want);
-            db.facet_rows(|id, src| b.push(id, src))?;
+            let mut b = facets::Builder::new(&want, with_search);
+            db.facet_rows(with_search, |id, src| b.push(id, src))?;
             let ix = b.finish();
             crate::log_debug!(
                 "filter panel: {} tracks indexed in {} ms",
@@ -1215,8 +1239,26 @@ impl FacetCache {
             );
             self.changes = changes;
             self.index = Some(ix);
+            self.search = None;
         }
         self.index.as_ref().ok_or_else(String::new)
+    }
+
+    /// The lists of `levels` over the tracks the search box text `search` lets
+    /// through (every track when blank), from the index [`FacetCache::index`]
+    /// read; `None` before it.
+    fn cascade(&mut self, levels: &[facets::Level], search: &str) -> Option<facets::Cascade> {
+        let ix = self.index.as_ref()?;
+        let q = crate::library::query::fold(search.trim());
+        if q.is_empty() {
+            return Some(ix.cascade(levels));
+        }
+        if self.search.as_ref().is_none_or(|(k, _)| *k != q) {
+            let hits = ix.search(&q).unwrap_or_default();
+            self.search = Some((q, hits));
+        }
+        let within = self.search.as_ref().map(|(_, hits)| hits.as_slice());
+        Some(ix.cascade_within(levels, within))
     }
 }
 
@@ -1228,18 +1270,21 @@ fn read_facets(
     out: &Out,
     seq: u64,
     levels: &[facets::Level],
+    search: &str,
     tracks: Option<u64>,
 ) {
     let fields: Vec<facets::Field> = levels.iter().map(|l| l.field).collect();
     let changes = out.changes.load(Ordering::Acquire);
-    let ix = match cache.index(db, changes, &fields) {
-        Ok(ix) => ix,
-        Err(e) => {
-            crate::log_error!("library filter panel: {e}");
-            return;
-        }
+    if let Err(e) = cache.index(db, changes, &fields, !search.trim().is_empty()) {
+        crate::log_error!("library filter panel: {e}");
+        return;
+    }
+    let Some(cascade) = cache.cascade(levels, search) else {
+        return;
     };
-    let cascade = ix.cascade(levels);
+    let Some(ix) = cache.index.as_ref() else {
+        return;
+    };
     let total = ix.len() as u32;
     let ids = tracks.map(|_| ix.ids(&cascade.result));
     out.send(LibEvent::Facets {
@@ -1441,6 +1486,11 @@ mod tests {
                     format!("{}-01-02", 1990 + i % 9)
                 },
                 codec: if i % 2 == 0 { "FLAC" } else { "MP3" }.into(),
+                composer: if i % 4 == 0 {
+                    format!("Writer {}; Writer {}", i % 3, i % 5)
+                } else {
+                    String::new()
+                },
                 track_no: (i % 6) as u32 + 1,
                 ..TrackInfo::default()
             })
@@ -1481,13 +1531,17 @@ mod tests {
                 .tracks_for(&crate::library::tree::Pick::All)
                 .expect("all");
             let fields: Vec<Field> = levels.iter().map(|l| l.field).collect();
-            let ix = FacetIndex::build(all.iter().map(|(id, t)| (*id, Source::of(t))), &fields);
+            let ix = FacetIndex::build(
+                all.iter().map(|(id, t)| (*id, Source::of(t))),
+                &fields,
+                false,
+            );
             let c = ix.cascade(levels);
             let ids = ix.ids(&c.result);
             (c.lists, ids, ix.len() as u32)
         };
         let ask = |db: &Db, cache: &mut FacetCache, levels: &[Level], tracks: Option<u64>| {
-            read_facets(db, cache, &out, 3, levels, tracks);
+            read_facets(db, cache, &out, 3, levels, "", tracks);
             rx.try_iter().collect::<Vec<LibEvent>>()
         };
         let l = levels(&["rock"], &["band 1"]);
@@ -1571,6 +1625,58 @@ mod tests {
         let events = ask(&db, &mut cache, &l2, None);
         let (want_lists, _, _) = expected(&db, &l2);
         assert!(matches!(&events[..], [LibEvent::Facets { lists, .. }] if *lists == want_lists));
+        // Faz 32c: the search box text narrows list 0's tracks (the index is read
+        // again with the titles); the tracks come for the lists and the search.
+        assert!(!cache.index.as_ref().is_some_and(FacetIndex::searchable));
+        let all = db
+            .tracks_for(&crate::library::tree::Pick::All)
+            .expect("all");
+        let found = |t: &TrackInfo, q: &str| {
+            let q = crate::library::query::fold(q);
+            let has = |s: &str| crate::library::query::fold(s).contains(&q);
+            has(&t.title)
+                || has(t.album.trim())
+                || [&t.artist, &t.album_artist, &t.genre, &t.composer]
+                    .iter()
+                    .any(|f| crate::library::db::split_values(f).into_iter().any(has))
+        };
+        let mut l3 = levels(&[], &[]);
+        l3.push(Level {
+            field: Field::Composer,
+            selected: Vec::new(),
+        });
+        for q in ["TRACK 1", "writer 2", "band 3", "rock", "nothing"] {
+            read_facets(&db, &mut cache, &out, 4, &l3, &format!("  {q} "), Some(10));
+            let events: Vec<LibEvent> = rx.try_iter().collect();
+            let want: Vec<String> = all
+                .iter()
+                .filter(|(_, t)| found(t, q))
+                .map(|(_, t)| t.path.clone())
+                .collect();
+            match &events[..] {
+                [LibEvent::Facets { lists, total, .. }, LibEvent::TreeTracks { seq: 10, tracks }] =>
+                {
+                    assert_eq!(*total, 61, "{q}");
+                    assert_eq!(lists[0].tracks as usize, want.len(), "{q}");
+                    let paths: Vec<String> = tracks.iter().map(|t| t.path.clone()).collect();
+                    assert_eq!(paths, want, "{q}");
+                }
+                other => panic!("{q}: unexpected {other:?}"),
+            }
+        }
+        assert!(cache.index.as_ref().is_some_and(FacetIndex::searchable));
+        // Composer values are listed (multi-value: each writer once per track).
+        read_facets(&db, &mut cache, &out, 5, &l3, "writer", None);
+        let events: Vec<LibEvent> = rx.try_iter().collect();
+        let [LibEvent::Facets { lists, .. }] = &events[..] else {
+            panic!("unexpected {events:?}");
+        };
+        let writers: Vec<&str> = lists[4].values.iter().map(|v| v.label.as_str()).collect();
+        assert_eq!(
+            writers,
+            ["Writer 0", "Writer 1", "Writer 2", "Writer 3", "Writer 4"]
+        );
+        assert!(!lists[4].values.iter().any(|v| v.key.is_empty()));
     }
 
     #[test]
@@ -1714,7 +1820,8 @@ mod tests {
     /// a `cargo xtask bench-library 150000` database named by `LOREM_FACETS_DB`
     /// (`cargo test --release --lib filter_panel_timings -- --ignored
     /// --nocapture`). The index is read once per library change; each cascade
-    /// (every list's values and counts) must stay within 50 ms.
+    /// (every list's values and counts), and each search box update (search and
+    /// cascade, Faz 32c), must stay within 50 ms.
     #[test]
     #[ignore]
     fn filter_panel_timings_on_a_large_library() {
@@ -1728,7 +1835,10 @@ mod tests {
         let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
         let mut cache = FacetCache::default();
         let t = Instant::now();
-        let n = cache.index(&db, 0, &Field::DEFAULT).expect("index").len();
+        let n = cache
+            .index(&db, 0, &Field::DEFAULT, false)
+            .expect("index")
+            .len();
         eprintln!(
             "index of {n} tracks (genre, album artist, album): {:.1} ms",
             ms(t)
@@ -1739,7 +1849,7 @@ mod tests {
                 .map(|v| v.key.clone())
                 .unwrap_or_default()
         };
-        let ix = cache.index(&db, 0, &Field::DEFAULT).expect("index");
+        let ix = cache.index(&db, 0, &Field::DEFAULT, false).expect("index");
         let level = |field: Field, selected: Vec<String>| Level { field, selected };
         let genre = first(ix, Field::Genre, 0);
         let genres: Vec<String> = (0..3).map(|i| first(ix, Field::Genre, i)).collect();
@@ -1805,17 +1915,63 @@ mod tests {
         // A list changes its field: the index reads the new one too.
         let t = Instant::now();
         let fields = [Field::Genre, Field::Year, Field::Artist, Field::Codec];
-        cache.index(&db, 0, &fields).expect("index");
+        cache.index(&db, 0, &fields, false).expect("index");
         eprintln!("index with every field: {:.1} ms", ms(t));
-        let ix = cache.index(&db, 0, &fields).expect("index");
+        let ix = cache.index(&db, 0, &fields, false).expect("index");
         let levels: Vec<Level> = fields.iter().map(|f| level(*f, Vec::new())).collect();
         let t = Instant::now();
         ix.cascade(&levels);
         let took = ms(t);
         worst = worst.max(took);
         eprintln!("cascade, four lists: {took:.1} ms");
+        // Faz 32c: the search box. The first search reads the index again with the
+        // titles and the search fields (once per library change); each new search
+        // text is then one search plus one cascade, the update typing causes.
+        let t = Instant::now();
+        let ix = cache.index(&db, 0, &Field::DEFAULT, true).expect("index");
+        eprintln!("index for the search: {:.1} ms", ms(t));
+        let genre_label = ix
+            .values(Field::Genre)
+            .first()
+            .map(|v| v.label.clone())
+            .unwrap_or_default();
+        let defaults: Vec<Level> = Field::DEFAULT
+            .iter()
+            .map(|f| level(*f, Vec::new()))
+            .collect();
+        for q in [
+            "a",
+            "e",
+            "the",
+            "artist 1",
+            &genre_label,
+            "zzzz no such text",
+        ] {
+            let t = Instant::now();
+            let hits = ix.search(q).unwrap_or_default();
+            let c = ix.cascade_within(&defaults, Some(&hits));
+            let took = ms(t);
+            worst = worst.max(took);
+            eprintln!(
+                "search {q:?} and cascade: {took:.1} ms ({} tracks found, {} values in the last list)",
+                hits.len(),
+                c.lists.last().map_or(0, |l| l.values.len())
+            );
+        }
+        // A selection under a search: the search result is kept.
+        let mut selected = defaults.clone();
+        selected[0].selected = vec![genre.clone()];
+        cache.cascade(&defaults, "e");
+        let t = Instant::now();
+        let c = cache.cascade(&selected, "e").expect("cascade");
+        let took = ms(t);
+        worst = worst.max(took);
+        eprintln!(
+            "cascade under a kept search, one genre: {took:.1} ms ({} tracks)",
+            c.result.len()
+        );
         if !cfg!(debug_assertions) {
-            assert!(worst <= 50.0, "slowest cascade {worst:.1} ms");
+            assert!(worst <= 50.0, "slowest update {worst:.1} ms");
         }
     }
 }

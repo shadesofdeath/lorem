@@ -36,8 +36,8 @@
 //! predicate := field ("HAS" | "IS" | "GREATER" | "LESS") value
 //!            | field ("MISSING" | "PRESENT")
 //!            | field "DURING" "LAST" n ("DAY" | "DAYS" | "WEEK" | "WEEKS")
-//! field     := artist | album artist | album | title | genre | date | year
-//!            | tracknumber | codec | bitrate | samplerate | rating
+//! field     := artist | album artist | album | title | genre | composer | date
+//!            | year | tracknumber | codec | bitrate | samplerate | rating
 //!            | playcount | last played | added | path | filename | comment
 //! value     := plain word | "quoted text" | number
 //! word      := plain word | "quoted phrase"
@@ -72,8 +72,8 @@
 //!   search is accent-insensitive (`baris` finds "Barış"); field predicates
 //!   are not.
 //! * Text fields: `HAS` is a folded substring test and `IS` folded equality;
-//!   for artist, album artist and genre `IS` also matches any single value
-//!   in `track_values` (album artist falls back to the artist values when
+//!   for artist, album artist, genre and composer `IS` also matches any single
+//!   value in `track_values` (album artist falls back to the artist values when
 //!   the album artist tag is empty, like the column itself). `GREATER` and
 //!   `LESS` compare folded text, or the raw text for `date`, so
 //!   `date GREATER 2015` matches "2015-03-01"; `LESS` skips empty values.
@@ -211,12 +211,13 @@ impl std::error::Error for QueryError {}
 
 /// The field names of the grammar in their canonical spelling; [`order_by`]
 /// accepts these plus `"random"`.
-pub const FIELD_NAMES: [&str; 19] = [
+pub const FIELD_NAMES: [&str; 20] = [
     "artist",
     "album artist",
     "album",
     "title",
     "genre",
+    "composer",
     "date",
     "year",
     "tracknumber",
@@ -400,6 +401,7 @@ enum Field {
     Album,
     Title,
     Genre,
+    Composer,
     Date,
     Year,
     TrackNumber,
@@ -430,12 +432,13 @@ enum Kind {
 }
 
 impl Field {
-    const ALL: [Field; 19] = [
+    const ALL: [Field; 20] = [
         Field::Artist,
         Field::AlbumArtist,
         Field::Album,
         Field::Title,
         Field::Genre,
+        Field::Composer,
         Field::Date,
         Field::Year,
         Field::TrackNumber,
@@ -459,6 +462,7 @@ impl Field {
             Field::Album => "album",
             Field::Title => "title",
             Field::Genre => "genre",
+            Field::Composer => "composer",
             Field::Date => "date",
             Field::Year => "year",
             Field::TrackNumber => "tracknumber",
@@ -498,6 +502,7 @@ impl Field {
             | Field::Album
             | Field::Title
             | Field::Genre
+            | Field::Composer
             | Field::Codec
             | Field::Path
             | Field::FileName
@@ -513,6 +518,7 @@ impl Field {
             Field::Album => "t.album",
             Field::Title => "t.title",
             Field::Genre => "t.genre",
+            Field::Composer => "t.composer",
             Field::Date => "t.date",
             Field::Year => "t.year",
             Field::TrackNumber => "t.track_no",
@@ -538,6 +544,7 @@ impl Field {
             Field::Artist => Some("artist"),
             Field::AlbumArtist => Some("album_artist"),
             Field::Genre => Some("genre"),
+            Field::Composer => Some("composer"),
             _ => None,
         }
     }
@@ -1579,7 +1586,7 @@ mod tests {
           track_no INTEGER, track_total INTEGER, disc_no INTEGER, disc_total INTEGER, comment TEXT,
           rg_track_gain REAL, rg_track_peak REAL, rg_album_gain REAL, rg_album_peak REAL,
           has_art INTEGER, has_lyrics INTEGER, in_library INTEGER NOT NULL DEFAULT 0, missing INTEGER NOT NULL DEFAULT 0,
-          UNIQUE(path, subsong));
+          composer TEXT, UNIQUE(path, subsong));
         CREATE TABLE track_values(track_id INTEGER, field TEXT, value TEXT);
         CREATE TABLE stats(key TEXT PRIMARY KEY, play_count INTEGER, first_played INTEGER, last_played INTEGER, rating INTEGER, skip_count INTEGER NOT NULL DEFAULT 0);
         CREATE VIRTUAL TABLE tracks_fts USING fts5(title, artist, album_artist, album, genre, content='tracks', content_rowid='id');

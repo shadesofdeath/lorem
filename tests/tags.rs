@@ -260,12 +260,18 @@ fn round_trip(path: &Path, picture: bool) {
     assert_eq!(t.album_artist, "Barış Manço");
     assert_eq!(t.date, "2019-05-01");
     assert_eq!(t.genre, "Anadolu Rock");
+    assert_eq!(t.composer, "Barış Manço", "{context}");
     assert_eq!(t.comment, COMMENT);
     assert_eq!(
         (t.track_no, t.track_total, t.disc_no, t.disc_total),
         (3, 12, 1, 2)
     );
     assert_eq!(t.has_art, !pics.is_empty(), "{context}");
+    // Several composers come joined as the library keeps them (Faz 32c).
+    write::write(path, &[set("Composer", &["Lennon", "McCartney"])]).expect("write");
+    let t = read(path).expect("read");
+    assert_eq!(t.composer, "Lennon; McCartney", "{context}");
+    write::write(path, &[set("Composer", &["Barış Manço"])]).expect("write");
 
     // Writing what is already there leaves the file untouched.
     let bytes = std::fs::read(path).expect("bytes");
@@ -773,6 +779,7 @@ fn foreign_items_are_read_and_kept() {
     tag.insert(text("TPE1", "Tek\0İki"));
     tag.insert(text("TCON", "17\0Türkü"));
     tag.insert(text("TPUB", "Plak Şirketi"));
+    tag.insert(text("TCOM", "Bach\0Händel"));
     tag.insert(text("TBPM", "120"));
     tag.insert(text("TRCK", "7/9"));
     tag.insert(txxx("MOOD", "Sakin"));
@@ -799,6 +806,7 @@ fn foreign_items_are_read_and_kept() {
         ("Genre", &["Rock", "Türkü"]),
         ("Track number", &["7"]),
         ("Total tracks", &["9"]),
+        ("Composer", &["Bach", "Händel"]),
         ("BPM", &["120"]),
         ("LABEL", &["Plak Şirketi"]),
         ("MOOD", &["Sakin"]),
@@ -808,6 +816,7 @@ fn foreign_items_are_read_and_kept() {
     let t = read(&path).expect("read");
     assert_eq!(t.artist, "Tek; İki");
     assert_eq!(t.genre, "Rock; Türkü");
+    assert_eq!(t.composer, "Bach; Händel");
     assert_eq!((t.rg_track_gain, t.rg_track_peak), (Some(-6.5), Some(0.98)));
     assert!(t.has_lyrics);
 

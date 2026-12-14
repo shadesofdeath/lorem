@@ -51,6 +51,8 @@ pub enum Hit {
     /// The scrollbar thumb / track of list `.0`.
     FilterThumb(usize),
     FilterTrack(usize),
+    /// The filter panel's search box (Faz 32c), where its EDIT does not cover it.
+    FilterSearch,
 }
 
 /// Toolbar button identities in drawing order.

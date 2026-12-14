@@ -7,9 +7,14 @@
 //! track positions are kept, never whole rows. [`FacetIndex::cascade`] counts the
 //! tracks of every value of list `k` among the tracks the selections of lists
 //! `0..k` let through; the tracks every list lets through are the result.
+//!
+//! The search box (Faz 32c) narrows the tracks list 0 starts from with the
+//! library panel's matching: the trimmed, folded text must occur in a track's
+//! title or in one of its [`SEARCH_FIELDS`] values ([`FacetIndex::search`]; an
+//! index built for it also keeps the folded titles).
 
 use crate::library::db::{split_values, year_of};
-use crate::library::query::fold_into;
+use crate::library::query::{fold, fold_into};
 use crate::library::track::TrackInfo;
 use std::collections::HashMap;
 
@@ -17,8 +22,6 @@ use std::collections::HashMap;
 pub const MAX_LISTS: usize = 4;
 
 /// A field a filter list can show.
-// TODO(Faz 32): Composer, once the library keeps it (neither `TrackInfo` nor
-// the schema has it yet).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
     /// Multi-value (`a; b`): a track counts under each value.
@@ -27,6 +30,8 @@ pub enum Field {
     AlbumArtist,
     /// Multi-value.
     Artist,
+    /// Multi-value (Faz 32c: the library keeps it from schema version 5 on).
+    Composer,
     Album,
     /// The year of the date tag.
     Year,
@@ -35,10 +40,11 @@ pub enum Field {
 
 impl Field {
     /// The order of the header menu.
-    pub const ALL: [Field; 6] = [
+    pub const ALL: [Field; 7] = [
         Field::Genre,
         Field::AlbumArtist,
         Field::Artist,
+        Field::Composer,
         Field::Album,
         Field::Year,
         Field::Codec,
@@ -53,6 +59,7 @@ impl Field {
             Field::Genre => "genre",
             Field::AlbumArtist => "album_artist",
             Field::Artist => "artist",
+            Field::Composer => "composer",
             Field::Album => "album",
             Field::Year => "year",
             Field::Codec => "codec",
@@ -71,9 +78,22 @@ impl Field {
 
     /// A track may have several values.
     pub fn multi(self) -> bool {
-        matches!(self, Field::Genre | Field::AlbumArtist | Field::Artist)
+        matches!(
+            self,
+            Field::Genre | Field::AlbumArtist | Field::Artist | Field::Composer
+        )
     }
 }
+
+/// The fields the search box looks in besides the title (the main fields: the
+/// query language's plain words look in the same ones, composer aside).
+pub const SEARCH_FIELDS: [Field; 5] = [
+    Field::Artist,
+    Field::AlbumArtist,
+    Field::Album,
+    Field::Genre,
+    Field::Composer,
+];
 
 /// The values one track gives the fields, borrowed from a database row or a
 /// [`TrackInfo`].
@@ -85,6 +105,9 @@ pub struct Source<'a> {
     pub genre: &'a str,
     pub year: Option<i64>,
     pub codec: &'a str,
+    pub composer: &'a str,
+    /// Only the search looks at it.
+    pub title: &'a str,
 }
 
 impl<'a> Source<'a> {
@@ -96,6 +119,8 @@ impl<'a> Source<'a> {
             genre: &t.genre,
             year: year_of(&t.date),
             codec: &t.codec,
+            composer: &t.composer,
+            title: &t.title,
         }
     }
 
@@ -111,6 +136,7 @@ impl<'a> Source<'a> {
         match field {
             Field::Genre => split_values(self.genre).into_iter().for_each(f),
             Field::Artist => split_values(self.artist).into_iter().for_each(f),
+            Field::Composer => split_values(self.composer).into_iter().for_each(f),
             Field::AlbumArtist => {
                 let from = if self.album_artist.trim().is_empty() {
                     self.artist
@@ -352,16 +378,30 @@ impl Column {
     }
 }
 
+/// The folded titles of the tracks in one text, each followed by a NUL (the
+/// search text never holds one, so a match never spans two titles).
+#[derive(Default)]
+struct Titles {
+    text: String,
+    /// Track `i`'s title ends (at its NUL) at byte `ends[i]`.
+    ends: Vec<u32>,
+}
+
 /// Reads tracks (in library order) into a [`FacetIndex`] for some fields.
 pub struct Builder {
     ids: Vec<i64>,
     cols: Vec<ColumnBuilder>,
+    /// With the search: the folded titles so far.
+    titles: Option<(Vec<u8>, Vec<u32>)>,
 }
 
 impl Builder {
-    pub fn new(fields: &[Field]) -> Builder {
+    /// For the lists of `fields`; with `search`, for the search box too (the
+    /// [`SEARCH_FIELDS`] and the titles).
+    pub fn new(fields: &[Field], search: bool) -> Builder {
         let mut cols: Vec<ColumnBuilder> = Vec::new();
-        for &f in fields {
+        let extra: &[Field] = if search { &SEARCH_FIELDS } else { &[] };
+        for &f in fields.iter().chain(extra) {
             if !cols.iter().any(|c| c.field == f) {
                 cols.push(ColumnBuilder::new(f));
             }
@@ -369,6 +409,7 @@ impl Builder {
         Builder {
             ids: Vec::new(),
             cols,
+            titles: search.then(Default::default),
         }
     }
 
@@ -378,12 +419,21 @@ impl Builder {
         for c in &mut self.cols {
             c.push(src);
         }
+        if let Some((text, ends)) = &mut self.titles {
+            fold_into(src.title, text);
+            ends.push(text.len() as u32);
+            text.push(0);
+        }
     }
 
     pub fn finish(self) -> FacetIndex {
         FacetIndex {
             ids: self.ids,
             cols: self.cols.into_iter().map(ColumnBuilder::finish).collect(),
+            titles: self.titles.map(|(text, ends)| Titles {
+                text: String::from_utf8(text).unwrap_or_default(),
+                ends,
+            }),
         }
     }
 }
@@ -393,19 +443,27 @@ impl Builder {
 pub struct FacetIndex {
     ids: Vec<i64>,
     cols: Vec<Column>,
+    /// Kept when built for the search.
+    titles: Option<Titles>,
 }
 
 impl FacetIndex {
-    /// `tracks` (id, source) in library order.
+    /// `tracks` (id, source) in library order; `search`: see [`Builder::new`].
     pub fn build<'a>(
         tracks: impl IntoIterator<Item = (i64, Source<'a>)>,
         fields: &[Field],
+        search: bool,
     ) -> FacetIndex {
-        let mut b = Builder::new(fields);
+        let mut b = Builder::new(fields, search);
         for (id, src) in tracks {
             b.push(id, &src);
         }
         b.finish()
+    }
+
+    /// Built for the search box (see [`Builder::new`]).
+    pub fn searchable(&self) -> bool {
+        self.titles.is_some()
     }
 
     /// Number of tracks.
@@ -445,14 +503,68 @@ impl FacetIndex {
             .collect()
     }
 
+    /// The positions of the tracks the search box text lets through: those whose
+    /// title or a value of one of the [`SEARCH_FIELDS`] holds the trimmed, folded
+    /// `text` (the library panel's matching, Turkish İ/ı folded). `None` for a
+    /// blank text (no search). Values of the empty "none" key never match.
+    pub fn search(&self, text: &str) -> Option<Vec<u32>> {
+        let q = fold(text.trim());
+        if q.is_empty() {
+            return None;
+        }
+        let n = self.ids.len();
+        let mut hit = vec![false; n];
+        if let Some(t) = &self.titles {
+            // One pass over every title; positions only grow.
+            let mut track = 0usize;
+            for (pos, _) in t.text.match_indices(q.as_str()) {
+                while t.ends.get(track).is_some_and(|&e| (e as usize) < pos) {
+                    track += 1;
+                }
+                if let Some(h) = hit.get_mut(track) {
+                    *h = true;
+                }
+            }
+        }
+        // The distinct values are few: match them once, then look tracks up.
+        let masks: Vec<(&Column, Vec<bool>)> = SEARCH_FIELDS
+            .iter()
+            .filter_map(|&f| self.column(f))
+            .map(|c| {
+                let m = c
+                    .values
+                    .iter()
+                    .map(|v| v.key.contains(q.as_str()))
+                    .collect();
+                (c, m)
+            })
+            .collect();
+        for (i, h) in hit.iter_mut().enumerate() {
+            if !*h {
+                *h = masks.iter().any(|(c, m)| {
+                    c.of(i)
+                        .iter()
+                        .any(|&v| m.get(v as usize).copied().unwrap_or(false))
+                });
+            }
+        }
+        Some((0..n as u32).filter(|&i| hit[i as usize]).collect())
+    }
+
     /// The lists of `levels` top to bottom: list `k` shows the values of the tracks
     /// the selections of lists `0..k` let through. A selected key that is not among
     /// a list's values is dropped (the selections are kept by value); a list
     /// without a selection (All) lets every track through. A field that is not
     /// indexed gives an empty list that filters nothing.
     pub fn cascade(&self, levels: &[Level]) -> Cascade {
+        self.cascade_within(levels, None)
+    }
+
+    /// [`FacetIndex::cascade`] over the tracks at `within` (positions in library
+    /// order, such as a [`FacetIndex::search`] gave) instead of every track.
+    pub fn cascade_within(&self, levels: &[Level], within: Option<&[u32]>) -> Cascade {
         let n = self.ids.len();
-        let mut passing: Option<Vec<u32>> = None;
+        let mut passing: Option<Vec<u32>> = within.map(<[u32]>::to_vec);
         let mut lists = Vec::with_capacity(levels.len());
         for level in levels {
             let tracks = passing.as_ref().map_or(n, Vec::len) as u32;
@@ -547,6 +659,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, t)| (i as i64, Source::of(t))),
             fields,
+            true,
         )
     }
 
@@ -695,7 +808,12 @@ mod tests {
     fn years_codecs_and_fields_that_are_not_indexed() {
         let mut t = library();
         t[5].codec = "MP3".into();
-        let ix = index(&t, &[Field::Year, Field::Codec]);
+        // Without the search (which indexes the main fields too).
+        let ix = FacetIndex::build(
+            t.iter().enumerate().map(|(i, t)| (i as i64, Source::of(t))),
+            &[Field::Year, Field::Codec],
+            false,
+        );
         let c = ix.cascade(&[
             level(Field::Year, &[]),
             level(Field::Codec, &[]),
@@ -720,8 +838,10 @@ mod tests {
         }
         assert_eq!(Field::parse(" Album Artist "), Some(Field::AlbumArtist));
         assert_eq!(Field::parse("DATE"), Some(Field::Year));
-        assert_eq!(Field::parse("composer"), None);
+        assert_eq!(Field::parse("Composer"), Some(Field::Composer));
+        assert_eq!(Field::parse("mood"), None);
         assert!(Field::Genre.multi() && !Field::Album.multi());
+        assert!(Field::Composer.multi());
     }
 
     #[test]
@@ -831,6 +951,168 @@ mod tests {
             }
             let got: Vec<usize> = c.result.iter().map(|&p| p as usize).collect();
             assert_eq!(got, passing, "round {round}");
+        }
+    }
+
+    #[test]
+    fn composers_are_a_multi_value_field() {
+        let mut t = library();
+        t[0].composer = "Lennon; McCartney".into();
+        t[1].composer = "lennon".into();
+        t[2].composer = "Bach".into();
+        let ix = index(&t, &[Field::Composer, Field::Album]);
+        let c = ix.cascade(&[level(Field::Composer, &[]), level(Field::Album, &[])]);
+        assert_eq!(
+            rows(&c.lists[0]),
+            pairs(&[("Bach", 1), ("Lennon", 2), ("McCartney", 1), ("", 3)])
+        );
+        let c = ix.cascade(&[
+            level(Field::Composer, &["lennon"]),
+            level(Field::Album, &[]),
+        ]);
+        assert_eq!(c.result, vec![0, 1]);
+        assert_eq!(rows(&c.lists[1]), pairs(&[("First", 2)]));
+        // The search looks in composers too.
+        assert_eq!(ix.search("mccart"), Some(vec![0]));
+    }
+
+    #[test]
+    fn the_search_narrows_what_list_zero_starts_from() {
+        let mut t = library();
+        t[0].title = "Harbour Lights".into();
+        t[3].title = "İzmir Gecesi".into();
+        t[4].composer = "Halvard Trio".into();
+        let ix = index(&t, &Field::DEFAULT);
+        assert!(ix.searchable());
+        // Blank: no search at all.
+        assert_eq!(ix.search("  "), None);
+        // Title, artist (folded, Turkish İ/ı), album, genre, composer.
+        assert_eq!(ix.search(" HARBOUR "), Some(vec![0]));
+        assert_eq!(ix.search("izmir"), Some(vec![3]));
+        assert_eq!(ix.search("IZMIR GEC"), Some(vec![3]));
+        assert_eq!(ix.search("cem"), Some(vec![3, 4]));
+        assert_eq!(ix.search("secon"), Some(vec![2]));
+        assert_eq!(ix.search("JAZZ"), Some(vec![0, 2]));
+        assert_eq!(ix.search("halvard"), Some(vec![4]));
+        assert_eq!(ix.search("nothing like it"), Some(vec![]));
+        // The "none" value never matches its label.
+        assert_eq!(ix.search("no genre"), Some(vec![]));
+        let within = ix.search("rock");
+        let c = ix.cascade_within(
+            &[
+                level(Field::Genre, &[]),
+                level(Field::AlbumArtist, &["cem"]),
+                level(Field::Album, &[]),
+            ],
+            within.as_deref(),
+        );
+        assert_eq!(c.lists[0].tracks, 3);
+        assert_eq!(
+            rows(&c.lists[0]),
+            pairs(&[("Jazz", 1), ("Pop", 1), ("Rock", 3)])
+        );
+        assert_eq!(c.lists[1].selected, vec!["cem"]);
+        assert_eq!(c.result, vec![4]);
+        // Nothing found: empty lists, nothing through.
+        let c = ix.cascade_within(&[level(Field::Genre, &[])], Some(&[]));
+        assert!(c.lists[0].values.is_empty() && c.lists[0].tracks == 0);
+        assert!(c.result.is_empty());
+        // An index built without the search still answers from its columns.
+        let plain = FacetIndex::build(
+            t.iter().enumerate().map(|(i, t)| (i as i64, Source::of(t))),
+            &[Field::Genre],
+            false,
+        );
+        assert!(!plain.searchable());
+        assert_eq!(plain.search("harbour"), Some(vec![]));
+    }
+
+    /// Whether the search box text `q` (trimmed, folded) lets `t` through, the
+    /// slow way: the title or any single value of the main fields holds it.
+    fn found_by(t: &TrackInfo, q: &str) -> bool {
+        let q = crate::library::query::fold(q.trim());
+        let has = |s: &str| crate::library::query::fold(s).contains(&q);
+        has(&t.title)
+            || has(t.album.trim())
+            || [&t.artist, &t.album_artist, &t.genre, &t.composer]
+                .iter()
+                .any(|f| split_values(f).into_iter().any(has))
+    }
+
+    #[test]
+    fn searches_match_a_brute_force_filter() {
+        let words = [
+            "Rock",
+            "ROCK n roll",
+            "Jazz",
+            "İzmir",
+            "izmir trio",
+            "Ça Va",
+            "",
+            " ",
+            "Blue",
+            "Bluegrass",
+            "Straße",
+            "Bach",
+            "Lennon; McCartney",
+            "a",
+        ];
+        let mut rng = Lcg(11);
+        let pick = |rng: &mut Lcg| words[rng.next(words.len())].to_string();
+        let tracks: Vec<TrackInfo> = (0..300)
+            .map(|_| TrackInfo {
+                title: format!("{} {}", pick(&mut rng), pick(&mut rng)),
+                artist: pick(&mut rng),
+                album_artist: pick(&mut rng),
+                album: pick(&mut rng),
+                genre: match rng.next(3) {
+                    0 => format!("{}; {}", pick(&mut rng), pick(&mut rng)),
+                    _ => pick(&mut rng),
+                },
+                composer: pick(&mut rng),
+                date: "2001".into(),
+                codec: "FLAC".into(),
+                ..TrackInfo::default()
+            })
+            .collect();
+        let ix = index(&tracks, &[Field::Year, Field::Genre]);
+        let queries = [
+            "rock",
+            "ROCK N",
+            "izmir",
+            "IZMIR",
+            "ızmır",
+            "ça",
+            "CA VA",
+            "blue",
+            "grass",
+            "strasse",
+            "ß",
+            "bach",
+            "lennon",
+            "mccartney",
+            "a",
+            "  a  ",
+            "rock rock",
+            "x",
+            "n r",
+        ];
+        for q in queries {
+            let got = ix.search(q).unwrap_or_else(|| panic!("{q:?} is a search"));
+            let want: Vec<u32> = (0..tracks.len() as u32)
+                .filter(|&i| found_by(&tracks[i as usize], q))
+                .collect();
+            assert_eq!(got, want, "{q:?}");
+            // The lists start from those tracks.
+            let c = ix.cascade_within(&[level(Field::Genre, &[])], Some(&got));
+            assert_eq!(c.lists[0].tracks as usize, want.len(), "{q:?}");
+            assert_eq!(c.result, want, "{q:?}");
+            let counted: u32 = want
+                .iter()
+                .map(|&i| keys_of(&tracks[i as usize], Field::Genre).len() as u32)
+                .sum();
+            let listed: u32 = c.lists[0].values.iter().map(|v| v.count).sum();
+            assert_eq!(listed, counted, "{q:?}");
         }
     }
 }

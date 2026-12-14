@@ -201,24 +201,28 @@ impl CustomLayoutState {
     }
 }
 
-/// `[filter_panel]`: the lists of the custom layout's filter panel top to
-/// bottom, one `[[filter_panel.lists]]` table each (Faz 32b).
+/// `[filter_panel]`: the search box text (Faz 32c) and the lists of the custom
+/// layout's filter panel top to bottom, one `[[filter_panel.lists]]` table each
+/// (Faz 32b).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FilterPanelState {
+    /// As typed; left out when empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub search: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lists: Vec<FilterListState>,
 }
 
 impl FilterPanelState {
     fn is_empty(&self) -> bool {
-        self.lists.is_empty()
+        self.lists.is_empty() && self.search.is_empty()
     }
 }
 
-/// One filter list: its field (`genre`, `album_artist`, `artist`, `album`,
-/// `year`, `codec`) and the selected values as shown (`""`: the tracks without
-/// the field); none selected is All.
+/// One filter list: its field (`genre`, `album_artist`, `artist`, `composer`,
+/// `album`, `year`, `codec`) and the selected values as shown (`""`: the tracks
+/// without the field); none selected is All.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FilterListState {
@@ -632,6 +636,7 @@ mod tests {
         assert!(!text.contains("filter_panel"), "{text}");
         let s = State {
             filter_panel: FilterPanelState {
+                search: "  Barış \"live\" ".into(),
                 lists: vec![
                     FilterListState {
                         field: "genre".into(),
@@ -653,6 +658,16 @@ mod tests {
         assert_eq!(State::load(&path), s);
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("[[filter_panel.lists]]"), "{text}");
+        // The search alone is kept too.
+        let only_search = State {
+            filter_panel: FilterPanelState {
+                search: "jazz".into(),
+                lists: Vec::new(),
+            },
+            ..State::default()
+        };
+        only_search.save(&path).expect("save");
+        assert_eq!(State::load(&path), only_search);
         // Files written before the section existed read as unset.
         std::fs::write(&path, "[view]\nstatus_bar = false\n").expect("write");
         assert!(State::load(&path).filter_panel.is_empty());
