@@ -2,9 +2,10 @@
 //!
 //! Threads:
 //! * **decode** — opens tracks and runs the chain of §8.1: decoder → (CUE region) →
-//!   ReplayGain → channel map → equalizer → parametric equalizer → crossfeed (stereo
-//!   outputs) → speed (WSOLA) → resampler → crossfade mixer, then writes into a
-//!   lock-free [`Ring`]. Track boundaries and seek targets are [`Marker`]s with their
+//!   channel map → ReplayGain → DSP chain (Faz 33, [`chain`](super::dsp::chain): the
+//!   user-ordered equalizer, parametric equalizer, crossfeed and convolver; by default
+//!   equalizer → parametric equalizer → crossfeed) → speed (WSOLA) → resampler →
+//!   crossfade mixer, then writes into a lock-free [`Ring`]. Track boundaries and seek targets are [`Marker`]s with their
 //!   frame index in the ring, so a gapless transition is just the next track's samples
 //!   following the last ones of the previous track; a run (resampler, equalizers,
 //!   crossfeed, stretcher) continues across tracks with the same format. A crossfade
@@ -22,10 +23,17 @@
 //!   into account) and publishes the audible token / position through atomics. It
 //!   never allocates while playing.
 //!
-//! With every stage neutral (gain 1, both equalizers off or flat, crossfeed off, speed
-//! 1.00×, no crossfade, fades idle, volume 0 dB) the samples reach the output
-//! untouched. The parametric equalizer and the crossfeed (Faz 26) fade in and out on
-//! their own; a run drops them once they are switched off and their fade has ended.
+//! With every stage neutral (gain 1, both equalizers off or flat, crossfeed and
+//! convolver off, speed 1.00×, no crossfade, fades idle, volume 0 dB), or an empty
+//! chain, the samples reach the output untouched. The parametric equalizer, the
+//! crossfeed (Faz 26) and the convolver fade in and out on their own; a run drops them
+//! once they are switched off and their fade has ended.
+//!
+//! The convolver's kernels (its impulse response prepared for a source rate) are made
+//! on the `lorem-convolver` thread ([`KernelService`]); the decode thread asks for the
+//! next track's rate when it is prefetched, waits a little for a missing kernel when a
+//! run starts, and otherwise passes the samples through until the kernel arrives
+//! (`Cmd::KernelReady`), then fades it in. The convolver adds no latency.
 //!
 //! DSD (Faz 27): a DSD file is converted to PCM ([`DsdOutput::Pcm`], the default) or,
 //! with [`DsdOutput::Dop`] on an exclusive-mode output whose device takes the DoP rate,
@@ -43,11 +51,13 @@
 use super::decoder::stream::{self, Cancel, StreamDecoder, StreamOpener, WinHttpOpener};
 use super::decoder::{self, DecodeError, Decoder, Spec};
 use super::dop::{self, DopDecoder, DsdOutput, DsdPath, DsdProbe};
+use super::dsp::chain::{Chain, Effect, DEFAULT_CHAIN};
 use super::dsp::channels::ChannelMap;
-use super::dsp::crossfeed::{Crossfeed, CrossfeedSettings};
-use super::dsp::eq::{Equalizer, BAND_COUNT};
+use super::dsp::convolver::{ConvolverSettings, Kernel, KernelService};
+use super::dsp::crossfeed::CrossfeedSettings;
+use super::dsp::eq::BAND_COUNT;
 use super::dsp::gain::{FadeState, Fader, VolumeRamp, MAX_FADE_MS, SKIP_FADE_MS, VOLUME_RAMP_MS};
-use super::dsp::peq::{ParametricEq, PeqSettings};
+use super::dsp::peq::PeqSettings;
 use super::dsp::resample::Resampler;
 use super::dsp::speed::{TimeStretch, MAX_SPEED, MIN_SPEED, SPEED_STEP};
 use super::output::{DeviceFormat, OutFormat, Output, OutputKind, StreamHint};
@@ -102,6 +112,11 @@ pub struct Dsp {
     /// Headphone crossfeed (Faz 26), after the parametric equalizer; only a stereo
     /// output is processed.
     pub crossfeed: CrossfeedSettings,
+    /// Convolver (Faz 33): an impulse response, prepared per source rate.
+    pub convolver: ConvolverSettings,
+    /// The effects in processing order (Faz 33); one missing from it does not run
+    /// whatever its own settings say.
+    pub chain: Vec<Effect>,
     /// Playback speed 0.50–2.00 in steps of 0.05 (1.00 = stretcher bypassed).
     pub speed: f32,
     /// Pause/stop fade (0–500 ms); manual skips and seeks fade for at most 100 ms.
@@ -117,6 +132,8 @@ impl Default for Dsp {
             eq_bands_db: [0.0; BAND_COUNT],
             peq: PeqSettings::default(),
             crossfeed: CrossfeedSettings::default(),
+            convolver: ConvolverSettings::default(),
+            chain: DEFAULT_CHAIN.to_vec(),
             speed: 1.0,
             fade_ms: 0,
         }
@@ -137,6 +154,16 @@ impl Dsp {
     /// The crossfeed is on (it works on stereo outputs only).
     pub fn crossfeed_active(&self) -> bool {
         self.crossfeed.enabled
+    }
+
+    /// `e` is in the chain.
+    pub fn in_chain(&self, e: Effect) -> bool {
+        self.chain.contains(&e)
+    }
+
+    /// The convolver is on, has an impulse response and is in the chain.
+    pub fn convolver_active(&self) -> bool {
+        self.convolver.is_active() && self.in_chain(Effect::Convolver)
     }
 
     /// Speed on the 0.05 grid within 0.50–2.00 (non-finite → 1.00).
@@ -398,9 +425,41 @@ enum Cmd {
         gain: f32,
     },
     Dsp(Dsp),
+    /// The convolver thread finished a kernel.
+    KernelReady,
     Output(OutputKind),
     DsdOutput(DsdOutput),
     Shutdown,
+}
+
+/// How long a starting run waits for its convolver kernel (a new rate) before it
+/// starts without it (the kernel then fades in when it arrives).
+const KERNEL_WAIT: Duration = Duration::from_millis(1500);
+
+/// The convolver's kernel for a run at `rate`, if it is ready (otherwise it is asked
+/// for); none when the convolver is off or for DoP.
+fn kernel_for(kernels: &mut KernelService, dsp: &Dsp, rate: u32, dop: bool) -> Option<Arc<Kernel>> {
+    let ir = dsp
+        .convolver
+        .ir
+        .as_ref()
+        .filter(|_| !dop && dsp.convolver_active())?;
+    kernels.get(ir, rate, dsp.convolver.align)
+}
+
+/// Like [`kernel_for`] for a starting run: waits up to [`KERNEL_WAIT`].
+fn start_kernel(
+    kernels: &mut KernelService,
+    dsp: &Dsp,
+    rate: u32,
+    dop: bool,
+) -> Option<Arc<Kernel>> {
+    let ir = dsp
+        .convolver
+        .ir
+        .as_ref()
+        .filter(|_| !dop && dsp.convolver_active())?;
+    kernels.wait(ir, rate, dsp.convolver.align, KERNEL_WAIT)
 }
 
 /// Why the audio thread did not open the device.
@@ -508,7 +567,11 @@ impl Engine {
         }
         {
             let shared = Arc::clone(&shared);
-            let d = DecodeThread::new(rx, atx, shared, etx, jtx);
+            let back = tx.clone();
+            let kernels = KernelService::new(Box::new(move || {
+                let _ = back.send(Cmd::KernelReady);
+            }));
+            let d = DecodeThread::new(rx, atx, shared, etx, jtx, kernels);
             threads.push(spawn(
                 "lorem-decode",
                 1024 * 1024,
@@ -783,13 +846,8 @@ struct Run {
     mask: u32,
     out_channels: usize,
     map: ChannelMap,
-    /// Present while the equalizer changes the signal.
-    eq: Option<Equalizer>,
-    /// Present while the parametric equalizer changes the signal or fades out (boxed:
-    /// its filter state is large).
-    peq: Option<Box<ParametricEq>>,
-    /// Present while the crossfeed works on a stereo output or fades out.
-    crossfeed: Option<Crossfeed>,
+    /// The user-ordered effects (empty for DoP).
+    chain: Chain,
     /// Present once the speed left 1.00× (at 1.00× it copies verbatim).
     stretch: Option<TimeStretch>,
     res: Option<Resampler>,
@@ -803,7 +861,15 @@ struct Run {
 }
 
 impl Run {
-    fn new(spec: &Spec, out: OutFormat, base: u64, dsp: &Dsp, dop: bool) -> Result<Run, String> {
+    /// `kernel`: the convolver's kernel for the source rate, if it is ready.
+    fn new(
+        spec: &Spec,
+        out: OutFormat,
+        base: u64,
+        dsp: &Dsp,
+        dop: bool,
+        kernel: Option<&Arc<Kernel>>,
+    ) -> Result<Run, String> {
         let map = ChannelMap::new(
             spec.channels as usize,
             spec.mask,
@@ -817,61 +883,45 @@ impl Run {
         } else {
             Some(Resampler::new(spec.rate, out.rate, out.channels as usize)?)
         };
+        let out_channels = (out.channels as usize).max(1);
+        // A run starts at the settings: no fade-in at the start of a track.
+        let chain = if dop {
+            Chain::empty(spec.rate, out_channels)
+        } else {
+            Chain::new(spec.rate, out_channels, dsp, kernel)
+        };
         let mut run = Run {
             rate: spec.rate,
             channels: spec.channels as usize,
             mask: spec.mask,
-            out_channels: (out.channels as usize).max(1),
+            out_channels,
             map,
-            eq: None,
-            peq: None,
-            crossfeed: None,
+            chain,
             stretch: None,
             res,
             in_frames: 0,
             base,
             dop,
         };
-        run.configure(dsp);
-        // A new run starts at the settings: no fade-in at the start of a track.
-        if let Some(p) = run.peq.as_mut() {
-            p.reset();
-        }
-        if let Some(c) = run.crossfeed.as_mut() {
-            c.reset();
+        if !dop {
+            run.set_speed(dsp);
         }
         Ok(run)
     }
 
     /// Follows the DSP settings (filter state survives gain changes); a DoP run has no
-    /// DSP. The parametric equalizer and the crossfeed fade to the new settings (also
-    /// when switched off: [`Run::drop_idle`] removes them once the fade is over).
-    fn configure(&mut self, dsp: &Dsp) {
+    /// DSP. The chain's stages fade to the new settings where they can (see
+    /// [`Chain::configure`]; [`Chain::maintain`] drops them once silent).
+    fn configure(&mut self, dsp: &Dsp, kernel: Option<&Arc<Kernel>>) {
         if self.dop {
             return;
         }
+        self.chain.configure(dsp, kernel);
+        self.set_speed(dsp);
+    }
+
+    fn set_speed(&mut self, dsp: &Dsp) {
         let (rate, ch) = (self.rate, self.out_channels);
-        if dsp.eq_active() {
-            self.eq
-                .get_or_insert_with(|| Equalizer::new(rate, ch))
-                .set_gains(dsp.eq_preamp_db, &dsp.eq_bands_db);
-        } else {
-            self.eq = None;
-        }
-        if dsp.peq_active() {
-            self.peq
-                .get_or_insert_with(|| Box::new(ParametricEq::new(rate)))
-                .configure(&dsp.peq);
-        } else if let Some(p) = self.peq.as_mut() {
-            p.configure(&dsp.peq);
-        }
-        if dsp.crossfeed_active() && ch == 2 {
-            self.crossfeed
-                .get_or_insert_with(|| Crossfeed::new(rate))
-                .configure(&dsp.crossfeed);
-        } else if let Some(c) = self.crossfeed.as_mut() {
-            c.set_enabled(false);
-        }
         let speed = dsp.speed();
         if speed != 1.0 || self.stretch.is_some() {
             self.stretch
@@ -905,27 +955,20 @@ impl Run {
             && self.dop == dop
     }
 
-    /// A stage changes the samples: an equalizer, the crossfeed, resampling or
-    /// remixing (a mono source copied to every channel stays untouched). Gain and
-    /// speed are the caller's.
+    /// A stage changes the samples: an effect of the chain, resampling or remixing (a
+    /// mono source copied to every channel stays untouched). Gain and speed are the
+    /// caller's.
     fn processed(&self) -> bool {
-        self.eq.is_some()
-            || self.peq.is_some()
-            || self.crossfeed.is_some()
+        self.chain.processed()
             || self.res.is_some()
             || (!self.map.is_identity() && self.channels != 1)
     }
 
-    /// Drops the parametric equalizer and the crossfeed once they no longer change
-    /// the samples (switched off or flat, fade over): the chain is bit-identical
-    /// without them, and [`Run::processed`] says so.
+    /// Drops the chain's stages once they no longer change the samples (switched off
+    /// or flat, fade over): the chain is bit-identical without them, and
+    /// [`Run::processed`] says so.
     fn drop_idle(&mut self) {
-        if self.peq.as_ref().is_some_and(|p| !p.is_active()) {
-            self.peq = None;
-        }
-        if self.crossfeed.as_ref().is_some_and(|c| !c.is_active()) {
-            self.crossfeed = None;
-        }
+        self.chain.maintain();
     }
 
     /// Output frames this run has produced (or will, once its tail is flushed).
@@ -940,15 +983,7 @@ impl Run {
         if let Some(r) = self.res.as_mut() {
             r.reset();
         }
-        if let Some(eq) = self.eq.as_mut() {
-            eq.reset();
-        }
-        if let Some(p) = self.peq.as_mut() {
-            p.reset();
-        }
-        if let Some(c) = self.crossfeed.as_mut() {
-            c.reset();
-        }
+        self.chain.reset();
         if let Some(ts) = self.stretch.as_mut() {
             ts.reset();
         }
@@ -966,9 +1001,8 @@ struct Bufs {
     stretched: Vec<f32>,
 }
 
-/// Decodes up to one chunk of `s` through the chain (ReplayGain → channel map →
-/// equalizer → parametric equalizer → crossfeed → speed → resampler; a DoP run only
-/// maps channels) and appends the output; false at the end (`s.eof`) or when a stream
+/// Decodes up to one chunk of `s` through the chain (channel map → ReplayGain → DSP
+/// chain → speed → resampler; a DoP run only maps channels) and appends the output; false at the end (`s.eof`) or when a stream
 /// gave up waiting for data.
 fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> bool {
     let ch = (s.spec.channels as usize).max(1);
@@ -1009,15 +1043,7 @@ fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> b
             *x *= g;
         }
     }
-    if let Some(eq) = run.eq.as_mut() {
-        eq.process(data);
-    }
-    if let Some(p) = run.peq.as_mut() {
-        p.process(data, run.out_channels);
-    }
-    if let Some(c) = run.crossfeed.as_mut() {
-        c.process(data, run.out_channels);
-    }
+    run.chain.process(data);
     run.drop_idle();
     let data: &[f32] = match run.stretch.as_mut() {
         Some(ts) => {
@@ -1108,6 +1134,8 @@ struct DecodeThread {
     run: Option<Run>,
     fading: Option<Fading>,
     dsp: Dsp,
+    /// The convolver's kernels (prepared on their own thread).
+    kernels: KernelService,
     bufs: Bufs,
     outbuf: Vec<f32>,
     out_off: usize,
@@ -1152,6 +1180,7 @@ impl DecodeThread {
         shared: Arc<Shared>,
         events: Sender<Event>,
         jobs: Sender<Job>,
+        kernels: KernelService,
     ) -> DecodeThread {
         DecodeThread {
             rx,
@@ -1167,6 +1196,7 @@ impl DecodeThread {
             run: None,
             fading: None,
             dsp: Dsp::default(),
+            kernels,
             bufs: Bufs::default(),
             outbuf: Vec::new(),
             out_off: 0,
@@ -1277,6 +1307,7 @@ impl DecodeThread {
             Cmd::Prefetched { token, result } => self.prefetched(token, result),
             Cmd::Gain { token, gain } => self.set_gain(token, gain),
             Cmd::Dsp(dsp) => self.set_dsp(dsp),
+            Cmd::KernelReady => self.kernel_ready(),
             Cmd::Output(kind) => {
                 self.shared.pending.take();
                 self.exclusive = false;
@@ -1450,7 +1481,10 @@ impl DecodeThread {
         let dop = cur.dop();
         match self.run.as_mut() {
             Some(run) if run.matches(&cur.spec, dop) => run.reset(base),
-            _ => self.run = Some(Run::new(&cur.spec, fmt, base, &self.dsp, dop)?),
+            _ => {
+                let k = start_kernel(&mut self.kernels, &self.dsp, cur.spec.rate, dop);
+                self.run = Some(Run::new(&cur.spec, fmt, base, &self.dsp, dop, k.as_ref())?);
+            }
         }
         markers.push(Marker {
             frame: base,
@@ -1620,12 +1654,15 @@ impl DecodeThread {
     fn set_dsp(&mut self, dsp: Dsp) {
         let speed_changed = dsp.speed() != self.dsp.speed();
         if let Some(r) = self.run.as_mut() {
-            r.configure(&dsp);
+            let k = kernel_for(&mut self.kernels, &dsp, r.rate, r.dop);
+            r.configure(&dsp, k.as_ref());
         }
         if let Some(f) = self.fading.as_mut() {
-            f.run.configure(&dsp);
+            let k = kernel_for(&mut self.kernels, &dsp, f.run.rate, f.run.dop);
+            f.run.configure(&dsp, k.as_ref());
         }
         self.dsp = dsp;
+        self.warm_next_kernel();
         self.announce_source();
         // DoP plays at 1.00× whatever the setting.
         if !speed_changed || self.cur.as_ref().is_some_and(Stream::dop) {
@@ -1644,6 +1681,34 @@ impl DecodeThread {
                 epoch: ring.epoch(),
                 speed: self.dsp.speed(),
             });
+        }
+    }
+
+    /// A kernel arrived: the runs waiting for it take it (it fades in).
+    fn kernel_ready(&mut self) {
+        if !self.kernels.collect() {
+            return;
+        }
+        // Also a new impulse response: it replaces the old one only once it is ready.
+        let runs = [self.run.as_mut(), self.fading.as_mut().map(|f| &mut f.run)];
+        for r in runs.into_iter().flatten() {
+            let k = kernel_for(&mut self.kernels, &self.dsp, r.rate, r.dop);
+            let key = k.as_ref().map(|k| k.key());
+            if key.is_some() && key != r.chain.kernel().map(|k| k.key()) {
+                r.configure(&self.dsp, k.as_ref());
+            }
+        }
+        self.announce_source();
+    }
+
+    /// Asks for the prepared next track's kernel (its rate may differ), so that it is
+    /// ready when the track starts.
+    fn warm_next_kernel(&mut self) {
+        if let Next::Ready(_, _, p) = &self.next {
+            if !p.dop() {
+                let rate = p.dec.spec().rate;
+                let _ = kernel_for(&mut self.kernels, &self.dsp, rate, false);
+            }
         }
     }
 
@@ -1670,7 +1735,10 @@ impl DecodeThread {
         match result {
             // Opened for the DSD path the settings chose before they changed: again.
             Ok(p) if self.stale(&p) => self.next = Next::Wanted(t, s),
-            Ok(p) => self.next = Next::Ready(t, s, p),
+            Ok(p) => {
+                self.next = Next::Ready(t, s, p);
+                self.warm_next_kernel();
+            }
             // A stream open gave up for a command: asked for again later.
             Err(e) if e.is_interrupted() => self.next = Next::Wanted(t, s),
             Err(e) => {
@@ -1788,6 +1856,8 @@ impl DecodeThread {
             bufs,
             outbuf,
             fading,
+            dsp,
+            kernels,
             ..
         } = self;
         let (Some(cur), Some(run)) = (cur.as_mut(), run.as_mut()) else {
@@ -1796,6 +1866,11 @@ impl DecodeThread {
         let start = outbuf.len();
         let processed = run.processed();
         let more = produce(cur, run, bufs, outbuf);
+        // An order change made during the chain's crossfade, now that it is over.
+        if run.chain.wants_configure() {
+            let k = kernel_for(kernels, dsp, run.rate, run.dop);
+            run.configure(dsp, k.as_ref());
+        }
         // The parametric equalizer or the crossfeed was dropped after fading out:
         // the samples are untouched again (no dither from now on).
         let changed = run.processed() != processed;
@@ -1847,7 +1922,15 @@ impl DecodeThread {
         };
         let boundary = self.produced_end();
         let stream = Stream::new(t, s, p);
-        let run = match Run::new(&stream.spec, fmt, boundary, &self.dsp, stream.dop()) {
+        let k = start_kernel(&mut self.kernels, &self.dsp, stream.spec.rate, stream.dop());
+        let run = match Run::new(
+            &stream.spec,
+            fmt,
+            boundary,
+            &self.dsp,
+            stream.dop(),
+            k.as_ref(),
+        ) {
             Ok(r) => r,
             Err(reason) => {
                 self.next = Next::Failed(t);
@@ -2006,7 +2089,8 @@ impl DecodeThread {
             return;
         };
         let base = ring.write_pos() / ring.channels() as u64;
-        match Run::new(&stream.spec, fmt, base, &self.dsp, stream.dop()) {
+        let k = start_kernel(&mut self.kernels, &self.dsp, stream.spec.rate, stream.dop());
+        match Run::new(&stream.spec, fmt, base, &self.dsp, stream.dop(), k.as_ref()) {
             Ok(r) => self.run = Some(r),
             Err(reason) => {
                 self.emit(Event::Error { token: t, reason });
@@ -2055,7 +2139,8 @@ impl DecodeThread {
                 .unwrap_or(0)
         } else {
             let end = self.end_run();
-            match Run::new(&stream.spec, fmt, end, &self.dsp, dop) {
+            let k = start_kernel(&mut self.kernels, &self.dsp, stream.spec.rate, dop);
+            match Run::new(&stream.spec, fmt, end, &self.dsp, dop, k.as_ref()) {
                 Ok(r) => self.run = Some(r),
                 Err(reason) => {
                     self.run = None;

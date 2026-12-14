@@ -244,6 +244,10 @@ const NAMES: &[(&str, &[&str])] = &[
         &[PLAYBACK, "menu.playback.parametric_eq"],
     ),
     ("playback.crossfeed", &[PLAYBACK, "menu.playback.crossfeed"]),
+    (
+        "playback.dsp_manager",
+        &[PLAYBACK, "menu.playback.dsp_manager"],
+    ),
     ("playback.exclusive", &[PLAYBACK, "menu.playback.exclusive"]),
     (
         "playback.seek_back",

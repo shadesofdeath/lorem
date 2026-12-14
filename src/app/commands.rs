@@ -93,6 +93,8 @@ pub enum Cmd {
     ParametricEq,
     /// Playback › Headphone crossfeed: on / off (Faz 26).
     Crossfeed,
+    /// Playback › DSP Manager… (Faz 33).
+    DspManager,
     OutputDefault,
     /// Output device by index in the enumerated list.
     OutputDevice(u16),
@@ -126,6 +128,8 @@ pub enum Cmd {
     /// Parametric EQ window › an open combo list (filter type, crossfeed
     /// preset): entry N of that list (not bindable).
     PeqChoice(u16),
+    /// DSP Manager › chain preset list: preset N (not bindable).
+    DspChoice(u16),
     /// Radio browser › station menu entry N (not bindable): 0 Play, 1 Add to
     /// current playlist, 2 favourite on / off, 3 Open homepage, 4 Copy stream URL.
     RadioMenu(u8),
@@ -333,6 +337,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::Equalizer, "playback.equalizer"),
     (Cmd::ParametricEq, "playback.parametric_eq"),
     (Cmd::Crossfeed, "playback.crossfeed"),
+    (Cmd::DspManager, "playback.dsp_manager"),
     (Cmd::Exclusive, "playback.exclusive"),
     (Cmd::SeekBack, "playback.seek_back"),
     (Cmd::SeekForward, "playback.seek_forward"),

@@ -57,7 +57,8 @@ pub enum Reapply {
     Audio,
     /// The engine's DSP settings: `[dsp]`, `playback.speed`, `playback.fade_ms`.
     Dsp,
-    /// `[dsp]`: open Equalizer and Parametric EQ windows show the new values.
+    /// `[dsp]`: open Equalizer, Parametric EQ and DSP Manager windows show the
+    /// new values.
     Equalizer,
     /// `[output]`: playback moves to the new output (Playback › Output device).
     Output,
@@ -459,6 +460,48 @@ mod tests {
         (
             "dsp.crossfeed_feed_db",
             |s| s.dsp.crossfeed_feed_db = 9.5,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.chain",
+            |s| s.dsp.chain = vec!["crossfeed".into(), "equalizer".into()],
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.convolver_enabled",
+            |s| s.dsp.convolver_enabled = true,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.convolver_file",
+            |s| s.dsp.convolver_file = r"D:\IR\room.wav".into(),
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.convolver_normalize",
+            |s| s.dsp.convolver_normalize = false,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.convolver_gain_db",
+            |s| s.dsp.convolver_gain_db = -3.5,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.convolver_mix",
+            |s| s.dsp.convolver_mix = 60,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.convolver_align",
+            |s| s.dsp.convolver_align = true,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.chain_presets",
+            |s| {
+                s.dsp.save_chain_preset("Room");
+            },
             &[Reapply::Dsp, Reapply::Equalizer],
         ),
         (

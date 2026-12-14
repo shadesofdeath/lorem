@@ -510,12 +510,15 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// bulk-tags[:errors|musicbrainz] | preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | mini-player[:width] | equalizer[:Save] |
-/// parametric-eq[:profile|search] | speed | add-location | radio |
-/// restore[:nolibrary] | about[:licenses]`: the dialog's client area at its default size
+/// parametric-eq[:profile|search] | dsp-manager[:convolver|error] | speed |
+/// add-location | radio | restore[:nolibrary] | about[:licenses]`: the dialog's
+/// client area at its default size
 /// (`lyrics`: layout A's Lyrics window; `mini-player`: the mini player, `:width`
 /// in 96-DPI px; `equalizer:save`: with the Save preset… name box open;
 /// `parametric-eq:profile`: a headphone profile just loaded,
-/// `parametric-eq:search`: AutoEQ results, both from canned data; `radio`: Top
+/// `parametric-eq:search`: AutoEQ results, both from canned data;
+/// `dsp-manager:convolver`: an impulse response loaded, `dsp-manager:error`: one
+/// the convolver cannot use; `radio`: Top
 /// clicks with the demo stations; `preferences`:
 /// General unless a page is named, e.g. `preferences:Playback`,
 /// `preferences:album-art`, `preferences:keyboard-shortcuts:capture` or
@@ -746,6 +749,15 @@ fn render_dialog(
                 )));
             }
             crate::app::dialogs::peq::demo_snapshot(gfx, &u.t, u.scale, &page)
+        }
+        "dsp-manager" => {
+            use crate::app::dialogs::dsp_manager::{self, Demo};
+            let page = page.trim().to_ascii_lowercase();
+            if !matches!(page.as_str(), "" | "convolver" | "error") {
+                return Err(SysError::msg(format!("unknown dsp-manager page {page:?}")));
+            }
+            let demo = Demo::parse((!page.is_empty()).then_some(page.as_str()));
+            dsp_manager::snapshot(gfx, &u.t, u.scale, demo)
         }
         "speed" => crate::app::dialogs::speed::snapshot(gfx, &u.t, u.scale, 125),
         "add-location" => crate::app::dialogs::location::snapshot(
@@ -1723,6 +1735,41 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-parametric-eq-scale-1.5",
         "--theme light --scale 1.5 --dialog parametric-eq:search",
+    ),
+    // Faz 33: the DSP chain and the convolver (Playback › DSP Manager…).
+    ("dialog-dsp-manager-light", "--theme light --dialog dsp-manager"),
+    ("dialog-dsp-manager-dark", "--theme dark --dialog dsp-manager"),
+    (
+        "dialog-dsp-manager-tr-light",
+        "--theme light --lang tr --dialog dsp-manager:convolver",
+    ),
+    (
+        "dialog-dsp-manager-scale-1.5",
+        "--theme light --scale 1.5 --dialog dsp-manager:convolver",
+    ),
+    (
+        "dialog-dsp-manager-convolver-light",
+        "--theme light --dialog dsp-manager:convolver",
+    ),
+    (
+        "dialog-dsp-manager-convolver-dark",
+        "--theme dark --dialog dsp-manager:convolver",
+    ),
+    (
+        "dialog-dsp-manager-error-light",
+        "--theme light --dialog dsp-manager:error",
+    ),
+    (
+        "dialog-dsp-manager-error-tr-dark",
+        "--theme dark --lang tr --dialog dsp-manager:error",
+    ),
+    (
+        "a-light-menu-playback-dsp-manager",
+        "--layout a --theme light --state playing --menu menubar:Playback --hover 160,407",
+    ),
+    (
+        "a-dark-menu-playback-dsp-manager-tr",
+        "--layout a --theme dark --state playing --lang tr --menu menubar:Playback --hover 260,407",
     ),
     // Faz 11: playback speed (Speed › Custom…).
     ("dialog-speed-light", "--theme light --dialog speed"),

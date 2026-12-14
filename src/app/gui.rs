@@ -13,6 +13,7 @@ use super::dialogs::autoplaylist::AutoplaylistDialog;
 use super::dialogs::bulk_tags::BulkTagsDialog;
 use super::dialogs::column::CustomColumnDialog;
 use super::dialogs::convert::ConvertDialog;
+use super::dialogs::dsp_manager::{DspManager, DspState, IrInfo};
 use super::dialogs::equalizer::{EqState, EqualizerDialog};
 use super::dialogs::format::{self as format_dlg, FormatDialog};
 use super::dialogs::health::HealthDialog;
@@ -48,6 +49,8 @@ use super::tagger::{TagEvent, Tagger, APP_TAGS};
 use super::updater::{Updater, APP_UPDATE};
 use crate::art::cache::Cache;
 use crate::art::lookup::{self as art_lookup, ArtOptions, ArtRequest, RateLimiter};
+use crate::audio::dsp::chain::Effect;
+use crate::audio::dsp::convolver::{ImpulseResponse, IrError};
 use crate::audio::engine::{Engine, Notifier};
 use crate::audio::output::OutputKind;
 use crate::audio::waveform::{WaveformCache, WaveformService, APP_WAVEFORM};
@@ -130,6 +133,14 @@ enum DialogResult {
     Prefs(prefs_glue::PrefsDone),
     /// A step of File › Backup… or Restore… (Faz 37).
     Backup(backup::BackupDone),
+    /// DSP Manager › Browse…: the convolver's impulse response file (Faz 33).
+    ConvolverFile(PathBuf),
+    /// Impulse response read number `seq` (of `path`) finished.
+    IrLoaded {
+        seq: u64,
+        path: String,
+        result: Result<Arc<ImpulseResponse>, IrError>,
+    },
 }
 
 /// Parametric EQ › Import…: the file's bytes, refused above
@@ -360,6 +371,14 @@ pub struct Gui {
     equalizer: Option<EqualizerDialog>,
     /// Playback › Parametric EQ… (Faz 26).
     peq_dlg: Option<PeqDialog>,
+    /// Playback › DSP Manager… (Faz 33).
+    dsp_dlg: Option<DspManager>,
+    /// The convolver's impulse response: the file it was read from and what
+    /// came of it. Read on a worker thread; `ir_loading` is the file being read
+    /// by read number `ir_seq`.
+    ir: Option<(String, Result<Arc<ImpulseResponse>, IrError>)>,
+    ir_loading: Option<String>,
+    ir_seq: u64,
     speed_dlg: Option<SpeedDialog>,
     location_dlg: Option<LocationDialog>,
     /// File › Restore…'s confirmation (Faz 37).
@@ -443,6 +462,9 @@ enum DialogKind {
     Peq,
     /// Its combo lists (filter type, crossfeed preset).
     PeqPopup,
+    /// The DSP Manager (Faz 33) and its preset list.
+    DspManager,
+    DspPopup,
     Speed,
     Location,
     /// File › Restore…'s confirmation (Faz 37).
@@ -1286,8 +1308,11 @@ impl Gui {
         self.apply();
     }
 
-    /// Equalizers, crossfeed, speed and fade settings → engine (§8.1).
+    /// Equalizers, crossfeed, the convolver, the chain's order, speed and fade
+    /// settings → engine (§8.1). A new impulse response file is read first (on a
+    /// worker thread: the convolver passes the audio through until it is in).
     fn push_dsp(&mut self) {
+        self.load_ir();
         let d = &self.settings.dsp;
         let dsp = crate::audio::engine::Dsp {
             eq_enabled: d.eq_enabled,
@@ -1295,11 +1320,125 @@ impl Gui {
             eq_bands_db: d.eq_bands_db,
             peq: d.peq(),
             crossfeed: d.crossfeed(),
+            convolver: d.convolver(self.loaded_ir()),
+            chain: d.effects(),
             speed: self.ctl.m.speed,
             fade_ms: self.settings.playback.fade_ms,
         };
         self.ctl.player.set_dsp(dsp);
-        self.ctl.env.crossfeed = d.crossfeed_enabled;
+        self.ctl.env.crossfeed = d.is_on(Effect::Crossfeed);
+    }
+
+    /// The DSP settings change the sound (Preferences › Output, bit-perfect line):
+    /// the convolver only with an impulse response it can use (Faz 33).
+    fn dsp_shapes_sound(&self) -> bool {
+        let d = &self.settings.dsp;
+        if !d.shapes_sound() {
+            return false;
+        }
+        let mut others = d.clone();
+        others.convolver_enabled = false;
+        others.shapes_sound() || self.loaded_ir().is_some()
+    }
+
+    /// The impulse response of `dsp.convolver_file`, if it was read.
+    fn loaded_ir(&self) -> Option<Arc<ImpulseResponse>> {
+        match &self.ir {
+            Some((path, Ok(ir))) if *path == self.settings.dsp.convolver_file.trim() => {
+                Some(Arc::clone(ir))
+            }
+            _ => None,
+        }
+    }
+
+    /// What the DSP Manager shows about the impulse response file.
+    fn ir_info(&self) -> IrInfo {
+        let file = self.settings.dsp.convolver_file.trim();
+        match &self.ir {
+            _ if file.is_empty() => IrInfo::None,
+            Some((path, result)) if path == file => IrInfo::of(result),
+            _ => IrInfo::Loading,
+        }
+    }
+
+    /// Starts reading `dsp.convolver_file` when no read of it is done or under
+    /// way ([`DialogResult::IrLoaded`] brings the result).
+    fn load_ir(&mut self) {
+        let file = self.settings.dsp.convolver_file.trim().to_string();
+        if file.is_empty() {
+            self.ir = None;
+            self.ir_loading = None;
+            return;
+        }
+        let known = self.ir.as_ref().is_some_and(|(p, _)| *p == file);
+        if known || self.ir_loading.as_deref() == Some(file.as_str()) {
+            return;
+        }
+        self.ir_seq += 1;
+        self.ir_loading = Some(file.clone());
+        let (seq, tx, poster) = (self.ir_seq, self.dialog_tx.clone(), self.main.poster());
+        let spawned = std::thread::Builder::new()
+            .name("lorem-ir".into())
+            .spawn(move || {
+                let _com = crate::sys::com::ComGuard::mta();
+                let result = ImpulseResponse::load(std::path::Path::new(&file)).map(Arc::new);
+                let path = file;
+                if tx
+                    .send(DialogResult::IrLoaded { seq, path, result })
+                    .is_ok()
+                {
+                    poster.post(APP_DIALOG, 0, 0);
+                }
+            });
+        if let Err(e) = spawned {
+            log_error!("impulse response thread: {e}");
+            self.ir_loading = None;
+        }
+    }
+
+    /// An impulse response read finished: the engine gets it, the DSP Manager
+    /// shows it; a file the convolver cannot use is reported on the status bar
+    /// while the window is closed.
+    fn ir_loaded(&mut self, seq: u64, path: String, result: Result<Arc<ImpulseResponse>, IrError>) {
+        if seq != self.ir_seq {
+            return;
+        }
+        if let Err(e) = &result {
+            log_error!("impulse response {path}: {e}");
+            if self.dsp_dlg.is_none() && self.settings.dsp.is_on(Effect::Convolver) {
+                let reason = dlg::dsp_manager::error_text(e);
+                self.ctl
+                    .message(t!("dsp_manager.status_error", reason = reason));
+            }
+        }
+        self.ir_loading = None;
+        self.ir = Some((path, result));
+        self.push_dsp();
+        let info = self.ir_info();
+        if let Some(w) = self.dsp_dlg.as_mut() {
+            w.set_ir(info);
+        }
+    }
+
+    /// The DSP settings changed somewhere (a window, the Playback menu, a
+    /// reloaded `config.toml`): the open Equalizer, Parametric EQ and DSP Manager
+    /// windows show them (except `from`, which made the change).
+    fn sync_dsp_windows(&mut self, from: Option<WindowId>) {
+        let d = &self.settings.dsp;
+        let not_from = |w: WindowId| Some(w) != from;
+        if let Some(w) = self.equalizer.as_mut().filter(|w| not_from(w.win())) {
+            w.set_state(EqState::from(d));
+        }
+        if let Some(w) = self.peq_dlg.as_mut().filter(|w| not_from(w.win())) {
+            w.set_state(PeqState::from(d));
+        }
+        let info = self.ir_info();
+        if let Some(w) = self.dsp_dlg.as_mut() {
+            if not_from(w.win()) {
+                w.set_state(DspState::from_settings(&self.settings.dsp));
+            }
+            w.set_ir(info);
+        }
     }
 
     /// Open dialogs follow the theme (title bar, EDIT colours, repaint).
@@ -1355,6 +1494,9 @@ impl Gui {
             w.retheme(&env);
         }
         if let Some(w) = self.peq_dlg.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.dsp_dlg.as_mut() {
             w.retheme(&env);
         }
         if let Some(w) = self.speed_dlg.as_mut() {
@@ -1744,10 +1886,7 @@ impl Gui {
                     };
                     self.prefs = PrefsWindow::open(self.main, &env);
                     let values = self.prefs_values();
-                    let bit_perfect = self
-                        .ctl
-                        .m
-                        .bit_perfect_text(self.settings.dsp.shapes_sound());
+                    let bit_perfect = self.ctl.m.bit_perfect_text(self.dsp_shapes_sound());
                     if let Some(w) = &mut self.prefs {
                         w.set_values(values);
                         w.set_devices(self.devices.clone());
@@ -1816,6 +1955,7 @@ impl Gui {
             Cmd::Equalizer => self.open_equalizer(),
             Cmd::ParametricEq => self.open_parametric_eq(),
             Cmd::Crossfeed => self.toggle_crossfeed(),
+            Cmd::DspManager => self.open_dsp_manager(),
             Cmd::AddLocation => {
                 if let Some(w) = &self.location_dlg {
                     w.activate();
@@ -2324,6 +2464,19 @@ impl Gui {
                         w.set_folder(&dir);
                     }
                 }
+                DialogResult::ConvolverFile(path) => {
+                    // The convolver joins the chain switched on; the file is
+                    // read again even when it is the same one.
+                    let d = &mut self.settings.dsp;
+                    d.convolver_file = path.to_string_lossy().into_owned();
+                    d.switch(Effect::Convolver, true);
+                    self.ir = None;
+                    self.ir_loading = None;
+                    self.settings_dirty = true;
+                    self.push_dsp();
+                    self.sync_dsp_windows(None);
+                }
+                DialogResult::IrLoaded { seq, path, result } => self.ir_loaded(seq, path, result),
                 DialogResult::PeqImported { name, bytes } => {
                     let mut out = Vec::new();
                     let from = self.peq_dlg.as_mut().map(|w| {
@@ -2767,15 +2920,33 @@ impl Gui {
         self.apply();
     }
 
-    /// Playback › Headphone crossfeed: on / off, at once and kept (Faz 26).
+    /// Playback › Headphone crossfeed: on / off, at once and kept (Faz 26). On
+    /// puts it back into the DSP chain when it was removed (Faz 33).
     fn toggle_crossfeed(&mut self) {
         let d = &mut self.settings.dsp;
-        d.crossfeed_enabled = !d.crossfeed_enabled;
+        let on = d.is_on(Effect::Crossfeed);
+        d.switch(Effect::Crossfeed, !on);
         self.push_dsp();
         self.save_settings_now();
-        if let Some(w) = self.peq_dlg.as_mut() {
-            w.set_state(PeqState::from(&self.settings.dsp));
+        self.sync_dsp_windows(None);
+    }
+
+    /// Playback › DSP Manager… (Faz 33): opens the window, or brings it to the
+    /// front.
+    fn open_dsp_manager(&mut self) {
+        if let Some(w) = &self.dsp_dlg {
+            w.activate();
+            return;
         }
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let state = DspState::from_settings(&self.settings.dsp);
+        let info = self.ir_info();
+        self.dsp_dlg = DspManager::open(self.main, &env, state, info);
+        self.apply();
     }
 
     /// Library › Radio browser… (Ctrl+R): opens the window, or brings it to the
@@ -3484,6 +3655,10 @@ impl Gui {
             Some(DialogKind::Peq)
         } else if self.peq_dlg.as_ref().is_some_and(|w| w.popup() == Some(id)) {
             Some(DialogKind::PeqPopup)
+        } else if self.dsp_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::DspManager)
+        } else if self.dsp_dlg.as_ref().is_some_and(|w| w.popup() == Some(id)) {
+            Some(DialogKind::DspPopup)
         } else if self.speed_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Speed)
         } else if self.location_dlg.as_ref().is_some_and(|w| w.win() == id) {
@@ -3541,6 +3716,13 @@ impl Gui {
         }
         if which == DialogKind::PeqPopup {
             if let (Event::Paint, Some(w)) = (&ev, self.peq_dlg.as_mut()) {
+                w.paint_popup(&env);
+                return Some(0);
+            }
+            return None;
+        }
+        if which == DialogKind::DspPopup {
+            if let (Event::Paint, Some(w)) = (&ev, self.dsp_dlg.as_mut()) {
                 w.paint_popup(&env);
                 return Some(0);
             }
@@ -3615,6 +3797,11 @@ impl Gui {
                     self.peq_dlg = None;
                     self.save_settings();
                 }
+                // Its changes only touched the settings in memory.
+                DialogKind::DspManager => {
+                    self.dsp_dlg = None;
+                    self.save_settings();
+                }
                 DialogKind::Speed => self.speed_dlg = None,
                 DialogKind::Location => self.location_dlg = None,
                 DialogKind::Restore => self.restore_dlg = None,
@@ -3632,6 +3819,7 @@ impl Gui {
                 | DialogKind::MiniPlayer
                 | DialogKind::EqPopup
                 | DialogKind::PeqPopup
+                | DialogKind::DspPopup
                 | DialogKind::RadioPopup => {}
             }
             return None;
@@ -3702,6 +3890,10 @@ impl Gui {
                 .peq_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::DspManager => self
+                .dsp_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Speed => self
                 .speed_dlg
                 .as_mut()
@@ -3733,6 +3925,7 @@ impl Gui {
             | DialogKind::MiniPlayer
             | DialogKind::EqPopup
             | DialogKind::PeqPopup
+            | DialogKind::DspPopup
             | DialogKind::RadioPopup => None,
         };
         if !out.is_empty() {
@@ -3944,25 +4137,85 @@ impl Gui {
                 preset,
             } => {
                 // Every drag step is heard at once; the file is written when the
-                // window closes (or at exit).
+                // window closes (or at exit). Enabled puts the equalizer back
+                // into the DSP chain when it was removed (Faz 33).
                 let d = &mut self.settings.dsp;
+                let was_on = d.is_on(Effect::Equalizer);
                 d.eq_enabled = enabled;
                 d.eq_preamp_db = preamp_db;
                 d.eq_bands_db = bands_db;
                 d.eq_preset = preset;
+                if enabled && !was_on {
+                    d.switch(Effect::Equalizer, true);
+                }
                 self.settings_dirty = true;
                 self.push_dsp();
+                if enabled != was_on {
+                    self.sync_dsp_windows(Some(from));
+                }
             }
             Action::EqSavePreset(p) => self.save_eq_preset(p),
             Action::PeqChanged(state) => {
                 // Heard at once; the file is written when the window closes (or
                 // at exit), as with the equalizer.
                 let d = &mut self.settings.dsp;
+                let was = (d.is_on(Effect::ParametricEq), d.is_on(Effect::Crossfeed));
                 d.set_peq(&state.peq);
                 d.peq_profile = state.profile;
                 d.set_crossfeed(&state.crossfeed);
+                // Switching on puts the effect back into the DSP chain (Faz 33).
+                if state.peq.enabled && !was.0 {
+                    d.switch(Effect::ParametricEq, true);
+                }
+                if state.crossfeed.enabled && !was.1 {
+                    d.switch(Effect::Crossfeed, true);
+                }
+                let now = (d.is_on(Effect::ParametricEq), d.is_on(Effect::Crossfeed));
                 self.settings_dirty = true;
                 self.push_dsp();
+                if now != was {
+                    self.sync_dsp_windows(Some(from));
+                }
+            }
+            Action::DspChanged(state) => {
+                // Heard at once; written when the window closes (or at exit).
+                state.apply_to(&mut self.settings.dsp);
+                self.settings_dirty = true;
+                self.push_dsp();
+                self.sync_dsp_windows(Some(from));
+            }
+            Action::DspConfigure(effect) => match effect {
+                Effect::Equalizer => self.open_equalizer(),
+                // The crossfeed is set in the Parametric EQ window.
+                Effect::ParametricEq | Effect::Crossfeed => self.open_parametric_eq(),
+                // Its settings are in the DSP Manager itself.
+                Effect::Convolver => {}
+            },
+            Action::ConvolverBrowse => {
+                let tx = self.dialog_tx.clone();
+                let main = self.main;
+                let title = t!("dsp_manager.browse_title");
+                let kind = t!("dsp_manager.browse_filter");
+                let all = t!("main.filter_all");
+                window::defer(Box::new(move || {
+                    let filters = [(kind, "*.wav;*.flac;*.aif;*.aiff"), (all, "*.*")];
+                    let path = match dialogs::open_files(Some(from), title, &filters, false) {
+                        Ok(paths) => paths.into_iter().next()?,
+                        Err(e) => {
+                            log_error!("impulse response dialog: {e}");
+                            return None;
+                        }
+                    };
+                    tx.send(DialogResult::ConvolverFile(path)).ok()?;
+                    Some((
+                        main,
+                        Event::App {
+                            msg: APP_DIALOG,
+                            wparam: 0,
+                            lparam: 0,
+                        },
+                    ))
+                }));
             }
             Action::PeqImport => {
                 let tx = self.dialog_tx.clone();
@@ -4662,6 +4915,7 @@ impl Gui {
                     self.layout_dlg.as_ref().map(|w| w.win()),
                     self.convert_dlg.as_ref().map(|w| w.win()),
                     self.peq_dlg.as_ref().map(|w| w.win()),
+                    self.dsp_dlg.as_ref().map(|w| w.win()),
                     self.health_dlg.as_ref().map(|w| w.win()),
                     self.organize_dlg.as_ref().map(|w| w.win()),
                     self.stats_dlg.as_ref().map(|w| w.win()),
@@ -4894,6 +5148,10 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         lyrics_editor: None,
         equalizer: None,
         peq_dlg: None,
+        dsp_dlg: None,
+        ir: None,
+        ir_loading: None,
+        ir_seq: 0,
         speed_dlg: None,
         location_dlg: None,
         restore_dlg: None,

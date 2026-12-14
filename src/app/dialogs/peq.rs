@@ -30,6 +30,7 @@
 use super::{style_edit, Action, Buttons, DialogMenu, DialogWin, Env};
 use crate::app::autoeq::{AutoEqEvent, AutoEqService};
 use crate::app::commands::Cmd;
+use crate::audio::dsp::chain::Effect;
 use crate::audio::dsp::crossfeed::{CrossfeedPreset, CrossfeedSettings};
 use crate::audio::dsp::peq::{
     Band, BandKind, PeqSettings, MAX_BANDS, MAX_FREQ_HZ, MAX_GAIN_DB, MAX_PREAMP_DB, MAX_Q,
@@ -444,12 +445,18 @@ pub struct PeqState {
     pub crossfeed: CrossfeedSettings,
 }
 
+/// The switches show whether the effects are heard: switched on and in the DSP
+/// chain (Faz 33).
 impl From<&DspSettings> for PeqState {
     fn from(d: &DspSettings) -> PeqState {
+        let mut peq = d.peq();
+        peq.enabled = d.is_on(Effect::ParametricEq);
+        let mut crossfeed = d.crossfeed();
+        crossfeed.enabled = d.is_on(Effect::Crossfeed);
         PeqState {
-            peq: d.peq(),
+            peq,
             profile: d.peq_profile.clone(),
-            crossfeed: d.crossfeed(),
+            crossfeed,
         }
     }
 }

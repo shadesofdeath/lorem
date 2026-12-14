@@ -7,6 +7,8 @@
 //! numbers out of range — are replaced or clamped with a short warning each.
 
 use super::file;
+use crate::audio::dsp::chain::{self, Effect};
+use crate::audio::dsp::convolver::{ConvolverSettings, ImpulseResponse};
 use crate::audio::dsp::crossfeed::CrossfeedSettings;
 use crate::audio::dsp::peq::{Band, PeqSettings};
 use crate::i18n::{self, Lang};
@@ -24,7 +26,7 @@ use toml::{Table, Value};
 /// Inclusive `(min, max)` ranges of the numeric settings (README §8.1,
 /// §17.2); [`Settings::load`] clamps values outside them.
 pub mod limits {
-    use crate::audio::dsp::{crossfeed, peq};
+    use crate::audio::dsp::{convolver, crossfeed, peq};
 
     /// `playback.volume_db`.
     pub const VOLUME_DB: (f32, f32) = (-60.0, 0.0);
@@ -59,6 +61,10 @@ pub mod limits {
         (crossfeed::MIN_CUTOFF_HZ, crossfeed::MAX_CUTOFF_HZ);
     /// `dsp.crossfeed_feed_db`.
     pub const CROSSFEED_FEED_DB: (f32, f32) = (crossfeed::MIN_FEED_DB, crossfeed::MAX_FEED_DB);
+    /// `dsp.convolver_gain_db` (Faz 33).
+    pub const CONVOLVER_GAIN_DB: (f32, f32) = (convolver::MIN_GAIN_DB, convolver::MAX_GAIN_DB);
+    /// `dsp.convolver_mix` (percent wet).
+    pub const CONVOLVER_MIX: (u32, u32) = (0, 100);
 }
 
 /// Declares a closed set of string values: the enum plus `ALL`, `KEYS`,
@@ -530,6 +536,38 @@ pub struct DspSettings {
     /// Crossfeed feed level, dB ([`limits::CROSSFEED_FEED_DB`]).
     #[serde(serialize_with = "ser_f32")]
     pub crossfeed_feed_db: f32,
+    /// The effects in processing order (Faz 33): `equalizer`, `parametric_eq`,
+    /// `crossfeed`, `convolver`. A name this version does not know is kept (and
+    /// reported once at load) so that a newer version's effects survive.
+    pub chain: Vec<String>,
+    /// Convolver switched on.
+    pub convolver_enabled: bool,
+    /// The impulse response file (WAV, FLAC or AIFF); empty when there is none.
+    pub convolver_file: String,
+    /// Scale the impulse response so that its frequency response peaks at 0 dB.
+    pub convolver_normalize: bool,
+    /// Convolver trim, dB ([`limits::CONVOLVER_GAIN_DB`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub convolver_gain_db: f32,
+    /// Wet share, percent ([`limits::CONVOLVER_MIX`]).
+    pub convolver_mix: u32,
+    /// Align each output channel's direct path to the earliest one.
+    pub convolver_align: bool,
+    /// Named chains (DSP Manager): saved as `[[dsp.chain_presets]]` tables.
+    pub chain_presets: Vec<ChainPreset>,
+}
+
+/// A named chain (`[[dsp.chain_presets]]`): the order and which effects are on.
+/// The effects' own settings (equalizer bands, profiles, the impulse response)
+/// are not part of it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChainPreset {
+    pub name: String,
+    /// Effect names in order (as `dsp.chain`).
+    pub chain: Vec<String>,
+    /// The effects switched on.
+    pub enabled: Vec<String>,
 }
 
 impl Default for DspSettings {
@@ -547,6 +585,17 @@ impl Default for DspSettings {
             crossfeed_enabled: crossfeed.enabled,
             crossfeed_cutoff_hz: crossfeed.cutoff_hz,
             crossfeed_feed_db: crossfeed.feed_db,
+            chain: chain::DEFAULT_CHAIN
+                .iter()
+                .map(|e| e.key().to_owned())
+                .collect(),
+            convolver_enabled: false,
+            convolver_file: String::new(),
+            convolver_normalize: true,
+            convolver_gain_db: 0.0,
+            convolver_mix: 100,
+            convolver_align: false,
+            chain_presets: Vec::new(),
         }
     }
 }
@@ -586,11 +635,154 @@ impl DspSettings {
         self.crossfeed_feed_db = c.feed_db;
     }
 
-    /// A stage that changes the samples is on: the equalizer, the parametric
-    /// equalizer (unless flat) or the crossfeed. The bit-perfect verdict counts
-    /// any of them as "equalizer is on" (§8.1).
+    /// A stage that changes the samples is on and in the chain: the equalizer, the
+    /// parametric equalizer (unless flat), the crossfeed or the convolver (with an
+    /// impulse response). The bit-perfect verdict counts any of them as
+    /// "equalizer is on" (§8.1).
     pub fn shapes_sound(&self) -> bool {
-        self.eq_enabled || !self.peq().is_flat() || self.crossfeed_enabled
+        let chain = self.effects();
+        Effect::ALL.into_iter().any(|e| {
+            chain.contains(&e)
+                && match e {
+                    Effect::ParametricEq => !self.peq().is_flat(),
+                    Effect::Convolver => {
+                        self.convolver_enabled
+                            && !self.convolver_file.trim().is_empty()
+                            && self.convolver_mix > 0
+                    }
+                    _ => self.is_enabled(e),
+                }
+        })
+    }
+
+    /// The known effects of `chain`, in order, each once.
+    pub fn effects(&self) -> Vec<Effect> {
+        let known: Vec<Effect> = self
+            .chain
+            .iter()
+            .filter_map(|k| Effect::from_key(k))
+            .collect();
+        chain::members(&known)
+    }
+
+    /// Takes `effects` as the chain; names this version does not know stay after
+    /// them.
+    pub fn set_effects(&mut self, effects: &[Effect]) {
+        let unknown = self
+            .chain
+            .iter()
+            .filter(|k| Effect::from_key(k).is_none())
+            .cloned();
+        self.chain = chain::members(effects)
+            .iter()
+            .map(|e| e.key().to_owned())
+            .chain(unknown)
+            .collect();
+    }
+
+    /// The switch of `e`.
+    pub fn is_enabled(&self, e: Effect) -> bool {
+        match e {
+            Effect::Equalizer => self.eq_enabled,
+            Effect::ParametricEq => self.peq_enabled,
+            Effect::Crossfeed => self.crossfeed_enabled,
+            Effect::Convolver => self.convolver_enabled,
+        }
+    }
+
+    /// `e` is heard: switched on and in the chain.
+    pub fn is_on(&self, e: Effect) -> bool {
+        self.is_enabled(e) && self.effects().contains(&e)
+    }
+
+    pub fn set_enabled(&mut self, e: Effect, on: bool) {
+        match e {
+            Effect::Equalizer => self.eq_enabled = on,
+            Effect::ParametricEq => self.peq_enabled = on,
+            Effect::Crossfeed => self.crossfeed_enabled = on,
+            Effect::Convolver => self.convolver_enabled = on,
+        }
+    }
+
+    /// Switches `e` on or off; on puts it into the chain if it is missing (at its
+    /// usual place), so that switching an effect on from its own window works.
+    pub fn switch(&mut self, e: Effect, on: bool) {
+        self.set_enabled(e, on);
+        if on {
+            let mut effects = self.effects();
+            if chain::ensure(&mut effects, e) {
+                self.set_effects(&effects);
+            }
+        }
+    }
+
+    /// The convolver as the engine takes it (`ir`: the loaded impulse response of
+    /// `convolver_file`, if it loaded).
+    pub fn convolver(&self, ir: Option<std::sync::Arc<ImpulseResponse>>) -> ConvolverSettings {
+        let (min, max) = limits::CONVOLVER_MIX;
+        ConvolverSettings {
+            enabled: self.convolver_enabled,
+            ir,
+            normalize: self.convolver_normalize,
+            gain_db: self.convolver_gain_db,
+            mix: self.convolver_mix.clamp(min, max) as f32 / 100.0,
+            align: self.convolver_align,
+        }
+    }
+
+    /// The preset named `name` (case ignored).
+    pub fn chain_preset(&self, name: &str) -> Option<&ChainPreset> {
+        self.chain_presets
+            .iter()
+            .find(|p| p.name.trim().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Saves the current chain and switches as `name` (replacing a preset of that
+    /// name); false for a blank name.
+    pub fn save_chain_preset(&mut self, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let preset = ChainPreset {
+            name: name.to_owned(),
+            chain: self.chain.clone(),
+            enabled: Effect::ALL
+                .into_iter()
+                .filter(|e| self.is_enabled(*e))
+                .map(|e| e.key().to_owned())
+                .collect(),
+        };
+        match self
+            .chain_presets
+            .iter_mut()
+            .find(|p| p.name.trim().eq_ignore_ascii_case(name))
+        {
+            Some(p) => *p = preset,
+            None => self.chain_presets.push(preset),
+        }
+        true
+    }
+
+    /// Applies the preset named `name`: its order and switches (an effect the
+    /// preset does not name is off). False if there is none.
+    pub fn load_chain_preset(&mut self, name: &str) -> bool {
+        let Some(p) = self.chain_preset(name).cloned() else {
+            return false;
+        };
+        self.chain = p.chain;
+        for e in Effect::ALL {
+            self.set_enabled(e, p.enabled.iter().any(|k| k == e.key()));
+        }
+        true
+    }
+
+    /// Deletes the preset named `name`; false if there is none.
+    pub fn delete_chain_preset(&mut self, name: &str) -> bool {
+        let before = self.chain_presets.len();
+        self.chain_presets
+            .retain(|p| !p.name.trim().eq_ignore_ascii_case(name.trim()));
+        self.chain_presets.len() != before
     }
 }
 
@@ -988,6 +1180,8 @@ impl Settings {
         }
         fix_bands(&mut doc, &mut warnings);
         fix_peq_bands(&mut doc, &mut warnings);
+        fix_chain(&mut doc, &mut warnings);
+        fix_chain_presets(&mut doc, &mut warnings);
         fix_plugins(&mut doc, &mut warnings);
         file::drop_invalid::<Settings>(&mut doc, |section, key, value| {
             warnings.push(invalid_value(&schema, section, key, value));
@@ -1049,7 +1243,7 @@ const fn int_range(r: (u32, u32)) -> (f64, f64) {
 
 /// The clamped numeric keys (`dsp.eq_bands_db` and `dsp.peq_bands` have their own
 /// passes).
-const RANGES: [Rule; 13] = [
+const RANGES: [Rule; 15] = [
     ("playback", "volume_db", float_range(limits::VOLUME_DB)),
     (
         "playback",
@@ -1082,6 +1276,12 @@ const RANGES: [Rule; 13] = [
         "crossfeed_feed_db",
         float_range(limits::CROSSFEED_FEED_DB),
     ),
+    (
+        "dsp",
+        "convolver_gain_db",
+        float_range(limits::CONVOLVER_GAIN_DB),
+    ),
+    ("dsp", "convolver_mix", int_range(limits::CONVOLVER_MIX)),
     ("art", "cache_mb", int_range((0, u32::MAX))),
 ];
 
@@ -1229,6 +1429,105 @@ fn fix_peq_band(value: Value, clamped: &mut bool) -> Option<Value> {
         *value = Value::Float(c);
     }
     Some(Value::Table(band))
+}
+
+/// Checks `dsp.chain` (Faz 33) entry by entry: an entry that is not text, or names
+/// an effect already listed, is dropped; an unknown name is kept (a newer version's
+/// effect) and reported. A non-list is left to the type check.
+fn fix_chain(doc: &mut Table, warnings: &mut Vec<Warning>) {
+    let Some(Value::Array(entries)) = doc.get_mut("dsp").and_then(|s| s.get_mut("chain")) else {
+        return;
+    };
+    *entries = check_chain(std::mem::take(entries), Some(warnings));
+}
+
+/// The usable entries of a chain list (warnings as [`fix_chain`] says, if wanted).
+fn check_chain(entries: Vec<Value>, mut warnings: Option<&mut Vec<Warning>>) -> Vec<Value> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut kept = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.into_iter().enumerate() {
+        let warning = match entry.as_str().map(str::trim) {
+            None | Some("") => Some(Warning::new(
+                "config_load.chain_entry_invalid",
+                &[("n", &(i + 1))],
+            )),
+            Some(name) if seen.iter().any(|s| s == name) => Some(Warning::new(
+                "config_load.chain_duplicate",
+                &[("name", &name)],
+            )),
+            Some(name) => {
+                seen.push(name.to_owned());
+                kept.push(Value::String(name.to_owned()));
+                Effect::from_key(name)
+                    .is_none()
+                    .then(|| Warning::new("config_load.chain_unknown", &[("name", &name)]))
+            }
+        };
+        if let (Some(w), Some(list)) = (warning, warnings.as_deref_mut()) {
+            list.push(w);
+        }
+    }
+    kept
+}
+
+/// Checks the `dsp.chain_presets` entries (Faz 33): an entry that is not a table,
+/// has no name, a name taken by an earlier entry, or lists that are not lists of
+/// text is dropped; unknown keys of an entry are dropped; the lists are cleaned
+/// like `dsp.chain` (silently). A non-list is left to the type check.
+fn fix_chain_presets(doc: &mut Table, warnings: &mut Vec<Warning>) {
+    let Some(Value::Array(presets)) = doc.get_mut("dsp").and_then(|s| s.get_mut("chain_presets"))
+    else {
+        return;
+    };
+    let mut names: Vec<String> = Vec::new();
+    let mut kept = Vec::with_capacity(presets.len());
+    for (i, preset) in std::mem::take(presets).into_iter().enumerate() {
+        let invalid = || Warning::new("config_load.chain_preset_invalid", &[("n", &(i + 1))]);
+        let Value::Table(mut fields) = preset else {
+            warnings.push(invalid());
+            continue;
+        };
+        fields.retain(|key, _| {
+            let known = matches!(key, "name" | "chain" | "enabled");
+            if !known {
+                let field = format!("dsp.chain_presets[{i}].{key}");
+                warnings.push(Warning::new(
+                    "config_load.unknown_setting",
+                    &[("name", &field)],
+                ));
+            }
+            known
+        });
+        let name = fields
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        let lists_ok = ["chain", "enabled"]
+            .iter()
+            .all(|k| fields.get(*k).is_none_or(Value::is_array));
+        if name.is_empty() || !lists_ok {
+            warnings.push(invalid());
+            continue;
+        }
+        if names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            warnings.push(Warning::new(
+                "config_load.chain_preset_duplicate",
+                &[("name", &name)],
+            ));
+            continue;
+        }
+        for key in ["chain", "enabled"] {
+            if let Some(Value::Array(list)) = fields.get_mut(key) {
+                *list = check_chain(std::mem::take(list), None);
+            }
+        }
+        fields.insert("name".to_owned(), Value::String(name.clone()));
+        names.push(name);
+        kept.push(Value::Table(fields));
+    }
+    *presets = kept;
 }
 
 /// Checks the hand-written `[plugins]` lists entry by entry, so that one typo
@@ -1535,7 +1834,7 @@ client_id = ""
 
     /// Keys added after README §17.1 by the user-requested phases (Faz 19–36):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 18] = [
+    const BEYOND_README: [(&str, &str); 26] = [
         // Faz 36: the window title, status bar, tray and mini player formats.
         (
             "year_album | folder\n",
@@ -1578,6 +1877,18 @@ client_id = ""
             "crossfeed_cutoff_hz = 700.0\n",
         ),
         ("crossfeed_cutoff_hz = 700.0\n", "crossfeed_feed_db = 4.5\n"),
+        // Faz 33: the DSP chain and the convolver.
+        (
+            "crossfeed_feed_db = 4.5\n",
+            "chain = [\"equalizer\", \"parametric_eq\", \"crossfeed\"]\n",
+        ),
+        ("\"crossfeed\"]\n", "convolver_enabled = false\n"),
+        ("convolver_enabled = false\n", "convolver_file = \"\"\n"),
+        ("convolver_file = \"\"\n", "convolver_normalize = true\n"),
+        ("convolver_normalize = true\n", "convolver_gain_db = 0.0\n"),
+        ("convolver_gain_db = 0.0\n", "convolver_mix = 100\n"),
+        ("convolver_mix = 100\n", "convolver_align = false\n"),
+        ("convolver_align = false\n", "chain_presets = []\n"),
         // Faz 30: the plugin lists, empty by default (only the header).
         ("playback.playpause\"]\n", "\n[plugins]\n"),
         // Faz 32: the visualization panels' refresh rate.
@@ -1829,6 +2140,141 @@ client_id = ""
         assert_eq!((d.crossfeed_cutoff_hz, d.crossfeed_feed_db), (300.0, 15.0));
     }
 
+    /// Faz 33: `dsp.chain` entry by entry (unknown names kept and reported,
+    /// others dropped), the convolver keys through the ranges, the presets entry by
+    /// entry.
+    #[test]
+    fn dsp_chain_and_convolver_are_read_and_checked() {
+        let r = from_text(
+            "[dsp]\nchain = [\"convolver\", \"equalizer\"]\nconvolver_enabled = true\n\
+             convolver_file = 'C:\\IR\\room.wav'\nconvolver_normalize = false\n\
+             convolver_gain_db = -3\nconvolver_mix = 65\nconvolver_align = true\n\
+             [[dsp.chain_presets]]\nname = \"Room\"\nchain = [\"convolver\"]\nenabled = [\"convolver\"]\n",
+        );
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let d = &r.settings.dsp;
+        assert_eq!(d.effects(), [Effect::Convolver, Effect::Equalizer]);
+        let c = d.convolver(None);
+        assert!(c.enabled && !c.normalize && c.align);
+        assert_eq!((c.gain_db, c.mix), (-3.0, 0.65));
+        assert_eq!(d.convolver_file, r"C:\IR\room.wav");
+        assert_eq!(d.chain_presets.len(), 1);
+        assert!(
+            d.shapes_sound(),
+            "the convolver with a file shapes the sound"
+        );
+
+        // Entry by entry: text only, each effect once, unknown names kept.
+        let r = from_text(
+            "[dsp]\nchain = [\"equalizer\", 3, \"\", \"equalizer\", \"vst3:Later\", \"crossfeed\"]\n\
+             convolver_gain_db = 40\nconvolver_mix = 150\n",
+        );
+        let d = &r.settings.dsp;
+        assert_eq!(d.chain, ["equalizer", "vst3:Later", "crossfeed"]);
+        assert_eq!(d.effects(), [Effect::Equalizer, Effect::Crossfeed]);
+        assert!(has_warning(&r, "dsp.chain: entry 2 ", "ignored"));
+        assert!(has_warning(&r, "dsp.chain: entry 3 ", "ignored"));
+        assert!(has_warning(&r, "dsp.chain: \"equalizer\"", "twice"));
+        assert!(has_warning(
+            &r,
+            "dsp.chain: unknown effect \"vst3:Later\"",
+            "kept"
+        ));
+        assert!(has_warning(&r, "dsp.convolver_gain_db clamped to 12", ""));
+        assert!(has_warning(&r, "dsp.convolver_mix clamped to 100", ""));
+        assert_eq!(texts(&r).len(), 6, "{:?}", texts(&r));
+        let r = from_text("[dsp]\nconvolver_mix = -5\nchain = \"equalizer\"\n");
+        assert_eq!(r.settings.dsp.convolver_mix, 0);
+        assert_eq!(r.settings.dsp.chain, DspSettings::default().chain);
+        assert!(has_warning(&r, "dsp.chain", "expected a list"));
+        // An empty chain is a choice of its own.
+        let r = from_text("[dsp]\nchain = []\n");
+        assert!(r.settings.dsp.effects().is_empty() && r.warnings.is_empty());
+
+        // Presets: tables with a name, unknown keys and bad entries dropped.
+        let r = from_text(
+            "[dsp]\nchain_presets = [\n\
+             { name = \" A \", chain = [\"crossfeed\", 1, \"crossfeed\"], enabled = [\"crossfeed\"], extra = 1 },\n\
+             'x',\n{ chain = [\"equalizer\"] },\n{ name = \"B\", enabled = \"crossfeed\" },\n\
+             { name = \"a\" },\n{ name = \"C\" }]\n",
+        );
+        let p = &r.settings.dsp.chain_presets;
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert_eq!(
+            p[0],
+            ChainPreset {
+                name: "A".into(),
+                chain: vec!["crossfeed".into()],
+                enabled: vec!["crossfeed".into()],
+            }
+        );
+        assert_eq!(p[1].name, "C");
+        assert!(has_warning(
+            &r,
+            "unknown setting dsp.chain_presets[0].extra",
+            ""
+        ));
+        for n in [2, 3, 4] {
+            assert!(
+                has_warning(&r, &format!("dsp.chain_presets: entry {n} "), "ignored"),
+                "{n}: {:?}",
+                texts(&r)
+            );
+        }
+        assert!(has_warning(
+            &r,
+            "dsp.chain_presets: another preset is named \"a\"",
+            ""
+        ));
+    }
+
+    #[test]
+    fn chain_helpers_keep_unknown_names_and_presets_switch_effects() {
+        let mut d = DspSettings {
+            chain: vec!["crossfeed".into(), "vst3:Later".into()],
+            ..DspSettings::default()
+        };
+        // Switching an effect on from its own window puts it back into the chain.
+        d.switch(Effect::Equalizer, true);
+        assert_eq!(d.chain, ["equalizer", "crossfeed", "vst3:Later"]);
+        assert!(d.eq_enabled);
+        d.switch(Effect::Crossfeed, false);
+        assert_eq!(d.effects(), [Effect::Equalizer, Effect::Crossfeed]);
+        d.set_effects(&[Effect::Convolver, Effect::Equalizer]);
+        assert_eq!(d.chain, ["convolver", "equalizer", "vst3:Later"]);
+        // Out of the chain, a switched-on effect does not shape the sound.
+        d.set_effects(&[Effect::Convolver]);
+        assert!(!d.shapes_sound());
+        d.convolver_enabled = true;
+        assert!(!d.shapes_sound(), "no impulse response file");
+        d.convolver_file = "ir.wav".into();
+        assert!(d.shapes_sound());
+        d.convolver_mix = 0;
+        assert!(!d.shapes_sound(), "no wet signal");
+
+        // Presets: save, replace (case ignored), load, delete.
+        let mut d = DspSettings::default();
+        assert!(!d.save_chain_preset("  "));
+        d.crossfeed_enabled = true;
+        assert!(d.save_chain_preset("Phones"));
+        d.set_effects(&[Effect::Convolver]);
+        d.convolver_enabled = true;
+        d.crossfeed_enabled = false;
+        assert!(d.save_chain_preset("Room"));
+        assert!(d.save_chain_preset("room"));
+        assert_eq!(d.chain_presets.len(), 2);
+        assert!(d.load_chain_preset("PHONES"));
+        assert_eq!(d.effects(), chain::DEFAULT_CHAIN);
+        assert!(d.crossfeed_enabled && !d.convolver_enabled && !d.eq_enabled);
+        assert!(d.load_chain_preset("Room"));
+        assert_eq!(d.effects(), [Effect::Convolver]);
+        assert!(d.convolver_enabled && !d.crossfeed_enabled);
+        assert!(!d.load_chain_preset("Nope"));
+        assert!(d.delete_chain_preset("ROOM"));
+        assert!(!d.delete_chain_preset("Room"));
+        assert_eq!(d.chain_presets.len(), 1);
+    }
+
     #[test]
     fn readme_schema_copy_is_verbatim() {
         let readme = include_str!("../../README.md").replace("\r\n", "\n");
@@ -1920,6 +2366,25 @@ client_id = ""
                 crossfeed_enabled: true,
                 crossfeed_cutoff_hz: 650.0,
                 crossfeed_feed_db: 9.5,
+                chain: vec!["convolver".into(), "crossfeed".into(), "equalizer".into()],
+                convolver_enabled: true,
+                convolver_file: r"C:\IR\Oda ölçümü.wav".to_owned(),
+                convolver_normalize: false,
+                convolver_gain_db: -4.5,
+                convolver_mix: 65,
+                convolver_align: true,
+                chain_presets: vec![
+                    ChainPreset {
+                        name: "Oda".to_owned(),
+                        chain: vec!["convolver".into(), "equalizer".into()],
+                        enabled: vec!["convolver".into()],
+                    },
+                    ChainPreset {
+                        name: "Kulaklık".to_owned(),
+                        chain: vec!["parametric_eq".into(), "crossfeed".into()],
+                        enabled: Vec::new(),
+                    },
+                ],
             },
             library: LibrarySettings {
                 folders: vec![r"C:\Music".to_owned(), r"D:\Müzik\Arşiv".to_owned()],
@@ -1978,6 +2443,9 @@ client_id = ""
             "eq_bands_db = [7.0, 6.0, 4.5, 2.5, 1.0, 0.0, 0.0, 0.1, -0.3, -12.0]",
             "peq_preamp_db = -6.4",
             "crossfeed_cutoff_hz = 650.0",
+            "convolver_gain_db = -4.5",
+            "chain = [\"convolver\", \"crossfeed\", \"equalizer\"]",
+            "[[dsp.chain_presets]]\nname = \"Oda\"\nchain = [\"convolver\", \"equalizer\"]\nenabled = [\"convolver\"]\n",
             "[[dsp.peq_bands]]\nenabled = true\nkind = \"low_shelf\"\nfreq_hz = 105.0\ngain_db = 6.5\nq = 0.7\n",
             "kind = \"peak\"\nfreq_hz = 2950.0\ngain_db = -3.1\nq = 2.25\n",
             "\"Ctrl+O\" = \"file.open\"",

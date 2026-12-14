@@ -19,6 +19,7 @@ pub mod autoplaylist;
 pub mod bulk_tags;
 pub mod column;
 pub mod convert;
+pub mod dsp_manager;
 pub mod equalizer;
 pub mod format;
 pub mod health;
@@ -182,6 +183,14 @@ pub enum Action {
     PrefsSave(Box<PrefsValues>),
     /// Preferences: a button that acts at once (not kept with OK / Apply).
     Prefs(PrefsCmd),
+    /// DSP Manager (Faz 33): the chain, the switches, the convolver or the chain
+    /// presets changed; the application keeps them and applies them at once.
+    DspChanged(Box<dsp_manager::DspState>),
+    /// DSP Manager › Configure…: open the effect's own window.
+    DspConfigure(crate::audio::dsp::chain::Effect),
+    /// DSP Manager › Browse…: pick an impulse response file (answered with
+    /// `DspManager::file_chosen`).
+    ConvolverBrowse,
 }
 
 /// What the Preferences window edits and keeps with OK / Apply (§17.2): the
