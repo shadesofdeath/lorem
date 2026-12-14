@@ -172,6 +172,38 @@ fn written_tags_reach_the_playlist_and_the_library() {
     );
 }
 
+/// Faz 46: the scan's true peak and loudness range are measurements, not tags: they
+/// reach the store at once and survive the file being read again.
+#[test]
+fn measured_loudness_survives_written_tags() {
+    use lorem::library::db::Loudness;
+    let (_com, gfx) = gfx();
+    let mut c = controller(&gfx);
+    let id = c.m.playlists[c.m.active].items[2];
+    let old = c.m.store.get(id).expect("track").as_ref().clone();
+    let l = Loudness {
+        true_peak: Some(0.42),
+        lra: Some(6.4),
+        album_true_peak: Some(0.61),
+        album_lra: Some(7.9),
+    };
+    c.apply_loudness(&[(old.path.clone(), old.subsong, l)]);
+    let t = c.m.store.get(id).expect("track");
+    assert_eq!(Loudness::of(t), l);
+    assert_eq!(t.field("true_peak").as_deref(), Some("+0.42 dBTP"));
+    assert_eq!(t.field("lra").as_deref(), Some("6.4 LU"));
+    // Files the store does not hold are left out.
+    c.apply_loudness(&[("C:\\Music\\gone.flac".into(), 0, l)]);
+    let fresh = TrackInfo {
+        rg_track_gain: Some(-6.53),
+        ..old.clone()
+    };
+    c.tags_written(vec![(old.path.clone(), Ok(fresh))], Vec::new());
+    let t = c.m.store.get(id).expect("track");
+    assert_eq!(t.rg_track_gain, Some(-6.53));
+    assert_eq!(Loudness::of(t), l);
+}
+
 #[test]
 fn properties_and_format_dialogs_are_window_commands() {
     let (_com, gfx) = gfx();

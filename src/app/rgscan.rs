@@ -1,8 +1,10 @@
 //! ReplayGain scan job (README §8.1): measures the files on (cores − 1) threads, reports
-//! progress for the status bar (`ReplayGain: 12 / 46`) and returns the tag edits for
-//! the tag writer — track values always, album values when scanning as albums.
+//! progress for the status bar (`ReplayGain: 12 / 46`) and the results window, and
+//! returns every file's values — track values always, album values when scanning as
+//! albums (Faz 46: with sample and true peak and the loudness range). The tag edits
+//! come from [`RgResult::edit`] once the results window says so.
 
-use crate::audio::replaygain::{self, Measurement};
+use crate::audio::replaygain::{self, Measurement, Values};
 use crate::sys::window::Poster;
 use crate::tags::write::Edit;
 use std::path::Path;
@@ -26,14 +28,34 @@ pub struct ScanFile {
 
 #[derive(Debug)]
 pub enum RgEvent {
+    /// `done` of `total` files measured; `last` is the one that just finished.
     Progress {
         done: usize,
         total: usize,
+        last: Option<(usize, Result<Values, String>)>,
     },
-    /// Every file's tag edit, or why it was skipped.
-    Done {
-        results: Vec<(String, Result<Edit, String>)>,
-    },
+    /// Every file's values, or why it was skipped, in the order given.
+    Done { results: Vec<RgResult> },
+}
+
+/// One file's outcome.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RgResult {
+    pub path: String,
+    pub track: Result<Values, String>,
+    /// The album's values (scan as albums, the file in a measured album).
+    pub album: Option<Values>,
+}
+
+impl RgResult {
+    /// The `REPLAYGAIN_*` tag edit; `true_peak`: the peak tags take the true peak.
+    pub fn edit(&self, true_peak: bool) -> Option<Edit> {
+        let track = self.track.as_ref().ok()?;
+        Some(Edit::ReplayGain {
+            track: Some(track.texts(true_peak)),
+            album: self.album.map(|a| a.texts(true_peak)),
+        })
+    }
 }
 
 /// Handle owned by the UI thread; dropping it cancels the scan.
@@ -100,7 +122,11 @@ fn workers(files: usize) -> usize {
 
 fn run(files: Vec<ScanFile>, cancel: &AtomicBool, send: impl Fn(RgEvent)) {
     let total = files.len();
-    send(RgEvent::Progress { done: 0, total });
+    send(RgEvent::Progress {
+        done: 0,
+        total,
+        last: None,
+    });
     let next = AtomicUsize::new(0);
     let (tx, rx) = mpsc::channel::<(usize, Result<Measurement, String>)>();
     let mut measured: Vec<Option<Result<Measurement, String>>> = (0..total).map(|_| None).collect();
@@ -124,25 +150,27 @@ fn run(files: Vec<ScanFile>, cancel: &AtomicBool, send: impl Fn(RgEvent)) {
         }
         drop(tx);
         for (n, (i, r)) in rx.into_iter().enumerate() {
+            let values = r.as_ref().map(Measurement::values).map_err(Clone::clone);
             if let Some(slot) = measured.get_mut(i) {
                 *slot = Some(r);
             }
-            send(RgEvent::Progress { done: n + 1, total });
+            send(RgEvent::Progress {
+                done: n + 1,
+                total,
+                last: Some((i, values)),
+            });
         }
     });
     if cancel.load(Ordering::Relaxed) {
         return;
     }
     send(RgEvent::Done {
-        results: edits(&files, &measured),
+        results: results(&files, &measured),
     });
 }
 
-/// Tag edits from the measurements: track values, plus album values of the group.
-fn edits(
-    files: &[ScanFile],
-    measured: &[Option<Result<Measurement, String>>],
-) -> Vec<(String, Result<Edit, String>)> {
+/// The results of the measurements: track values, plus album values of the group.
+fn results(files: &[ScanFile], measured: &[Option<Result<Measurement, String>>]) -> Vec<RgResult> {
     let ok = |i: usize| match measured.get(i) {
         Some(Some(Ok(m))) => Some(m),
         _ => None,
@@ -161,18 +189,20 @@ fn edits(
         .iter()
         .enumerate()
         .map(|(i, f)| {
-            let r = match measured.get(i) {
-                Some(Some(Ok(m))) => Ok(Edit::ReplayGain {
-                    track: Some(m.values().texts()),
-                    album: f
-                        .group
-                        .and_then(|g| album_values.get(&g))
-                        .map(|v| v.texts()),
-                }),
+            let track = match measured.get(i) {
+                Some(Some(Ok(m))) => Ok(m.values()),
                 Some(Some(Err(e))) => Err(e.clone()),
                 _ => Err(crate::t!("error.not_measured").into()),
             };
-            (f.path.clone(), r)
+            let album = match &track {
+                Ok(_) => f.group.and_then(|g| album_values.get(&g)).copied(),
+                Err(_) => None,
+            };
+            RgResult {
+                path: f.path.clone(),
+                track,
+                album,
+            }
         })
         .collect()
 }

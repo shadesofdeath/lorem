@@ -147,6 +147,8 @@ pub enum Cmd {
     TreeQuickTag(u8),
     /// Edit › Quick tags › Edit quick tags…: Preferences › Tagging.
     EditQuickTags,
+    /// Library › Tagging › Analyze BPM and key… (Faz 44).
+    AnalyzeBpmKey,
     /// Properties › Tools › Capitalize (not bindable: it acts on the window's fields).
     Capitalize,
     /// Equalizer window › preset list: preset N of the window's list (not bindable).
@@ -405,6 +407,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::AutoTrackNumber, "library.auto_track_number"),
     (Cmd::FormatFromFileName, "library.format_from_file_name"),
     (Cmd::BulkTagEditor, "library.bulk_tag_editor"),
+    (Cmd::AnalyzeBpmKey, "library.analyze_bpm_key"),
     (Cmd::LyricsSearch, "library.lyrics_search"),
     (Cmd::LyricsSaveLrc, "library.lyrics_save"),
     (Cmd::LyricsEmbed, "library.lyrics_embed"),

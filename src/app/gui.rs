@@ -3,12 +3,14 @@
 
 use super::args::{Args, Command};
 use super::artwork::{ArtEvent, ArtLoader, Reach, APP_ART};
+use super::bpmscan::{BpmEvent, BpmFile, BpmScan, APP_BPMSCAN};
 use super::bulk_mb::APP_BULK_TAGS;
 use super::commands::Cmd;
 use super::config_watch::APP_CONFIG;
 use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
 use super::converter::APP_CONVERT;
 use super::dialogs::about::AboutDialog;
+use super::dialogs::analysis::{AnalysisDialog, Kind as AnalysisKind, Outcome};
 use super::dialogs::autoplaylist::AutoplaylistDialog;
 use super::dialogs::bulk_tags::BulkTagsDialog;
 use super::dialogs::column::CustomColumnDialog;
@@ -404,8 +406,12 @@ pub struct Gui {
     search_target: Option<crate::lyrics::resolve::Query>,
     editor_target: Option<crate::lyrics::resolve::Query>,
     lyrics_seq: u64,
-    /// Running ReplayGain scan (§8.1).
+    /// Running ReplayGain scan (§8.1) and its results window (Faz 46).
     rgscan: Option<RgScan>,
+    rg_dlg: Option<AnalysisDialog>,
+    /// The analysis results window (Faz 44) and its BPM and key job.
+    analysis_dlg: Option<AnalysisDialog>,
+    bpmscan: Option<BpmScan>,
     /// Output devices (Playback › Output device), their notifications and the
     /// default device they last named (§8.1).
     devices: Vec<DeviceInfo>,
@@ -446,6 +452,10 @@ enum DialogKind {
     Convert,
     /// The health center (Faz 23).
     Health,
+    /// The analysis results window (Faz 44).
+    Analysis,
+    /// The ReplayGain results window (Faz 46).
+    RgResults,
     /// The Organize files window (Faz 22).
     Organize,
     /// The listening statistics window (Faz 29).
@@ -1283,20 +1293,25 @@ impl Gui {
     fn start_rg_scan(&mut self, albums: bool) {
         if self.rgscan.as_ref().is_some_and(|s| !s.finished()) {
             self.ctl.message(t!("main.rg_running"));
+            if let Some(w) = &self.rg_dlg {
+                w.activate();
+            }
             self.apply();
             return;
         }
-        let tracks = self.ctl.tag_selection();
-        let tracks: Vec<&crate::library::track::TrackInfo> = tracks
-            .iter()
-            .map(|t| t.as_ref())
+        let tracks: Vec<Arc<crate::library::track::TrackInfo>> = self
+            .ctl
+            .tag_selection()
+            .into_iter()
             .filter(|t| crate::app::controller::taggable(t))
             .collect();
         if tracks.is_empty() {
             return;
         }
         let groups = if albums {
-            super::rgscan::album_groups(&tracks)
+            let refs: Vec<&crate::library::track::TrackInfo> =
+                tracks.iter().map(|t| t.as_ref()).collect();
+            super::rgscan::album_groups(&refs)
         } else {
             vec![None; tracks.len()]
         };
@@ -1310,8 +1325,92 @@ impl Gui {
                 group,
             })
             .collect();
-        let poster = (!self.closing).then(|| self.main.poster());
-        self.rgscan = Some(RgScan::start(files, poster));
+        // Faz 46: the results window opens; tags are written from there.
+        if let Some(w) = self.rg_dlg.take() {
+            w.win().destroy();
+        }
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let kind = AnalysisKind::Loudness { albums };
+        let true_peak = self.settings.playback.rg_true_peak_tags;
+        self.rg_dlg = AnalysisDialog::open(self.main, &env, kind, tracks, true_peak);
+        if self.rg_dlg.is_some() {
+            let poster = (!self.closing).then(|| self.main.poster());
+            self.rgscan = Some(RgScan::start(files, poster));
+        }
+    }
+
+    /// Library › Tagging › Analyze BPM and key… for the selection (Faz 44): the
+    /// results window opens and fills in; tags are written only from there.
+    fn start_bpm_scan(&mut self) {
+        if let Some(w) = self.analysis_dlg.as_ref().filter(|w| w.running()) {
+            self.ctl.message(t!("dialog.analysis.already_running"));
+            w.activate();
+            self.apply();
+            return;
+        }
+        let tracks: Vec<Arc<crate::library::track::TrackInfo>> = self
+            .ctl
+            .tag_selection()
+            .into_iter()
+            .filter(|t| crate::app::controller::taggable(t))
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
+        if let Some(w) = self.analysis_dlg.take() {
+            w.win().destroy();
+        }
+        let files = tracks
+            .iter()
+            .map(|t| BpmFile {
+                path: t.path.clone(),
+                start_ms: 0,
+                end_ms: None,
+            })
+            .collect();
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        self.analysis_dlg =
+            AnalysisDialog::open(self.main, &env, AnalysisKind::BpmKey, tracks, false);
+        if self.analysis_dlg.is_some() {
+            let poster = (!self.closing).then(|| self.main.poster());
+            self.bpmscan = Some(BpmScan::start(files, poster));
+        }
+    }
+
+    /// Progress and results of the BPM and key analysis.
+    fn bpm_events(&mut self) {
+        let events = match &self.bpmscan {
+            Some(s) => s.take(),
+            None => return,
+        };
+        for e in events {
+            match e {
+                BpmEvent::Progress { done, total, last } => {
+                    let text = (done < total)
+                        .then(|| t!("dialog.analysis.status", done = done, total = total));
+                    self.ctl.set_progress(text);
+                    if let Some(w) = self.analysis_dlg.as_mut() {
+                        w.progress(done, last.map(|(i, r)| (i, r.map(Outcome::Bpm))));
+                    }
+                }
+                BpmEvent::Done { results } => {
+                    self.ctl.set_progress(None);
+                    self.bpmscan = None;
+                    if let Some(w) = self.analysis_dlg.as_mut() {
+                        w.finish(results.into_iter().map(|r| r.map(Outcome::Bpm)).collect());
+                    }
+                }
+            }
+        }
+        self.apply();
     }
 
     /// Progress and results of the ReplayGain scan.
@@ -1322,34 +1421,66 @@ impl Gui {
         };
         for e in events {
             match e {
-                RgEvent::Progress { done, total } => {
+                RgEvent::Progress { done, total, last } => {
                     let text = (done < total).then(|| format!("ReplayGain: {done} / {total}"));
                     self.ctl.set_progress(text);
+                    if let Some(w) = self.rg_dlg.as_mut() {
+                        let last = last.map(|(i, r)| {
+                            (i, r.map(|track| Outcome::Loudness { track, album: None }))
+                        });
+                        w.progress(done, last);
+                    }
                 }
                 RgEvent::Done { results } => {
                     self.ctl.set_progress(None);
-                    let mut batch = Vec::new();
-                    let mut skipped: Vec<(String, String)> = Vec::new();
-                    for (path, r) in results {
-                        match r {
-                            Ok(edit) => batch.push((path, vec![edit])),
-                            Err(e) => skipped.push((path, e)),
-                        }
+                    self.store_loudness(&results);
+                    if let Some(w) = self.rg_dlg.as_mut() {
+                        let outcomes = results
+                            .into_iter()
+                            .map(|r| {
+                                let album = r.album;
+                                r.track.map(|track| Outcome::Loudness { track, album })
+                            })
+                            .collect();
+                        w.finish(outcomes);
                     }
-                    if let Some((path, reason)) = skipped.first() {
-                        let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
-                        let text = t!("main.rg_skipped", name = name, reason = reason);
-                        let text = match skipped.len() {
-                            1 => text,
-                            n => t!("tags.and_more", text = text, count = n - 1),
-                        };
-                        self.ctl.message(text);
-                    }
-                    self.ctl.write_tags(batch);
                 }
             }
         }
         self.apply();
+    }
+
+    /// Faz 46: the measured true peak and loudness range go to the library and the
+    /// store at once (they are measurements, not tags); a track scan keeps the
+    /// album values of an earlier album scan.
+    fn store_loudness(&mut self, results: &[super::rgscan::RgResult]) {
+        use crate::library::db::Loudness;
+        let Some(w) = &self.rg_dlg else {
+            return;
+        };
+        let db = |v: f64| Some(v as f32);
+        let items: Vec<(String, u32, Loudness)> = w
+            .tracks()
+            .iter()
+            .zip(results)
+            .filter_map(|(t, r)| {
+                let track = r.track.as_ref().ok()?;
+                let old = Loudness::of(t);
+                let l = Loudness {
+                    true_peak: db(track.true_peak_db()),
+                    lra: db(track.lra),
+                    album_true_peak: r
+                        .album
+                        .map_or(old.album_true_peak, |a| db(a.true_peak_db())),
+                    album_lra: r.album.map_or(old.album_lra, |a| db(a.lra)),
+                };
+                Some((t.path.clone(), t.subsong, l))
+            })
+            .collect();
+        self.ctl.apply_loudness(&items);
+        if let Some(lib) = &self.library {
+            lib.set_loudness(items);
+        }
     }
 
     /// Answers of the radio service (README §14.2).
@@ -1543,6 +1674,12 @@ impl Gui {
             w.retheme(&env);
         }
         if let Some(w) = self.health_dlg.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.analysis_dlg.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.rg_dlg.as_mut() {
             w.retheme(&env);
         }
         if let Some(w) = self.organize_dlg.as_mut() {
@@ -2005,6 +2142,7 @@ impl Gui {
             Cmd::Properties => self.open_properties(),
             Cmd::Convert => self.open_convert(),
             Cmd::HealthCenter => self.open_health(),
+            Cmd::AnalyzeBpmKey => self.start_bpm_scan(),
             Cmd::ListeningStats => self.open_stats(),
             Cmd::Organize => {
                 let tracks = self
@@ -3779,6 +3917,10 @@ impl Gui {
             Some(DialogKind::Convert)
         } else if self.health_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Health)
+        } else if self.analysis_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Analysis)
+        } else if self.rg_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::RgResults)
         } else if self.organize_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Organize)
         } else if self.stats_dlg.as_ref().is_some_and(|w| w.win() == id) {
@@ -3931,6 +4073,20 @@ impl Gui {
                 DialogKind::Convert => self.convert_dlg = None,
                 // Dropping the window stops a running file check.
                 DialogKind::Health => self.health_dlg = None,
+                // Closing the results discards them and stops the analysis.
+                DialogKind::Analysis => {
+                    self.analysis_dlg = None;
+                    if self.bpmscan.take().is_some() {
+                        self.ctl.set_progress(None);
+                    }
+                }
+                // Closing the results stops a running scan.
+                DialogKind::RgResults => {
+                    self.rg_dlg = None;
+                    if self.rgscan.take().is_some_and(|s| !s.finished()) {
+                        self.ctl.set_progress(None);
+                    }
+                }
                 // Dropping the window stops its worker thread.
                 DialogKind::Stats => self.stats_dlg = None,
                 // Dropping the window stops a run (its journal keeps the result
@@ -4014,6 +4170,14 @@ impl Gui {
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Health => self
                 .health_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Analysis => self
+                .analysis_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::RgResults => self
+                .rg_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Organize => self
@@ -4264,6 +4428,28 @@ impl Gui {
             }
             Action::WriteTags(batch) => self.ctl.write_tags(batch),
             Action::StoreExternal(items) => self.ctl.unwritable(items),
+            Action::AnalysisStop => {
+                if self.rg_dlg.as_ref().is_some_and(|w| w.win() == from) {
+                    if self.rgscan.take().is_some() {
+                        self.ctl.set_progress(None);
+                    }
+                    if let Some(w) = self.rg_dlg.as_mut() {
+                        w.stopped();
+                    }
+                } else {
+                    if self.bpmscan.take().is_some() {
+                        self.ctl.set_progress(None);
+                    }
+                    if let Some(w) = self.analysis_dlg.as_mut() {
+                        w.stopped();
+                    }
+                }
+            }
+            Action::RgTruePeakTags(on) => {
+                self.settings.playback.rg_true_peak_tags = on;
+                self.settings_dirty = true;
+                self.save_settings();
+            }
             Action::OpenFormat(paths) => {
                 if let Some(w) = self.format.take() {
                     w.win().destroy();
@@ -4837,6 +5023,12 @@ impl Gui {
                 Some(0)
             }
             Event::App {
+                msg: APP_BPMSCAN, ..
+            } => {
+                self.bpm_events();
+                Some(0)
+            }
+            Event::App {
                 msg: APP_DEVICE, ..
             } => {
                 self.device_events();
@@ -5090,6 +5282,8 @@ impl Gui {
                     self.peq_dlg.as_ref().map(|w| w.win()),
                     self.dsp_dlg.as_ref().map(|w| w.win()),
                     self.health_dlg.as_ref().map(|w| w.win()),
+                    self.analysis_dlg.as_ref().map(|w| w.win()),
+                    self.rg_dlg.as_ref().map(|w| w.win()),
                     self.organize_dlg.as_ref().map(|w| w.win()),
                     self.stats_dlg.as_ref().map(|w| w.win()),
                     self.bulk_dlg.as_ref().map(|w| w.win()),
@@ -5338,6 +5532,9 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         editor_target: None,
         lyrics_seq: 0,
         rgscan: None,
+        rg_dlg: None,
+        analysis_dlg: None,
+        bpmscan: None,
         devices: Vec::new(),
         asio: Vec::new(),
         device_watch: None,

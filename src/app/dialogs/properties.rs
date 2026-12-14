@@ -180,6 +180,21 @@ fn detail_rows(tracks: &[Arc<TrackInfo>]) -> Vec<PropRow> {
         t!("dialog.properties.album_peak"),
         same(&|t| peak(t.rg_album_peak)),
     ));
+    // Faz 46: what the scan measured beyond the tags, only where it did.
+    let loudness = [
+        (t!("dialog.properties.true_peak"), "true_peak"),
+        (t!("dialog.properties.lra"), "lra"),
+        (t!("dialog.properties.album_true_peak"), "album_true_peak"),
+        (t!("dialog.properties.album_lra"), "album_lra"),
+    ];
+    for (label, field) in loudness {
+        if refs.iter().any(|t| t.field(field).is_some()) {
+            out.push(PropRow::Field(
+                label,
+                same(&|t| t.field(field).unwrap_or_default()),
+            ));
+        }
+    }
     out
 }
 

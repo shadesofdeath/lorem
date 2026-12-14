@@ -4,6 +4,7 @@ pub mod albums;
 pub mod db;
 pub mod external;
 pub mod facets;
+pub mod musickey;
 pub mod naming;
 pub mod organize;
 pub mod query;

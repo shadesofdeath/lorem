@@ -155,6 +155,12 @@ impl Gui {
                     self.ctl
                         .set_when_unwritable(self.settings.tagging.when_unwritable);
                 }
+                // The controller repaints the lists; the analysis results too.
+                Reapply::KeyNotation => {
+                    if let Some(w) = &self.analysis_dlg {
+                        w.win().invalidate();
+                    }
+                }
                 // The controller took these.
                 Reapply::Theme
                 | Reapply::Layout

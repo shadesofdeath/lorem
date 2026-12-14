@@ -15,6 +15,7 @@ use crate::ui::tokens::Tokens;
 use crate::ui::widgets::controls::{self, ButtonLook};
 
 pub mod about;
+pub mod analysis;
 pub mod autoplaylist;
 pub mod bulk_tags;
 pub mod column;
@@ -100,11 +101,18 @@ pub enum Action {
     RemoveFolder(String),
     Rescan,
     SetWatch(bool),
-    /// Write tag edits (Properties OK / Apply, Format from file name).
+    /// Write tag edits (Properties OK / Apply, Format from file name, the
+    /// analysis results).
     WriteTags(crate::app::tagger::Batch),
     /// Tag edits of tracks that cannot be tagged, for the library to keep
     /// (Properties, Faz 47): (path, subsong, edits).
     StoreExternal(Vec<crate::app::controller::Unwritable>),
+    /// Analysis results › Stop: end the running analysis (Faz 44); the window
+    /// keeps what is done (`AnalysisDialog::stopped`).
+    AnalysisStop,
+    /// ReplayGain results › "Use true peak for peak tags" toggled (Faz 46): kept
+    /// as `playback.rg_true_peak_tags`.
+    RgTruePeakTags(bool),
     /// Properties › Tools › Format from file name…: open the pattern dialog for
     /// the window's files.
     OpenFormat(Vec<String>),

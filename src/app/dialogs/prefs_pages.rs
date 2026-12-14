@@ -12,9 +12,9 @@ use super::prefs_form::{text, AppInfo, Choices, Row, Slider, TextBox, CHECK_INDE
 use super::{PrefsCmd, PrefsValues};
 use crate::audio::asio::Mode as AsioMode;
 use crate::config::settings::{
-    limits, DsdMode, IntroScan, Language, Layout, LyricsAlign, LyricsFont, OutputSettings,
-    QuickMode, QuickTag, Render, ReplayGainMode, Theme, TreeView, VisRefresh, WhenUnwritable,
-    QUICK_TAGS_MAX,
+    limits, DsdMode, IntroScan, KeyNotation, Language, Layout, LyricsAlign, LyricsFont,
+    OutputSettings, QuickMode, QuickTag, Render, ReplayGainMode, Theme, TreeView, VisRefresh,
+    WhenUnwritable, QUICK_TAGS_MAX,
 };
 use crate::i18n::{self, Lang};
 use crate::library::track::TrackInfo;
@@ -79,6 +79,12 @@ const TREE_VIEWS: &[&str] = &[
     "prefs.display.view_genre_artist_album",
     "prefs.display.view_year_album",
     "prefs.display.view_folder",
+];
+/// Faz 44: `display.key_notation`, in [`KeyNotation::ALL`] order.
+const KEY_NOTATIONS: &[&str] = &[
+    "prefs.display.key_standard",
+    "prefs.display.key_camelot",
+    "prefs.display.key_openkey",
 ];
 const RG_MODES: &[&str] = &[
     "prefs.playback.off",
@@ -353,6 +359,15 @@ pub fn display() -> Vec<Row> {
             |v, _| index_of(TreeView::ALL, &v.settings.display.tree_view),
             |v, _, i| {
                 v.settings.display.tree_view = pick(TreeView::ALL, i, v.settings.display.tree_view)
+            },
+        ),
+        Row::combo(
+            "prefs.display.key_notation",
+            KEY_NOTATIONS,
+            |v, _| index_of(KeyNotation::ALL, &v.settings.display.key_notation),
+            |v, _, i| {
+                v.settings.display.key_notation =
+                    pick(KeyNotation::ALL, i, v.settings.display.key_notation)
             },
         ),
         Row::title("vis.prefs_title"),

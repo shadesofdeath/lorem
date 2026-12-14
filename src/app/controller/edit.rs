@@ -258,6 +258,38 @@ impl Controller {
         self.m.active
     }
 
+    /// The ReplayGain scan's true peak and loudness range (Faz 46) for the tracks
+    /// of the store at (path, subsong).
+    pub fn apply_loudness(&mut self, items: &[(String, u32, crate::library::db::Loudness)]) {
+        let playing = self.m.now.as_ref().map(|n| n.track);
+        let mut changed = false;
+        for (path, subsong, l) in items {
+            let Some(id) = self.m.store.find(path, *subsong) else {
+                continue;
+            };
+            let Some(old) = self.m.store.get(id) else {
+                continue;
+            };
+            if crate::library::db::Loudness::of(old) == *l {
+                continue;
+            }
+            let mut t = crate::library::track::TrackInfo::clone(old);
+            l.apply(&mut t);
+            self.m.store.upsert(t);
+            if Some(id) == playing {
+                if let (Some(n), Some(info)) = (self.m.now.as_mut(), self.m.store.get(id)) {
+                    n.info = info.clone();
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            self.u.invalidate_lists();
+            self.dirty(self.f.rows);
+            self.dirty_props();
+        }
+    }
+
     /// Fresh tags replace the stub information of tracks already shown.
     pub(super) fn refresh_tracks(&mut self, tracks: Vec<crate::library::track::TrackInfo>) {
         if tracks.is_empty() {
@@ -281,6 +313,12 @@ impl Controller {
                 t.rating = old.rating;
                 t.play_count = old.play_count;
                 t.last_played = old.last_played;
+                // Faz 46: not in the tags; the scan's values stay (unless the
+                // library's record brings them).
+                use crate::library::db::Loudness;
+                if Loudness::of(&t) == Loudness::default() {
+                    Loudness::of(old).apply(&mut t);
+                }
             }
             let id = self.m.store.upsert(t);
             if Some(id) == playing {

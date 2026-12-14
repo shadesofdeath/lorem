@@ -125,6 +125,9 @@ enum WriteCmd {
     /// The ratings, statistics and listening history of the library database
     /// at this path (a backup's, Faz 37) merged in; the file is removed after.
     MergeUserData(PathBuf),
+    /// What the ReplayGain scan measured beyond the tags, by (path, subsong)
+    /// (Faz 46).
+    SetLoudness(Vec<(String, u32, crate::library::db::Loudness)>),
     /// Fresh information of files whose tags were written.
     Tagged(Vec<TrackInfo>),
     /// External tags to keep (Faz 47).
@@ -529,6 +532,14 @@ impl Library {
     pub fn record_listen(&self, listen: crate::library::db::Listen) {
         self.stats_sent.fetch_add(1, Ordering::AcqRel);
         let _ = self.write.send(WriteCmd::RecordListen(listen));
+    }
+
+    /// Stores the true peak and loudness range the ReplayGain scan measured
+    /// (Faz 46); files the library does not have are left out.
+    pub fn set_loudness(&self, items: Vec<(String, u32, crate::library::db::Loudness)>) {
+        if !items.is_empty() {
+            let _ = self.write.send(WriteCmd::SetLoudness(items));
+        }
     }
 
     pub fn set_rating(&self, keys: Vec<String>, rating: u8) {
@@ -1044,6 +1055,13 @@ fn writer(
                     }
                 }
                 stats_done.fetch_add(1, Ordering::AcqRel);
+            }
+            WriteCmd::SetLoudness(items) => {
+                for (path, subsong, l) in &items {
+                    if let Err(e) = db.set_loudness(path, *subsong, l) {
+                        crate::log_error!("loudness: {e}");
+                    }
+                }
             }
             WriteCmd::ImportTagStats(items) => {
                 let report = import_tag_stats(&db, &items);

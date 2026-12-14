@@ -16,6 +16,11 @@ pub struct TrackInfo {
     /// version 5 on).
     pub composer: String,
     pub comment: String,
+    /// Tempo from the `BPM` tag (Faz 44); the analysis gives 0.1 BPM steps.
+    pub bpm: Option<f32>,
+    /// Musical key (`INITIALKEY` / `TKEY`, Faz 44): the standard short form (`Am`)
+    /// of a value that is a key, else the tag's text.
+    pub key: String,
     pub track_no: u32,
     pub track_total: u32,
     pub disc_no: u32,
@@ -36,6 +41,12 @@ pub struct TrackInfo {
     pub rg_track_peak: Option<f32>,
     pub rg_album_gain: Option<f32>,
     pub rg_album_peak: Option<f32>,
+    /// True peak (dBTP) and loudness range (LU) of the track and its album from the
+    /// last ReplayGain scan (Faz 46). Not tags: the library keeps them.
+    pub true_peak: Option<f32>,
+    pub lra: Option<f32>,
+    pub album_true_peak: Option<f32>,
+    pub album_lra: Option<f32>,
     pub rating: u8,
     pub play_count: u32,
     /// Times the listener moved on early (Faz 29).
@@ -159,12 +170,40 @@ impl TrackInfo {
             "rating" => n(self.rating as u32),
             "playcount" => Some(self.play_count.to_string()),
             "skipcount" => Some(self.skip_count.to_string()),
+            // Faz 44: rounded unless asked otherwise; keys in the chosen notation.
+            "bpm" => self
+                .bpm
+                .map(|b| crate::audio::bpmkey::format_bpm(f64::from(b))),
+            "bpm_exact" => self
+                .bpm
+                .map(|b| crate::audio::bpmkey::format_bpm_exact(f64::from(b))),
+            "key" | "initialkey" => s(&self.key).map(|k| crate::library::musickey::shown(&k)),
+            "key_camelot" => crate::library::musickey::Key::parse(&self.key).map(|k| k.camelot()),
+            "key_openkey" => crate::library::musickey::Key::parse(&self.key).map(|k| k.open_key()),
+            // Faz 46: `+0.48 dBTP`, `6.4 LU`.
+            "true_peak" | "true peak" => self.true_peak.map(dbtp),
+            "album_true_peak" | "album true peak" => self.album_true_peak.map(dbtp),
+            "lra" => self.lra.map(lu),
+            "album_lra" | "album lra" => self.album_lra.map(lu),
             _ => None,
         }
+    }
+
+    /// The tempo as shown (whole BPM), for comparisons.
+    pub fn bpm_shown(&self) -> Option<i64> {
+        self.bpm.map(|b| f64::from(b).round() as i64)
     }
 }
 
 pub use crate::util::text::format_duration;
+
+fn dbtp(db: f32) -> String {
+    crate::audio::replaygain::format_dbtp(f64::from(db))
+}
+
+fn lu(lu: f32) -> String {
+    crate::audio::replaygain::format_lra(f64::from(lu))
+}
 
 /// A name [`TrackInfo::field`] knows, resolved once. Group headers compare
 /// neighbouring tracks by the fields their format uses and format only where those
@@ -195,6 +234,8 @@ pub enum FieldId {
     Rating,
     PlayCount,
     SkipCount,
+    Bpm,
+    Key,
     /// Any other name, compared through [`TrackInfo::field`] itself.
     Other(String),
 }
@@ -227,6 +268,8 @@ impl FieldId {
             "rating" => FieldId::Rating,
             "playcount" => FieldId::PlayCount,
             "skipcount" => FieldId::SkipCount,
+            "bpm" => FieldId::Bpm,
+            "key" | "initialkey" => FieldId::Key,
             other => FieldId::Other(other.to_string()),
         }
     }
@@ -260,6 +303,8 @@ impl FieldId {
             FieldId::Rating => a.rating == b.rating,
             FieldId::PlayCount => a.play_count == b.play_count,
             FieldId::SkipCount => a.skip_count == b.skip_count,
+            FieldId::Bpm => a.bpm_shown() == b.bpm_shown(),
+            FieldId::Key => a.key == b.key,
             FieldId::Other(name) => a.field(name) == b.field(name),
         }
     }
@@ -328,6 +373,8 @@ mod tests {
             "rating",
             "playcount",
             "composer",
+            "bpm",
+            "key",
             "",
         ];
         let base = TrackInfo {
@@ -384,6 +431,16 @@ mod tests {
                 ..base.clone()
             },
             TrackInfo {
+                bpm: Some(127.6),
+                key: "Am".into(),
+                ..base.clone()
+            },
+            TrackInfo {
+                bpm: Some(128.4),
+                key: "8A?".into(),
+                ..base.clone()
+            },
+            TrackInfo {
                 duration_ms: 62_000,
                 ..base.clone()
             },
@@ -423,9 +480,34 @@ mod tests {
         assert_eq!(FieldId::of("composer"), FieldId::Composer);
         assert_eq!(FieldId::of("conductor"), FieldId::Other("conductor".into()));
         assert_eq!(
-            variants[12].field("composer").as_deref(),
+            variants[14].field("composer").as_deref(),
             Some("Bach; Handel")
         );
         assert_eq!(base.field("composer"), None);
+        assert_eq!(variants[8].field("bpm").as_deref(), Some("128"));
+        assert_eq!(variants[8].field("bpm_exact").as_deref(), Some("127.6"));
+        assert_eq!(variants[8].field("key_camelot").as_deref(), Some("8A"));
+        assert_eq!(variants[8].field("key_openkey").as_deref(), Some("1m"));
+        assert_eq!(variants[9].field("key").as_deref(), Some("8A?"));
+        assert_eq!(variants[9].field("key_camelot"), None);
+        assert_eq!(base.field("bpm"), None);
+    }
+
+    /// Faz 46: true peak and loudness range as the columns and formats show them.
+    #[test]
+    fn loudness_fields() {
+        let t = TrackInfo {
+            true_peak: Some(0.483),
+            lra: Some(6.43),
+            album_true_peak: Some(-1.2),
+            album_lra: Some(9.0),
+            ..Default::default()
+        };
+        assert_eq!(t.field("true_peak").as_deref(), Some("+0.48 dBTP"));
+        assert_eq!(t.field("true peak").as_deref(), Some("+0.48 dBTP"));
+        assert_eq!(t.field("lra").as_deref(), Some("6.4 LU"));
+        assert_eq!(t.field("album_true_peak").as_deref(), Some("-1.20 dBTP"));
+        assert_eq!(t.field("album lra").as_deref(), Some("9.0 LU"));
+        assert_eq!(TrackInfo::default().field("lra"), None);
     }
 }

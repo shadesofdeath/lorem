@@ -515,6 +515,8 @@ fn tagging_menu(e: &MenuEnv, enabled: bool) -> Menu {
         .enabled(enabled),
         e.item(tx("menu.tagging.bulk_tag_editor"), Cmd::BulkTagEditor)
             .enabled(enabled),
+        e.item(tx("menu.tagging.analyze_bpm_key"), Cmd::AnalyzeBpmKey)
+            .enabled(enabled),
         Item::sep(),
         e.item(tx("menu.tagging.import_stats"), Cmd::ImportTagStats)
             .enabled(enabled),

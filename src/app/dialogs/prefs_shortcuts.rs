@@ -350,6 +350,10 @@ const NAMES: &[(&str, &[&str])] = &[
         &[LIBRARY, TAGGING, "menu.tagging.bulk_tag_editor"],
     ),
     (
+        "library.analyze_bpm_key",
+        &[LIBRARY, TAGGING, "menu.tagging.analyze_bpm_key"],
+    ),
+    (
         "library.import_tag_stats",
         &[LIBRARY, TAGGING, "menu.tagging.import_stats"],
     ),

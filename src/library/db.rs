@@ -52,12 +52,13 @@ pub use history::{Listen, Outcome, SkipStats, HISTORY_MAX};
 pub use scrobble_queue::QueuedScrobble;
 
 /// Schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 5;
+pub const SCHEMA_VERSION: i32 = 6;
 
 /// What a row's tag reading covers (`tracks.tags_version`): rows written with an
 /// older value are read again by the next scan (see [`RowState::stale_tags`]).
 /// 1: composer (schema version 5); rows from before have 0.
-pub const TAGS_VERSION: i64 = 1;
+/// 2: tempo and musical key (schema version 6, Faz 44).
+pub const TAGS_VERSION: i64 = 2;
 
 /// How long a statement waits for another connection's write transaction.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -74,7 +75,9 @@ type Migration = fn(&Transaction<'_>, bool) -> rusqlite::Result<()>;
 
 /// `MIGRATIONS[n]` upgrades version `n` to `n + 1`. Append new steps; never change a
 /// shipped one.
-const MIGRATIONS: &[Migration] = &[migrate_v1, migrate_v2, migrate_v3, migrate_v4, migrate_v5];
+const MIGRATIONS: &[Migration] = &[
+    migrate_v1, migrate_v2, migrate_v3, migrate_v4, migrate_v5, migrate_v6,
+];
 
 const _: () = assert!(MIGRATIONS.len() == SCHEMA_VERSION as usize);
 
@@ -143,15 +146,15 @@ END;
 /// `?1`–`?35`: path, subsong, size, mtime, added, duration, codec, bitrate, samplerate,
 /// channels, bits, lossless, title, artist, album artist, album, date, year, genre,
 /// track, tracks, disc, discs, comment, four ReplayGain values, art, lyrics, library,
-/// region start and end, composer and the tags version.
+/// region start and end, composer, the tags version, tempo and key.
 const UPSERT_SQL: &str = "
 INSERT INTO tracks(path, subsong, size, mtime, added, duration_ms, codec, bitrate, samplerate,
   channels, bits, lossless, title, artist, album_artist, album, date, year, genre, track_no,
   track_total, disc_no, disc_total, comment, rg_track_gain, rg_track_peak, rg_album_gain,
   rg_album_peak, has_art, has_lyrics, in_library, missing, start_ms, end_ms, composer,
-  tags_version)
+  tags_version, bpm, initial_key)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-  ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, 0, ?32, ?33, ?34, ?35)
+  ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, 0, ?32, ?33, ?34, ?35, ?36, ?37)
 ON CONFLICT(path, subsong) DO UPDATE SET
   size = excluded.size, mtime = excluded.mtime, added = COALESCE(NULLIF(added, 0), excluded.added),
   duration_ms = excluded.duration_ms, codec = excluded.codec, bitrate = excluded.bitrate,
@@ -166,7 +169,8 @@ ON CONFLICT(path, subsong) DO UPDATE SET
   has_art = excluded.has_art, has_lyrics = excluded.has_lyrics,
   in_library = MAX(in_library, excluded.in_library), missing = 0,
   start_ms = excluded.start_ms, end_ms = excluded.end_ms, composer = excluded.composer,
-  tags_version = excluded.tags_version
+  tags_version = excluded.tags_version, bpm = excluded.bpm,
+  initial_key = excluded.initial_key
 RETURNING id";
 
 /// Columns read by [`track_from_row`], over the aliases of [`FROM_TRACKS`].
@@ -175,7 +179,8 @@ const TRACK_COLUMNS: &str = "t.id, t.path, t.subsong, t.size, t.mtime, t.added, 
      t.album_artist, t.album, t.date, t.genre, t.track_no, t.track_total, t.disc_no, \
      t.disc_total, t.comment, t.rg_track_gain, t.rg_track_peak, t.rg_album_gain, \
      t.rg_album_peak, t.has_art, t.has_lyrics, s.play_count, s.last_played, s.rating, \
-     t.start_ms, t.end_ms, s.skip_count, t.composer";
+     t.start_ms, t.end_ms, s.skip_count, t.composer, t.bpm, t.initial_key, t.true_peak, \
+     t.lra, t.album_true_peak, t.album_lra";
 
 /// The statement shape [`query::compile`] targets (see also [`search_sql`]).
 const FROM_TRACKS: &str = "FROM tracks t LEFT JOIN stats s ON s.key = t.path || '#' || t.subsong";
@@ -1083,6 +1088,29 @@ impl Db {
         tx.commit().db()
     }
 
+    /// Stores the true peak (dBTP) and loudness range (LU) of a track and its album
+    /// measured by the ReplayGain scan (Faz 46); `None` clears a value. Only rows
+    /// the library has; returns whether one changed.
+    pub fn set_loudness(&self, path: &str, subsong: u32, l: &Loudness) -> Result<bool, String> {
+        let n = self
+            .conn
+            .prepare_cached(
+                "UPDATE tracks SET true_peak = ?3, lra = ?4, album_true_peak = ?5,
+                 album_lra = ?6 WHERE path = ?1 AND subsong = ?2",
+            )
+            .db()?
+            .execute(params![
+                path,
+                subsong,
+                l.true_peak.map(f64::from),
+                l.lra.map(f64::from),
+                l.album_true_peak.map(f64::from),
+                l.album_lra.map(f64::from)
+            ])
+            .db()?;
+        Ok(n > 0)
+    }
+
     /// Sets the rating (clamped to 5); 0 clears it.
     pub fn set_rating(&self, key: &str, rating: u8) -> Result<(), String> {
         let key = self.canonical_key(key)?.unwrap_or_else(|| key.to_owned());
@@ -1766,6 +1794,52 @@ fn migrate_v5(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
     )
 }
 
+/// Version 6 (Faz 44): `bpm` (the `BPM` tag, 0.1 steps) and `initial_key` (the
+/// standard short form, `Am`). Rows from before read as stale ([`TAGS_VERSION`] 2),
+/// so the next scan reads their tags again and fills both. Faz 46: `true_peak`
+/// (dBTP), `lra` (LU) and their album values from the ReplayGain scan; no tag holds
+/// them, so the upsert of a tag reading leaves them alone ([`Db::set_loudness`]).
+fn migrate_v6(tx: &Transaction<'_>, _fts: bool) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE tracks ADD COLUMN bpm REAL;
+         ALTER TABLE tracks ADD COLUMN initial_key TEXT;
+         ALTER TABLE tracks ADD COLUMN true_peak REAL;
+         ALTER TABLE tracks ADD COLUMN lra REAL;
+         ALTER TABLE tracks ADD COLUMN album_true_peak REAL;
+         ALTER TABLE tracks ADD COLUMN album_lra REAL;",
+    )
+}
+
+/// What the ReplayGain scan measured beyond the tags (Faz 46): true peak in dBTP,
+/// loudness range in LU, of the track and of its album.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Loudness {
+    pub true_peak: Option<f32>,
+    pub lra: Option<f32>,
+    pub album_true_peak: Option<f32>,
+    pub album_lra: Option<f32>,
+}
+
+impl Loudness {
+    /// The values of `t`.
+    pub fn of(t: &TrackInfo) -> Loudness {
+        Loudness {
+            true_peak: t.true_peak,
+            lra: t.lra,
+            album_true_peak: t.album_true_peak,
+            album_lra: t.album_lra,
+        }
+    }
+
+    /// Puts the values into `t`.
+    pub fn apply(&self, t: &mut TrackInfo) {
+        t.true_peak = self.true_peak;
+        t.lra = self.lra;
+        t.album_true_peak = self.album_true_peak;
+        t.album_lra = self.album_lra;
+    }
+}
+
 fn text_or_null(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
 }
@@ -1858,6 +1932,8 @@ fn upsert_all(
                 t.end_ms.map(to_i64),
                 text_or_null(&t.composer),
                 TAGS_VERSION,
+                t.bpm.map(f64::from),
+                text_or_null(&t.key),
             ],
             |r| r.get(0),
         )?;
@@ -2896,6 +2972,12 @@ fn track_from_row(r: &Row<'_>) -> rusqlite::Result<(i64, TrackInfo)> {
         end_ms: r.get::<_, Option<i64>>(34)?.map(|v| v.max(0) as u64),
         skip_count: to_u32(int(35)?),
         composer: text(36)?,
+        bpm: real(37)?,
+        key: text(38)?,
+        true_peak: real(39)?,
+        lra: real(40)?,
+        album_true_peak: real(41)?,
+        album_lra: real(42)?,
         ..TrackInfo::default()
     };
     Ok((r.get(0)?, track))
@@ -3451,6 +3533,8 @@ mod tests {
             genre: "Rock; Pop".into(),
             composer: "Lennon; McCartney".into(),
             comment: "Remastered".into(),
+            bpm: Some(127.5),
+            key: "F#m".into(),
             track_no: 1,
             track_total: 12,
             disc_no: 2,
@@ -3469,6 +3553,10 @@ mod tests {
             rg_track_peak: Some(0.988_123),
             rg_album_gain: Some(-7.25),
             rg_album_peak: Some(1.0),
+            true_peak: Some(0.48),
+            lra: Some(6.5),
+            album_true_peak: Some(1.25),
+            album_lra: Some(9.0),
             rating: 4,
             play_count: 3,
             skip_count: 1,
@@ -3480,6 +3568,8 @@ mod tests {
             art_key: 99,
         };
         let ids = insert(&mut db, std::slice::from_ref(&t));
+        // The scan's measurements are stored apart from the tags (Faz 46).
+        assert_eq!(db.set_loudness(&t.path, 2, &Loudness::of(&t)), Ok(true));
         for when in [NOW - 30, NOW - 20, NOW - 10] {
             db.record_play(&t.key(), when).expect("play");
         }
@@ -3517,6 +3607,48 @@ mod tests {
             db.track_by_path(&bare.path, 0),
             Ok(Some((bare_id[0], bare)))
         );
+    }
+
+    /// Faz 46: the scan's true peak and loudness range stay through the upserts of
+    /// tag readings (writing the ReplayGain tags changes the file) and reach the
+    /// query language; unknown files are left alone.
+    #[test]
+    fn loudness_survives_tag_readings() {
+        let mut db = mem();
+        let a = track(r"C:\M\a.flac", "A", "X", "Al", "Rock");
+        let b = track(r"C:\M\b.flac", "B", "X", "Al", "Rock");
+        let ids_ab = insert(&mut db, &[a.clone(), b.clone()]);
+        let l = Loudness {
+            true_peak: Some(0.48),
+            lra: Some(6.4),
+            album_true_peak: Some(0.9),
+            album_lra: Some(8.25),
+        };
+        assert_eq!(db.set_loudness(r"c:\m\A.FLAC", 0, &l), Ok(true));
+        assert_eq!(db.set_loudness(r"C:\M\none.flac", 0, &l), Ok(false));
+        let reread = TrackInfo {
+            rg_track_gain: Some(-6.5),
+            mtime: a.mtime + 10,
+            ..a.clone()
+        };
+        db.upsert_tracks(&[reread], true).expect("upsert");
+        let (_, t) = db.track_by_path(&a.path, 0).expect("lookup").expect("row");
+        assert_eq!(Loudness::of(&t), l);
+        assert_eq!(t.rg_track_gain, Some(-6.5));
+        assert_eq!(ids(&db, "true peak GREATER 0"), vec![ids_ab[0]]);
+        assert_eq!(ids(&db, "true peak IS 0.48"), vec![ids_ab[0]]);
+        assert_eq!(ids(&db, "lra LESS 7"), vec![ids_ab[0]]);
+        assert_eq!(ids(&db, "album lra IS 8.3"), vec![ids_ab[0]]);
+        assert_eq!(ids(&db, "album true peak GREATER 0.5"), vec![ids_ab[0]]);
+        assert_eq!(ids(&db, "lra MISSING"), vec![ids_ab[1]]);
+        // Cleared again.
+        db.set_loudness(&a.path, 0, &Loudness::default())
+            .expect("clear");
+        let (_, t) = db.track_by_path(&a.path, 0).expect("lookup").expect("row");
+        assert_eq!(Loudness::of(&t), Loudness::default());
+        let mut c = b.clone();
+        l.apply(&mut c);
+        assert_eq!(Loudness::of(&c), l);
     }
 
     #[test]
@@ -5161,6 +5293,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Version 6 (Faz 44): a version 5 file gains tempo and key. Its rows (tags
+    /// version 1) read as stale; the next reading fills both and keeps the row's
+    /// id, added time and statistics.
+    #[test]
+    fn version_5_files_gain_tempo_and_key() {
+        let dir = temp_dir("migrate-v6");
+        let v5 = dir.join("v5.db");
+        let a = r"C:\Music\a.flac#0".to_owned();
+        {
+            let mut conn = Connection::open(&v5).expect("open v5");
+            register_functions(&conn).expect("functions");
+            let fts = fts5_compiled(&conn);
+            let tx = conn.transaction().expect("tx");
+            for step in &MIGRATIONS[..5] {
+                step(&tx, fts).expect("schema");
+            }
+            tx.pragma_update(None, "user_version", 5).expect("version");
+            for (i, path) in [r"C:\Music\a.flac", r"C:\Music\b.flac"].iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO tracks(path, subsong, size, mtime, added, title, artist, \
+                     in_library, tags_version) VALUES (?1, 0, 100, ?2, ?3, ?4, 'X', 1, 1)",
+                    params![path, NOW - 500, NOW - 1000, format!("T{i}")],
+                )
+                .expect("row");
+            }
+            tx.execute(
+                "INSERT INTO stats(key, play_count, first_played, last_played, rating) \
+                 VALUES (?1, 3, ?2, ?3, 5)",
+                params![a, NOW - 900, NOW - 100],
+            )
+            .expect("stats");
+            tx.commit().expect("commit");
+        }
+        let mut db = Db::open(&v5).expect("upgrade");
+        assert_eq!(db.schema_version(), Ok(SCHEMA_VERSION));
+        let rows = db.rows_at_or_under(r"C:\Music").expect("rows");
+        assert!(rows.iter().all(|r| r.stale_tags), "{rows:?}");
+        let (id, before) = db
+            .track_by_path(r"C:\Music\a.flac", 0)
+            .expect("lookup")
+            .expect("row");
+        assert_eq!((before.bpm, before.key.as_str()), (None, ""));
+        assert!(ids(&db, "bpm PRESENT").is_empty());
+        let fresh = TrackInfo {
+            path: r"C:\Music\a.flac".into(),
+            title: "T0".into(),
+            artist: "X".into(),
+            bpm: Some(127.6),
+            key: "Am".into(),
+            size: 100,
+            mtime: NOW - 500,
+            added: NOW,
+            ..TrackInfo::default()
+        };
+        db.upsert_tracks(&[fresh], true).expect("upsert");
+        let (id_after, after) = db
+            .track_by_path(r"C:\Music\a.flac", 0)
+            .expect("lookup")
+            .expect("row");
+        assert_eq!(id_after, id);
+        assert_eq!((after.bpm, after.key.as_str()), (Some(127.6), "Am"));
+        assert_eq!(after.added, NOW - 1000);
+        assert_eq!((after.play_count, after.rating), (3, 5));
+        assert_eq!(ids(&db, "bpm IS 128"), vec![id]);
+        assert_eq!(ids(&db, "key IS \"A minor\""), vec![id]);
+        assert_eq!(ids(&db, "key IS 8A"), vec![id]);
+        assert!(ids(&db, "key IS 8B").is_empty());
+        let ok: String = db
+            .conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .expect("integrity");
+        assert_eq!(ok, "ok");
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Version 5 (Faz 32c): a version 4 file gains the composer and the tags
     /// version. Its rows read as stale (the next scan reads their files again
     /// once); a new reading fills the composer and keeps the row's id, added
@@ -5198,7 +5406,7 @@ mod tests {
         }
         let mut db = Db::open(&v4).expect("upgrade");
         assert_eq!(db.schema_version(), Ok(SCHEMA_VERSION));
-        assert_eq!(SCHEMA_VERSION, 5);
+        const { assert!(SCHEMA_VERSION >= 5) };
         // The rows from before have no composer and an older tag reading.
         let rows = db.rows_at_or_under(r"C:\Music").expect("rows");
         assert_eq!(rows.len(), 2);

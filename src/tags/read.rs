@@ -82,6 +82,23 @@ fn parse_peak(s: Option<&str>) -> Option<f32> {
     s?.trim().parse().ok()
 }
 
+/// The tag fields of tempo and key (Faz 44), as [`fields`] names them.
+pub const BPM: &str = "BPM";
+pub const INITIAL_KEY: &str = "INITIALKEY";
+
+/// `128`, `127.5`, `127,5`, `128.00 BPM` → the tempo; 0 and nonsense are none.
+fn parse_bpm(s: Option<&str>) -> Option<f32> {
+    let s = s?.trim();
+    let s = s
+        .strip_suffix("BPM")
+        .or_else(|| s.strip_suffix("bpm"))
+        .unwrap_or(s)
+        .trim()
+        .replace(',', ".");
+    let v: f32 = s.parse().ok()?;
+    (v.is_finite() && v > 0.0 && v < 1000.0).then(|| (v * 10.0).round() / 10.0)
+}
+
 fn apply_fields(t: &mut TrackInfo, f: &FieldMap) {
     let text = |name: &str| f.get(name).map(|v| fields::join(v)).unwrap_or_default();
     let number = |name: &str| {
@@ -101,6 +118,11 @@ fn apply_fields(t: &mut TrackInfo, f: &FieldMap) {
         .get(DATE)
         .and_then(|v| v.first())
         .cloned()
+        .unwrap_or_default();
+    t.bpm = parse_bpm(f.get(BPM).and_then(|v| v.first()).map(String::as_str));
+    t.key = f
+        .get(INITIAL_KEY)
+        .map(|v| crate::library::musickey::canonical(&fields::join(v)))
         .unwrap_or_default();
     t.track_no = number(TRACK);
     t.track_total = number(TRACKS);
@@ -286,5 +308,9 @@ mod tests {
         assert_eq!(parse_gain(Some("+1.20 dB")), Some(1.2));
         assert_eq!(parse_gain(Some("x")), None);
         assert_eq!(parse_peak(Some("0.988123")), Some(0.988123));
+        assert_eq!(parse_bpm(Some("128")), Some(128.0));
+        assert_eq!(parse_bpm(Some(" 127,46 BPM")), Some(127.5));
+        assert_eq!(parse_bpm(Some("0")), None);
+        assert_eq!(parse_bpm(Some("fast")), None);
     }
 }

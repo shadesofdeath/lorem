@@ -279,6 +279,17 @@ impl Controller {
         self.u.lyrics.center = s.display.lyrics_align == LyricsAlign::Center;
         self.lyrics_prefetch_on = s.lyrics.prefetch_next;
         self.set_vis_refresh(s.display.vis_refresh_hz.hz());
+        self.set_key_notation(s.display.key_notation);
+    }
+
+    /// Musical keys are shown (and written) in `n` from now on (Faz 44).
+    pub fn set_key_notation(&mut self, n: crate::config::settings::KeyNotation) {
+        if crate::library::musickey::notation() != n {
+            crate::library::musickey::set_notation(n);
+            self.u.invalidate_lists();
+            self.dirty(self.f.rows);
+            self.dirty_props();
+        }
     }
 
     /// Settings changed while running (Preferences OK / Apply, an edited
@@ -370,6 +381,7 @@ impl Controller {
                     self.apply_playback_modes(s);
                     self.dirty_status();
                 }
+                Reapply::KeyNotation => self.set_key_notation(s.display.key_notation),
                 _ => {}
             }
         }
