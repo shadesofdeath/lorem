@@ -1121,3 +1121,15 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 41] Varsayılan liste elle yazılmışsa `items` atılır — dosyada varsayılan değer tutulmaz.
 - [Faz 41] Birleştirmede menü kataloğu: alt menü olarak görünen bir öğe (birkaç sürücüde Ses CD'si çal / kopyala) hiçbir alt menü girdisiyle eşleşmezse ilk komutunun girdisi sayılır — tek sürücüde komut, birkaç sürücüde alt menü olan öğe tek kimlikle (`playback.play_cd`, `library.rip_cd`) gizlenir.
 - [Faz 41] Birleştirmede Türkçe Görünüm menüsü: "A&raç çubuğu" — "&Çalma listesi yöneticisi" ç'yi kullanıyor, r boştu.
+- [Faz 42] Renk geçersiz kılma yeri: `theme::resolve` süreç genelindeki `ui::appearance` durumunu uygular — `Tokens` ve çizim yardımcılarının imzaları değişmeden kalsın, paralel dallar derlensin.
+- [Faz 42] Türetme: türetilen belirteçler yalnızca temel rengi değiştirildiğinde basit karışımlarla (`Color::mix`) hesaplanır — varsayılan belirteçler bayt bayt aynı kalır, altın görüntüler değişmez.
+- [Faz 42] `Tokens`'a sona üç alan (`alt_row`, `group_text`, `slider_fill`) eklendi; varsayılanları eski değerlerin aynısı (yok, `text`, `accent`) — dönüşümlü satır, grup başlığı ve ilerleme dolgusu ayrı ayarlanabilsin.
+- [Faz 42] Yazı tipi ailesi `Font.role` (Ui/Playlist/Lyrics/Mono) ile `Gfx::format` ve `Edit` içinde çözülür, nesil sayacı önbellekleri boşaltır; boyut `draw::font` ve `Edit::set_font_px` içinde ölçeklenir — parametre zinciri gerekmez, %100'de tam olarak eski boyut.
+- [Faz 42] Çalma listesi satır ve grup yüksekliği `fonts::playlist_row` ile çalma listesi boyutunun 9 puntoya oranında ölçeklenir — varsayılanda 19/20 px aynen kalır.
+- [Faz 42] `[appearance]` doğrulaması RANGES yerine ayrı bir `fix_appearance` geçişinde yapılır, renk tabloları `[appearance.light]` / `[appearance.dark]` alt tabloları olarak yazılır (satır içi biçim de okunur) — birleşme çakışması azalsın, ayrı satır uyarıları verilebilsin.
+- [Faz 42] Seçici ve yazı tipi listesi pencere içi kaplamalar; onaltılık ve arama kutuları özel çizilir (yerel EDIT yok) — sürükleme ve önizleme sırasında yeniden yerleşimde kapanmasınlar, odak sorunu çıkmasın.
+- [Faz 42] Temanın kendi değerine eşit seçilen renk geçersiz kılmadan silinir (dönüşümlü satır hariç) — "Varsayılan" şeması ve yazılan dosya temiz kalır.
+- [Faz 42] Hazır şemalar tema başınadır: Açık için Kâğıt ve Yüksek karşıtlık, Koyu için Grafit ve Yüksek karşıtlık; seçilince renkler geçersiz kılmalara kopyalanır — sonra tek tek düzenlenebilsin.
+- [Faz 42] Canlı önizleme `PrefsCmd::PreviewAppearance` ile kurulur; pencere kapanınca `config.toml`'daki görünüm yeniden kurulur — İptal geri alır, Tamam/Uygula'dan sonra bu bir no-op olur.
+- [Faz 42] Görünüm `Controller::apply_settings` içinde değil, gui başlangıcında kurulur — anlık görüntü ve testler süreç genelindeki durumu değiştirmesin; xtask SCHEMES her girişten sonra varsayılanı geri kurar.
+- [Faz 42] Karşıtlık notu en kötü çifti ve oranı gösterir, engellemez — istekte uyarı istendi, zorunluluk değil.
