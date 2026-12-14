@@ -20,6 +20,9 @@ pub enum Reapply {
     Language,
     /// `general.theme` (View › Theme).
     Theme,
+    /// `[appearance]` (Faz 42): the colour scheme and the fonts; every window
+    /// is themed and laid out again.
+    Appearance,
     /// `general.layout` (View › Layout).
     Layout,
     /// Tray behaviour: `general.minimize_to_tray`, `general.close_to_tray`.
@@ -107,6 +110,7 @@ pub fn reapply(old: &Settings, new: &Settings) -> Vec<Reapply> {
     let changes = [
         (g.language != h.language, Reapply::Language),
         (g.theme != h.theme, Reapply::Theme),
+        (old.appearance != new.appearance, Reapply::Appearance),
         (g.layout != h.layout, Reapply::Layout),
         (
             g.minimize_to_tray != h.minimize_to_tray || g.close_to_tray != h.close_to_tray,
@@ -820,6 +824,41 @@ mod tests {
             assert_eq!(merge(&old, &new, &old), new);
             assert_eq!(merge(&new, &old, &new), old);
         }
+    }
+
+    /// Faz 42: every `[appearance]` key (absent by default) re-applies the
+    /// appearance, and only that.
+    #[test]
+    fn appearance_changes() {
+        let old = Settings::default();
+        let changes: [fn(&mut Settings); 8] = [
+            |s| s.appearance.font_family = "Calibri".into(),
+            |s| s.appearance.font_scale = 120,
+            |s| s.appearance.playlist_font_family = "Consolas".into(),
+            |s| s.appearance.playlist_font_size = 11,
+            |s| s.appearance.lyrics_font_family = "Georgia".into(),
+            |s| s.appearance.mono_font_family = "Consolas".into(),
+            |s| {
+                s.appearance.light.insert("accent".into(), "#123456".into());
+            },
+            |s| {
+                s.appearance.dark.insert("text".into(), "#EEEEEE".into());
+            },
+        ];
+        for change in changes {
+            let mut new = old.clone();
+            change(&mut new);
+            assert_eq!(reapply(&old, &new), [Reapply::Appearance]);
+            assert_eq!(reapply(&new, &old), [Reapply::Appearance]);
+            // An editor's change back to a default removes the key.
+            let m = merge(&new, &old, &new);
+            assert_eq!(m.appearance, old.appearance);
+            assert_eq!(merge(&old, &new, &old).appearance, new.appearance);
+        }
+        // Reset all settings takes the scheme and the fonts back too.
+        let mut s = old.clone();
+        s.appearance.font_scale = 110;
+        assert_eq!(reset(&s).appearance, old.appearance);
     }
 
     #[test]

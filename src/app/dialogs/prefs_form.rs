@@ -535,6 +535,10 @@ impl FormPage {
             };
             match Edit::create(win, b.id, Rect::new(0, 0, 0, 0), false, 12) {
                 Ok(mut e) => {
+                    // Format strings in the format-string font (Faz 42).
+                    if is_format_box(b.id) {
+                        e.set_font_role(crate::sys::fonts::FontRole::Mono);
+                    }
                     style_edit(&mut e, win, env.t, scale, env.t.control_bg);
                     e.set_limit(b.limit);
                     if !b.cue.is_empty() {
@@ -1237,6 +1241,11 @@ impl FormPage {
                         let value = (b.get)(p.values);
                         if value.is_empty() {
                             cx.text(text(lang, b.cue), er, t.text_secondary);
+                        } else if is_format_box(b.id) {
+                            // As the native box shows it (Faz 42).
+                            let f = crate::ui::draw::font(cx.s, W_REGULAR)
+                                .with_role(crate::sys::fonts::FontRole::Mono);
+                            cx.c.text(&value, er, &crate::sys::d2d::TextStyle::new(f, fg));
                         } else {
                             cx.text(&value, er, fg);
                         }
@@ -1648,6 +1657,12 @@ pub fn merge_edits(current: &PrefsValues, base: &PrefsValues, edited: &PrefsValu
         ),
         quick_sel: edited.quick_sel,
     }
+}
+
+/// A text box that holds a format string (Display › Grouping, Display ›
+/// Formatting): drawn in the format-string font of Colors and Fonts.
+fn is_format_box(id: u16) -> bool {
+    id == super::prefs_pages::GROUPING_ID || super::prefs_pages::FORMAT_IDS.contains(&id)
 }
 
 fn merge_settings(current: &Settings, base: &Settings, edited: &Settings) -> Option<Settings> {

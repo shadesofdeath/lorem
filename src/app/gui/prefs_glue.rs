@@ -44,6 +44,8 @@ pub(super) enum PrefsDone {
     Reset,
     /// DSP › VST3 › Add folder…: the chosen folder (Faz 38).
     Vst3Folder(PathBuf),
+    /// Colors and Fonts › Import…: the scheme read and the file's name (Faz 42).
+    Scheme(crate::ui::appearance::Scheme, String),
 }
 
 impl Gui {
@@ -153,6 +155,12 @@ impl Gui {
                 }
                 // Every text anew, without a restart (README §18).
                 Reapply::Language => self.apply_language(),
+                // Faz 42: the colour scheme and fonts, in every window.
+                Reapply::Appearance => {
+                    if crate::ui::appearance::install(&self.settings.appearance) {
+                        self.apply_appearance();
+                    }
+                }
                 // Hooks, plugin processes and the menus' custom commands.
                 Reapply::Plugins => self.plugins_reloaded(old),
                 // Faz 43: the display request follows the new setting.
@@ -284,8 +292,125 @@ impl Gui {
             | PrefsCmd::Vst3SystemFolder(_)
             | PrefsCmd::Vst3Scan
             | PrefsCmd::Vst3Unblock(_) => self.vst3_command(c),
+            PrefsCmd::PreviewAppearance => self.preview_appearance(),
+            PrefsCmd::ImportScheme => self.import_scheme(),
+            PrefsCmd::ExportScheme => self.export_scheme(),
         }
         self.apply();
+    }
+
+    /// Faz 42: the colour scheme and fonts now in `crate::ui::appearance`
+    /// (installed by the caller) in every window: the tokens are built
+    /// again, text formats and the native text boxes' fonts are made again
+    /// (`sys::fonts::generation`), the lists regroup for the new row heights
+    /// and everything is laid out and painted again.
+    pub(super) fn apply_appearance(&mut self) {
+        self.ctl.close_menu();
+        let mode = self.ctl.u.theme_mode;
+        self.ctl.u.set_theme(mode);
+        self.ctl.u.invalidate_lists();
+        self.ctl.m.forget_durations();
+        self.search_sync = None;
+        self.filter_sync = None;
+        self.set_tooltip(None);
+        let (w, h) = (self.ctl.f.w, self.ctl.f.h);
+        self.relayout(w, h);
+        self.sync_filter_search();
+        self.apply_titlebar();
+        self.refresh_art();
+        self.retheme_dialogs();
+        self.main.invalidate();
+        for p in &self.popups {
+            p.win.invalidate();
+        }
+    }
+
+    /// Colors and Fonts changed: the windows show the edited appearance
+    /// until OK / Apply keeps it or the window closes without (Cancel), when
+    /// [`Self::restore_appearance`] takes the saved one back.
+    fn preview_appearance(&mut self) {
+        let Some(a) = self.prefs.as_ref().map(|w| w.appearance()) else {
+            return;
+        };
+        if crate::ui::appearance::install(&a) {
+            self.apply_appearance();
+        }
+    }
+
+    /// The Preferences window closed: the appearance in `config.toml` again
+    /// (a no-op after OK, which saved what was previewed).
+    pub(super) fn restore_appearance(&mut self) {
+        if crate::ui::appearance::install(&self.settings.appearance) {
+            self.apply_appearance();
+        }
+    }
+
+    /// Colors and Fonts › Export…: both themes' overrides as a `.toml` file.
+    fn export_scheme(&mut self) {
+        use crate::ui::appearance::{scheme_text, ColorSet};
+        let Some(a) = self.prefs.as_ref().map(|w| w.appearance()) else {
+            return;
+        };
+        let text = scheme_text(
+            &ColorSet::from_table(&a.light),
+            &ColorSet::from_table(&a.dark),
+        );
+        self.prefs_dialog(move |owner| {
+            let filters = [(t!("appearance.filter"), "*.toml")];
+            let path = match dialogs::save_file(
+                Some(owner),
+                t!("appearance.export_title"),
+                &filters,
+                t!("appearance.default_name"),
+                "toml",
+            ) {
+                Ok(Some((path, _))) => path,
+                Ok(None) => return None,
+                Err(e) => {
+                    return Some(PrefsDone::Status(t!("appearance.dialog_failed", error = e)))
+                }
+            };
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            Some(PrefsDone::Status(
+                match std::fs::write(&path, text.as_bytes()) {
+                    Ok(()) => t!("appearance.exported", name = name),
+                    Err(e) => t!("appearance.export_failed", error = e),
+                },
+            ))
+        });
+    }
+
+    /// Colors and Fonts › Import…: a scheme file into the page.
+    fn import_scheme(&mut self) {
+        self.prefs_dialog(move |owner| {
+            let filters = [(t!("appearance.filter"), "*.toml")];
+            let path = match dialogs::open_files(
+                Some(owner),
+                t!("appearance.import_title"),
+                &filters,
+                false,
+            ) {
+                Ok(paths) => paths.into_iter().next()?,
+                Err(e) => {
+                    return Some(PrefsDone::Status(t!("appearance.dialog_failed", error = e)))
+                }
+            };
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let read = std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    String::from_utf8(b).map_err(|_| t!("config_load.not_utf8").to_string())
+                })
+                .and_then(|text| crate::ui::appearance::parse_scheme(&text));
+            Some(match read {
+                Ok(s) => PrefsDone::Scheme(s, name),
+                Err(e) => PrefsDone::Status(t!("appearance.import_failed", error = e)),
+            })
+        });
     }
 
     /// A deferred Preferences action finished (`APP_DIALOG`).
@@ -299,6 +424,19 @@ impl Gui {
             PrefsDone::Status(text) => self.ctl.message(text),
             PrefsDone::Reset => self.reset_all_settings(),
             PrefsDone::Vst3Folder(dir) => self.vst3_folder_added(dir),
+            PrefsDone::Scheme(s, name) => {
+                let changed = self.prefs.as_mut().is_some_and(|w| w.import_scheme(&s));
+                let text = if s.skipped > 0 {
+                    tn!("appearance.imported_skipped", s.skipped, name = name)
+                } else {
+                    t!("appearance.imported", name = name)
+                };
+                self.ctl.message(text);
+                if changed {
+                    self.preview_appearance();
+                }
+                self.apply();
+            }
         }
     }
 

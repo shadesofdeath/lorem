@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Controls::SetWindowTheme;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use super::fonts::{self, FontRole};
 use super::window::{subclass_edit, WindowId};
 use super::{from_wide, wide, SysResult};
 use crate::geom::Rect;
@@ -28,7 +29,12 @@ const EC_RIGHTMARGIN: usize = 2;
 pub struct Edit {
     hwnd: HWND,
     font: HFONT,
+    /// The size asked for (before the interface font size, Faz 42).
     font_px: i32,
+    /// `sys::fonts::generation()` the font was made for.
+    font_gen: u64,
+    /// Whose family the text has (format strings: `Mono`).
+    role: FontRole,
 }
 
 impl Edit {
@@ -70,6 +76,8 @@ impl Edit {
             hwnd,
             font: HFONT::default(),
             font_px: 0,
+            font_gen: fonts::generation(),
+            role: FontRole::Ui,
         };
         e.set_font_px(font_px);
         e.set_margins(4, 4);
@@ -80,14 +88,20 @@ impl Edit {
         WindowId::from_hwnd(self.hwnd)
     }
 
+    /// The text's size: `px` for the interface font at 100 %, in the family
+    /// and at the size chosen in Preferences › Colors and Fonts (Faz 42).
     pub fn set_font_px(&mut self, px: i32) {
-        if px == self.font_px {
+        let gen = fonts::generation();
+        if px == self.font_px && gen == self.font_gen {
             return;
         }
-        // SAFETY: we own both the old and the new font handle.
+        let family = wide(&fonts::family(self.role));
+        let size = fonts::ui_px(px);
+        // SAFETY: we own both the old and the new font handle; `family` is a
+        // NUL-terminated UTF-16 string that outlives the call.
         unsafe {
             let f = CreateFontW(
-                -px,
+                -size,
                 0,
                 0,
                 0,
@@ -100,7 +114,7 @@ impl Edit {
                 CLIP_DEFAULT_PRECIS.0 as u32,
                 CLEARTYPE_QUALITY.0 as u32,
                 DEFAULT_PITCH.0 as u32,
-                w!("Segoe UI"),
+                PCWSTR(family.as_ptr()),
             );
             SendMessageW(self.hwnd, WM_SETFONT, WPARAM(f.0 as usize), LPARAM(1));
             if !self.font.is_invalid() {
@@ -109,6 +123,19 @@ impl Edit {
             self.font = f;
         }
         self.font_px = px;
+        self.font_gen = gen;
+    }
+
+    /// Text in the family of `role` (Faz 42: format strings in the
+    /// format-string font).
+    pub fn set_font_role(&mut self, role: FontRole) {
+        if role != self.role {
+            self.role = role;
+            // Made again at the same size.
+            self.font_gen = u64::MAX;
+            let px = self.font_px;
+            self.set_font_px(px);
+        }
     }
 
     pub fn set_rect(&self, r: Rect) {

@@ -52,18 +52,22 @@ impl SystemTheme {
     }
 }
 
-/// Resolves the effective tokens.
+/// Resolves the effective tokens: the theme's own, with the colour scheme of
+/// Preferences › Colors and Fonts on top (Faz 42, `appearance::set_colors`;
+/// none by default).
 pub fn resolve(mode: ThemeMode, sys: SystemTheme) -> Tokens {
     let dark = match mode {
         ThemeMode::System => !sys.apps_light,
         ThemeMode::Light => false,
         ThemeMode::Dark => true,
     };
-    if dark {
+    let mut t = if dark {
         Tokens::dark()
     } else {
         Tokens::light()
-    }
+    };
+    super::appearance::apply(&mut t, &super::appearance::colors(dark));
+    t
 }
 
 #[cfg(test)]

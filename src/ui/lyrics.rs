@@ -338,7 +338,8 @@ pub fn paint(cx: &Ctx, view: Rect, p: &LyricsPanel) {
                     (true, true) => t.accent,
                     (true, false) => t.text_secondary,
                 };
-                let style = TextStyle::new(Font::new(size, weight), color).align(align);
+                let font = Font::new(size, weight).with_role(crate::sys::fonts::FontRole::Lyrics);
+                let style = TextStyle::new(font, color).align(align);
                 match (active, p.word.and_then(|w| line.words.get(w))) {
                     (true, Some(w)) => {
                         // Enhanced LRC: the words sung so far in the accent colour.

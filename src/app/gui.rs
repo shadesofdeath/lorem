@@ -4310,7 +4310,11 @@ impl Gui {
                         self.save_state();
                     }
                 }
-                DialogKind::Prefs => self.prefs = None,
+                DialogKind::Prefs => {
+                    self.prefs = None;
+                    // Cancel: the appearance previewed goes (Faz 42).
+                    self.restore_appearance();
+                }
                 DialogKind::Props => self.props = None,
                 DialogKind::Format => self.format = None,
                 DialogKind::LyricsSearch => self.lyrics_search = None,
@@ -5748,7 +5752,11 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     };
     let mut ctl = Controller::new(m, u);
     if saving {
+        // Faz 42: the colour scheme and fonts, before the tokens are built.
+        crate::ui::appearance::install(&settings.appearance);
         ctl.apply_settings(&settings);
+        let mode = ctl.u.theme_mode;
+        ctl.u.set_theme(mode);
         ctl.apply_state(&state);
         ctl.set_persist(Persist::new(paths.clone()));
         if let Some(msg) = ctl.restore_playlists() {
