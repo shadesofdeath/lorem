@@ -262,6 +262,7 @@ const NAMES: &[(&str, &[&str])] = &[
         &[LIBRARY, "menu.library.health_center"],
     ),
     ("library.organize", &[LIBRARY, "menu.library.organize"]),
+    ("library.statistics", &[LIBRARY, "menu.library.statistics"]),
     (
         "library.smart_most_played",
         &[LIBRARY, SMART, "menu.smart.most_played"],

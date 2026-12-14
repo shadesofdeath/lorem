@@ -389,6 +389,17 @@ impl Controller {
         }
     }
 
+    /// The listening statistics window's Play (Faz 29): `tracks` fill the
+    /// "Library Selection" playlist, as the tree's Play does, and row `start`
+    /// plays.
+    pub fn play_tracks(&mut self, gfx: &Gfx, tracks: Vec<TrackInfo>, start: usize) {
+        let Some(last) = tracks.len().checked_sub(1) else {
+            return;
+        };
+        self.library_selection(gfx, tracks);
+        self.play_row(gfx, start.min(last));
+    }
+
     /// Fills the "Library Selection" playlist (made if missing) and activates it.
     fn library_selection(&mut self, gfx: &Gfx, tracks: Vec<TrackInfo>) {
         let keys: Vec<String> = tracks.iter().map(|t| t.key()).collect();

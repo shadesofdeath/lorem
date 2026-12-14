@@ -36,6 +36,7 @@ pub mod properties;
 pub mod radio;
 pub mod search;
 pub mod speed;
+pub mod stats;
 
 /// What a dialog asks the application to do.
 #[derive(Debug)]
@@ -51,6 +52,9 @@ pub enum Action {
     Send(Vec<TrackInfo>, SendMode),
     /// Tracks to a new playlist with this name (health center, Faz 23).
     SendAs(Vec<TrackInfo>, String),
+    /// Tracks into the "Library Selection" playlist, playing from this index
+    /// (listening statistics, Faz 29).
+    PlayTracks(Vec<TrackInfo>, usize),
     /// Show the file selected in Explorer.
     ShowInExplorer(std::path::PathBuf),
     /// Create an autoplaylist.

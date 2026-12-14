@@ -25,6 +25,7 @@ use super::dialogs::properties::{self as props_dlg, PropertiesWindow};
 use super::dialogs::radio::RadioBrowser;
 use super::dialogs::search::SearchWindow;
 use super::dialogs::speed::SpeedDialog;
+use super::dialogs::stats::StatsDialog;
 use super::dialogs::{self as dlg, Action};
 use super::health::{APP_HEALTH, HEALTH_SEQ};
 use super::library::{LibEvent, Library, APP_LIBRARY};
@@ -289,6 +290,8 @@ pub struct Gui {
     /// Organize library files….
     organize_dlg: Option<OrganizeDialog>,
     organize_seq: u64,
+    /// The listening statistics window (Faz 29).
+    stats_dlg: Option<StatsDialog>,
     /// The library folders (for the organizer: never removed, and whether a
     /// destination is in the library).
     lib_folders: Vec<String>,
@@ -392,6 +395,8 @@ enum DialogKind {
     Health,
     /// The Organize files window (Faz 22).
     Organize,
+    /// The listening statistics window (Faz 29).
+    Stats,
     Prefs,
     /// The Preferences window's combo lists.
     PrefsPopup,
@@ -1210,6 +1215,9 @@ impl Gui {
         if let Some(w) = self.organize_dlg.as_mut() {
             w.retheme(&env);
         }
+        if let Some(w) = self.stats_dlg.as_mut() {
+            w.retheme(&env);
+        }
         if let Some(w) = self.prefs.as_mut() {
             w.retheme(&env);
         }
@@ -1642,6 +1650,7 @@ impl Gui {
             Cmd::Properties => self.open_properties(),
             Cmd::Convert => self.open_convert(),
             Cmd::HealthCenter => self.open_health(),
+            Cmd::ListeningStats => self.open_stats(),
             Cmd::Organize => {
                 let tracks = self
                     .ctl
@@ -1826,6 +1835,26 @@ impl Gui {
                 }
             }
         }
+    }
+
+    /// Library › Listening statistics… (Faz 29): the window reads the library
+    /// database's listening history on its own thread (no library, no history).
+    fn open_stats(&mut self) {
+        if let Some(w) = &self.stats_dlg {
+            w.activate();
+            return;
+        }
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let db = self
+            .library
+            .as_ref()
+            .and(self.paths.as_ref())
+            .map(Paths::library_db);
+        self.stats_dlg = StatsDialog::open(self.main, &env, db);
     }
 
     /// Organize files… (Faz 22): the window for `tracks`. A window that is
@@ -3184,6 +3213,8 @@ impl Gui {
             Some(DialogKind::Health)
         } else if self.organize_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Organize)
+        } else if self.stats_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Stats)
         } else if self.prefs.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Prefs)
         } else if self.prefs.as_ref().is_some_and(|w| w.popup() == Some(id)) {
@@ -3304,6 +3335,8 @@ impl Gui {
                 DialogKind::Convert => self.convert_dlg = None,
                 // Dropping the window stops a running file check.
                 DialogKind::Health => self.health_dlg = None,
+                // Dropping the window stops its worker thread.
+                DialogKind::Stats => self.stats_dlg = None,
                 // Dropping the window stops a run (its journal keeps the result
                 // for the next start); a finished run's result is kept.
                 DialogKind::Organize => {
@@ -3374,6 +3407,10 @@ impl Gui {
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Organize => self
                 .organize_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Stats => self
+                .stats_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Prefs => self
@@ -3460,6 +3497,7 @@ impl Gui {
                     &name,
                 );
             }
+            Action::PlayTracks(tracks, start) => self.ctl.play_tracks(&self.gfx, tracks, start),
             Action::ShowInExplorer(path) => {
                 window::defer(Box::new(move || {
                     if let Err(e) = shell::show_in_explorer(&path) {
@@ -4258,6 +4296,7 @@ impl Gui {
                     self.peq_dlg.as_ref().map(|w| w.win()),
                     self.health_dlg.as_ref().map(|w| w.win()),
                     self.organize_dlg.as_ref().map(|w| w.win()),
+                    self.stats_dlg.as_ref().map(|w| w.win()),
                     self.prefs.as_ref().map(|w| w.win()),
                     self.format.as_ref().map(|w| w.win()),
                     self.props.as_ref().map(|w| w.win()),
@@ -4444,6 +4483,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         health_seq: HEALTH_SEQ,
         organize_dlg: None,
         organize_seq: ORGANIZE_SEQ,
+        stats_dlg: None,
         lib_folders: Vec::new(),
         prefs: None,
         props: None,

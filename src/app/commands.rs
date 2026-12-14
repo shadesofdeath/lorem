@@ -105,6 +105,8 @@ pub enum Cmd {
     HealthCenter,
     /// Library › Organize library files… (Faz 22).
     OrganizeLibrary,
+    /// Library › Listening statistics… (Faz 29).
+    ListeningStats,
     RgScanTracks,
     RgScanAlbums,
     RgRemove,
@@ -299,6 +301,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::ConfigureFolders, "library.configure"),
     (Cmd::HealthCenter, "library.health_center"),
     (Cmd::OrganizeLibrary, "library.organize"),
+    (Cmd::ListeningStats, "library.statistics"),
     (Cmd::RgScanTracks, "library.rg_scan_tracks"),
     (Cmd::RgScanAlbums, "library.rg_scan_albums"),
     (Cmd::RgRemove, "library.rg_remove"),

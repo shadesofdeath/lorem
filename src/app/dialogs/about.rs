@@ -662,7 +662,7 @@ fn paint_text(cx: &Ctx, area: Rect, text: &str) {
 
 /// `text` broken into lines no wider than `width` at spaces (a longer word
 /// stays whole on its own line).
-fn wrap(text: &str, width: i32, measure: impl Fn(&str) -> i32) -> Vec<String> {
+pub(crate) fn wrap(text: &str, width: i32, measure: impl Fn(&str) -> i32) -> Vec<String> {
     let mut out = Vec::new();
     for para in text.lines() {
         let mut line = String::new();
