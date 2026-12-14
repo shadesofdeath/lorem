@@ -17,7 +17,7 @@ use lorem::ui::hittest::hit_test;
 use lorem::ui::layout_c::{Panel, Slot, Spec};
 use lorem::ui::state::{LayoutKind, UiState};
 use lorem::ui::theme::{SystemTheme, ThemeMode};
-use lorem::ui::vis::{Mode, VisCmd, VisKind};
+use lorem::ui::vis::{paint, Mode, VisCmd, VisKind};
 use std::cell::Cell;
 
 fn gfx() -> (ComGuard, Gfx) {
@@ -143,6 +143,17 @@ fn ticks_repaint_only_the_panels_and_paused_keeps_the_picture() {
         fx.dirty
     );
     assert_eq!(c.u.vis.mode, Mode::Live);
+    // The next ticks repaint only what moves: the bars, not the scales.
+    advance(33);
+    c.timer(&gfx, TIMER_VIS);
+    let fx = c.take_effects();
+    let live = c.vis_live_rects();
+    assert_eq!(fx.dirty, live);
+    let meter = paint::live_rect(VisKind::PeakMeter, r.peak_meter, c.u.scale, 2);
+    assert!(live.contains(&meter), "{live:?}");
+    assert!(meter.h * 4 < r.peak_meter.h, "{meter:?}");
+    let spectrum = paint::live_rect(VisKind::Spectrum, r.spectrum, c.u.scale, 2);
+    assert!(r.spectrum.intersect(&spectrum) == spectrum && spectrum.h < r.spectrum.h);
     let level = c.u.vis.spectrum.level.clone();
     assert!(
         level.iter().any(|&l| l > -60.0),

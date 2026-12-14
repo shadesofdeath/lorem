@@ -1303,6 +1303,8 @@ impl Gui {
             return;
         };
         let clip = window::paint_rect().filter(|r| !r.is_empty());
+        // The visualization panels paint every pixel of their rectangles.
+        target.set_opaque(&self.ctl.vis_rects());
         let (m, u, f) = (&self.ctl.m, &self.ctl.u, &self.ctl.f);
         let outcome = target.draw(&self.gfx, |c| {
             if let Some(r) = clip {

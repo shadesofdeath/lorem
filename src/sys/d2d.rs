@@ -13,7 +13,9 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{GetDC, ReleaseDC, HDC};
+use windows::Win32::Graphics::Gdi::{
+    GetDC, ReleaseDC, SetDIBitsToDevice, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC,
+};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
@@ -310,6 +312,8 @@ impl Gfx {
                 win,
                 size: Cell::new(win.client_size()),
                 images: RefCell::new(HashMap::new()),
+                opaque: RefCell::new(Vec::new()),
+                off: RefCell::new(None),
             })
         }
     }
@@ -1061,6 +1065,146 @@ pub enum DrawOutcome {
 /// is all it allocates for drawing (DECISIONS.md: 64, 128 and 256 measured alike).
 const BAND_ROWS: i32 = 128;
 
+/// The bands that cover `update` in a client area `cw` pixels wide: each spans
+/// `update`'s columns only, all of one height that fits in [`BAND_ROWS`] whole
+/// client rows (the last may reach a few rows below `update`). Faz 32: a narrow
+/// update, such as a visualization panel, is drawn in a few bands of its own
+/// width instead of many of the window's, and every band binds the target at
+/// the same size (a new size makes the target allocate again).
+fn bands(update: Rect, cw: i32) -> impl Iterator<Item = Rect> {
+    let w = update.w.max(1);
+    let max_rows = (BAND_ROWS * cw.max(w) / w).max(BAND_ROWS);
+    let n = (update.h.max(0) + max_rows - 1) / max_rows;
+    let rows = (update.h + n - 1) / n.max(1);
+    (0..n).map(move |i| Rect::new(update.x, update.y + i * rows, update.w, rows))
+}
+
+/// Software target drawing into memory: the paints that stay inside a window
+/// target's opaque areas (Faz 32).
+struct Offscreen {
+    bmp: IWICBitmap,
+    rt: ID2D1RenderTarget,
+    brush: ID2D1SolidColorBrush,
+    images: RefCell<HashMap<u64, ID2D1Bitmap>>,
+    w: i32,
+    h: i32,
+}
+
+impl Offscreen {
+    /// Opaque BGRA like the window's target, so ClearType text stays on.
+    fn new(gfx: &Gfx, w: i32, h: i32) -> SysResult<Offscreen> {
+        // SAFETY: plain WIC/D2D object creation.
+        unsafe {
+            let bmp = gfx.wic()?.CreateBitmap(
+                w.max(1) as u32,
+                h.max(1) as u32,
+                &GUID_WICPixelFormat32bppBGR,
+                WICBitmapCacheOnDemand,
+            )?;
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            let rt = gfx.d2d.CreateWicBitmapRenderTarget(&bmp, &props)?;
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+            let brush = rt.CreateSolidColorBrush(&color_f(Color::BLACK), None)?;
+            Ok(Offscreen {
+                bmp,
+                rt,
+                brush,
+                images: RefCell::new(HashMap::new()),
+                w,
+                h,
+            })
+        }
+    }
+
+    /// Draws `band` (client pixels) and copies its part `area` to `hdc`.
+    fn draw(
+        &self,
+        gfx: &Gfx,
+        hdc: HDC,
+        cmds: &[Cmd],
+        band: Rect,
+        area: Rect,
+    ) -> SysResult<DrawOutcome> {
+        let rt = &self.rt;
+        // SAFETY: BeginDraw/EndDraw bracket the drawing; the bitmap is locked for
+        // reading while GDI copies the locked rows (`stride` bytes apart) to `hdc`,
+        // and the header describes exactly those rows.
+        unsafe {
+            rt.BeginDraw();
+            let m = translation(-band.x, -band.y);
+            rt.SetTransform(&m);
+            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            let canvas = Canvas {
+                gfx,
+                rt: rt.clone(),
+                brush: &self.brush,
+                images: Some(&self.images),
+                base: m,
+                rec: None,
+                region: None,
+            };
+            canvas.replay(cmds, area);
+            let out = end_draw(rt);
+            if out != DrawOutcome::Ok {
+                return Ok(out);
+            }
+            let rc = WICRect {
+                X: area.x - band.x,
+                Y: area.y - band.y,
+                Width: area.w,
+                Height: area.h,
+            };
+            let lock = self.bmp.Lock(&rc, WICBitmapLockRead.0 as u32)?;
+            let stride = lock.GetStride()?;
+            let mut size = 0u32;
+            let mut ptr = std::ptr::null_mut();
+            lock.GetDataPointer(&mut size, &mut ptr)?;
+            if ptr.is_null()
+                || (size as u64) < stride as u64 * (area.h as u64 - 1) + area.w as u64 * 4
+            {
+                return Ok(DrawOutcome::Ok);
+            }
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: (stride / 4) as i32,
+                    biHeight: -area.h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            SetDIBitsToDevice(
+                hdc,
+                area.x,
+                area.y,
+                area.w as u32,
+                area.h as u32,
+                0,
+                0,
+                0,
+                area.h as u32,
+                ptr as *const core::ffi::c_void,
+                &bi,
+                DIB_RGB_COLORS,
+            );
+            Ok(DrawOutcome::Ok)
+        }
+    }
+}
+
 /// Render target bound to a window (see [`Gfx::hwnd_target`]).
 pub struct HwndTarget {
     dc: ID2D1DCRenderTarget,
@@ -1070,6 +1214,10 @@ pub struct HwndTarget {
     win: WindowId,
     size: Cell<(i32, i32)>,
     images: RefCell<HashMap<u64, ID2D1Bitmap>>,
+    /// Areas every drawing covers completely ([`HwndTarget::set_opaque`]).
+    opaque: RefCell<Vec<Rect>>,
+    /// The target of paints inside `opaque`.
+    off: RefCell<Option<Offscreen>>,
 }
 
 impl HwndTarget {
@@ -1083,8 +1231,24 @@ impl HwndTarget {
         self.size.get()
     }
 
-    /// Records the drawing calls once, then replays them into bands of
-    /// [`BAND_ROWS`] rows that cover the update region; each band is drawn into the
+    /// Areas (client pixels) whose every pixel the drawing paints, such as the
+    /// visualization panels (Faz 32). A paint that stays inside them is drawn
+    /// into a bitmap in memory and copied to the window: the DC target would
+    /// first read the window's pixels back, which costs more than the drawing
+    /// itself. No areas: the bitmap is released.
+    pub fn set_opaque(&self, areas: &[Rect]) {
+        let mut o = self.opaque.borrow_mut();
+        if o.as_slice() != areas {
+            o.clear();
+            o.extend_from_slice(areas);
+        }
+        if areas.is_empty() {
+            self.off.borrow_mut().take();
+        }
+    }
+
+    /// Records the drawing calls once, then replays them into bands (see
+    /// [`bands`]) that cover the update region; each band is drawn into the
     /// paint's device context, which is clipped to the region (outside `WM_PAINT`:
     /// the whole client area through the window's DC). Pixels are the same as
     /// drawing the window in one piece: every band uses a whole-pixel translation.
@@ -1121,21 +1285,26 @@ impl HwndTarget {
             f(&canvas);
             drop(canvas);
             let cmds = rec.into_inner();
-            let mut y = update.y;
-            while y < update.bottom() {
-                let band = Rect::new(0, y, cw, BAND_ROWS);
+            let opaque = crate::geom::all_within(&rects, &self.opaque.borrow());
+            for band in bands(update, cw) {
                 // Only the region's parts inside the band reach the screen.
                 let area = rects
                     .iter()
                     .map(|r| r.intersect(&band))
                     .fold(Rect::ZERO, |a, r| a.union(&r));
-                if !area.is_empty()
-                    && self.band(gfx, hdc, band, &cmds, area) == DrawOutcome::Recreate
-                {
+                if area.is_empty() {
+                    continue;
+                }
+                let drawn = if opaque {
+                    self.band_offscreen(gfx, hdc, &cmds, band, area)
+                } else {
+                    None
+                };
+                let drawn = drawn.unwrap_or_else(|| self.band(gfx, hdc, band, &cmds, area));
+                if drawn == DrawOutcome::Recreate {
                     out = DrawOutcome::Recreate;
                     break;
                 }
-                y += BAND_ROWS;
             }
         }
         if own {
@@ -1145,6 +1314,33 @@ impl HwndTarget {
             }
         }
         out
+    }
+
+    /// Draws `band` (client pixels) in memory and copies its part `area`
+    /// (painted completely by `cmds`) to `hdc`; `None` without a memory target.
+    fn band_offscreen(
+        &self,
+        gfx: &Gfx,
+        hdc: HDC,
+        cmds: &[Cmd],
+        band: Rect,
+        area: Rect,
+    ) -> Option<DrawOutcome> {
+        let mut off = self.off.borrow_mut();
+        if off.as_ref().is_none_or(|o| o.w < band.w || o.h < band.h) {
+            let (w, h) = off.as_ref().map_or((0, 0), |o| (o.w, o.h));
+            off.take();
+            *off = Offscreen::new(gfx, w.max(band.w), h.max(band.h)).ok();
+        }
+        let out = off.as_ref()?.draw(gfx, hdc, cmds, band, area);
+        match out {
+            Ok(DrawOutcome::Ok) => Some(DrawOutcome::Ok),
+            // Drawn again directly; the memory target is made anew next time.
+            _ => {
+                off.take();
+                None
+            }
+        }
     }
 
     /// Binds the DC target to `band` (client pixels) of `hdc` and replays the
@@ -1283,5 +1479,39 @@ impl BitmapTarget {
     pub fn save_png(&self, gfx: &Gfx, path: &std::path::Path) -> SysResult<()> {
         let bytes = self.png(gfx)?;
         std::fs::write(path, bytes).map_err(|e| SysError::msg(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bands cover the update exactly, never hold more pixels than
+    /// [`BAND_ROWS`] whole client rows, and a narrow update takes few bands.
+    #[test]
+    fn bands_cover_the_update_within_the_pixel_budget() {
+        for (update, cw) in [
+            (Rect::new(0, 0, 1280, 769), 1280),
+            (Rect::new(0, 87, 420, 1221), 2240),
+            (Rect::new(300, 10, 7, 3), 800),
+            (Rect::new(5, 5, 1, 1000), 1000),
+        ] {
+            let all: Vec<Rect> = bands(update, cw).collect();
+            assert!(all.iter().all(|b| b.x == update.x && b.w == update.w));
+            assert_eq!(all[0].y, update.y);
+            for w in all.windows(2) {
+                assert_eq!(w[0].bottom(), w[1].y);
+                assert_eq!(w[0].h, w[1].h, "one size");
+            }
+            let last = all.last().map_or(0, |b| b.bottom());
+            assert!(last >= update.bottom() && last < update.bottom() + all.len() as i32);
+            assert!(all
+                .iter()
+                .all(|b| b.w as i64 * b.h as i64 <= BAND_ROWS as i64 * cw as i64));
+        }
+        // The whole window: bands of BAND_ROWS rows, as before.
+        assert_eq!(bands(Rect::new(0, 0, 1280, 769), 1280).count(), 7);
+        // A visualization panel at 175 %: two bands instead of ten.
+        assert_eq!(bands(Rect::new(0, 87, 420, 1221), 2240).count(), 2);
     }
 }

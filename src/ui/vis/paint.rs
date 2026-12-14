@@ -198,20 +198,80 @@ pub struct MeterRects {
     pub scale: Rect,
 }
 
-/// Lays the meter out in `a`: the bars, then their dB scale right under them, the
+/// The meter's rows in `a`: the bars, then their dB scale right under them, the
 /// group centred vertically.
-pub fn meter_rects(cx: &Ctx, a: Rect, channels: usize) -> MeterRects {
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct MeterRows {
+    /// Top of the first bar.
+    top: i32,
+    row_h: i32,
+    gap: i32,
+    /// Height of all the bars and the gaps between them.
+    rows: i32,
+    scale_gap: i32,
+    scale_h: i32,
+}
+
+fn meter_rows(a: Rect, channels: usize, s: f32) -> MeterRows {
+    let px = |v: i32| crate::geom::px(v, s);
     let ch = channels.clamp(1, 8) as i32;
-    let font_h = cx.px(LABEL_H);
-    let scale_gap = cx.px(3);
-    let scale_h = if a.h >= ch * cx.px(4) + font_h + scale_gap {
+    let font_h = px(LABEL_H);
+    let scale_gap = px(3);
+    let scale_h = if a.h >= ch * px(4) + font_h + scale_gap {
         font_h
     } else {
         0
     };
     let avail = (a.h - scale_h - if scale_h > 0 { scale_gap } else { 0 }).max(0);
-    let gap = if avail >= ch * cx.px(10) { cx.px(4) } else { 1 };
-    let row_h = ((avail - gap * (ch - 1)) / ch).clamp(1, cx.px(18));
+    let gap = if avail >= ch * px(10) { px(4) } else { 1 };
+    let row_h = ((avail - gap * (ch - 1)) / ch).clamp(1, px(18));
+    let rows = row_h * ch + gap * (ch - 1);
+    let total = rows + if scale_h > 0 { scale_gap + scale_h } else { 0 };
+    MeterRows {
+        top: a.y + (a.h - total).max(0) / 2,
+        row_h,
+        gap,
+        rows,
+        scale_gap,
+        scale_h,
+    }
+}
+
+/// The part of panel `kind` in `r` that a tick changes (the rest, such as the
+/// scales and the padding, stays): repainting only it keeps the refresh cheap.
+pub fn live_rect(kind: VisKind, r: Rect, s: f32, channels: usize) -> Rect {
+    let px = |v: i32| crate::geom::px(v, s);
+    let a = area(r, s);
+    match kind {
+        VisKind::Spectrum => {
+            let label_h = if a.h >= px(72) { px(LABEL_H) } else { 0 };
+            let bars_h = (a.h - label_h - px(2)).max(0);
+            // The bars and their baseline.
+            Rect::new(a.x, a.y, a.w, (bars_h + 1).min(a.h))
+        }
+        VisKind::PeakMeter => {
+            // The rows right of the channel names.
+            let m = meter_rows(a, channels, s);
+            let label_w = if m.row_h >= px(12) { px(16) } else { 0 };
+            Rect::new(a.x + label_w, m.top, a.w - label_w, m.rows)
+        }
+        VisKind::Spectrogram => a,
+        // The line's width reaches a little past the area.
+        VisKind::Oscilloscope => a.inset_all(-px(2)).intersect(&r),
+    }
+}
+
+/// Lays the meter out in `a` ([`meter_rows`] plus the columns).
+pub fn meter_rects(cx: &Ctx, a: Rect, channels: usize) -> MeterRects {
+    let ch = channels.clamp(1, 8) as i32;
+    let MeterRows {
+        top,
+        row_h,
+        gap,
+        rows,
+        scale_gap,
+        scale_h,
+    } = meter_rows(a, channels, cx.s);
     let labels = row_h >= cx.px(12);
     let label_w = if labels { cx.px(16) } else { 0 };
     let readout_w = if labels && a.w >= cx.px(150) {
@@ -222,9 +282,6 @@ pub fn meter_rects(cx: &Ctx, a: Rect, channels: usize) -> MeterRects {
     let clip_w = cx.px(6);
     let bar_x = a.x + label_w;
     let bar_w = (a.w - label_w - readout_w - clip_w - cx.px(3)).max(1);
-    let rows = row_h * ch + gap * (ch - 1);
-    let total = rows + if scale_h > 0 { scale_gap + scale_h } else { 0 };
-    let top = a.y + (a.h - total).max(0) / 2;
     let mut bars = [Rect::ZERO; 8];
     for (i, b) in bars.iter_mut().enumerate().take(ch as usize) {
         *b = Rect::new(bar_x, top + i as i32 * (row_h + gap), bar_w, row_h);
@@ -635,6 +692,34 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// What a tick repaints lies in the panel and holds every part that moves.
+    #[test]
+    fn live_parts_hold_what_moves() {
+        for s in [1.0f32, 1.5, 2.0] {
+            for (w, h) in [(180, 96), (240, 300), (300, 393)] {
+                let r = Rect::new(10, 50, crate::geom::px(w, s), crate::geom::px(h, s));
+                for kind in VisKind::ALL {
+                    let live = live_rect(kind, r, s, 2);
+                    assert!(!live.is_empty(), "{kind:?}");
+                    assert_eq!(r.intersect(&live), live, "{kind:?} {s} {w}x{h}");
+                }
+                // The meter: its rows (bars, readouts, clip marks), not the scale
+                // nor the channel names.
+                for ch in [1usize, 2, 6, 8] {
+                    let a = area(r, s);
+                    let m = meter_rows(a, ch, s);
+                    let live = live_rect(VisKind::PeakMeter, r, s, ch);
+                    assert_eq!((live.y, live.h, live.right()), (m.top, m.rows, a.right()));
+                    assert!(live.bottom() <= a.bottom());
+                }
+                let a = area(r, s);
+                assert_eq!(live_rect(VisKind::Spectrogram, r, s, 2), a);
+                let sp = live_rect(VisKind::Spectrum, r, s, 2);
+                assert_eq!((sp.x, sp.y, sp.w), (a.x, a.y, a.w));
             }
         }
     }

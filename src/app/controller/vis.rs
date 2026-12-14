@@ -104,6 +104,22 @@ impl Controller {
         }
     }
 
+    /// The parts of the panels on screen that a tick changes.
+    pub fn vis_live_rects(&self) -> Vec<Rect> {
+        match (self.u.layout, self.f.c.as_ref()) {
+            (LayoutKind::Custom, Some(r)) => {
+                let ch = self.u.vis.meter.channels;
+                VisKind::ALL
+                    .iter()
+                    .filter(|k| !k.rect(r).is_empty())
+                    .map(|k| crate::ui::vis::paint::live_rect(*k, k.rect(r), self.u.scale, ch))
+                    .filter(|r| !r.is_empty())
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// After every event: the tap copies samples while a panel is shown, the
     /// panels go calm when playback stops, and the timer runs only while it
     /// should.
@@ -133,12 +149,13 @@ impl Controller {
     }
 
     /// The timer fired: analyse what was heard since the last tick and repaint
-    /// the panels (only them) when they changed.
+    /// the panels (only their changing parts) when they changed.
     pub(super) fn vis_tick(&mut self) {
         let shown = self.vis_shown();
         if !shown.any() || self.m.status != PlayStatus::Playing {
             return;
         }
+        let before = (self.u.vis.mode, self.u.vis.meter.channels);
         let changed = match self.player.tap() {
             Some(tap) => self.u.vis.tick(&*tap, &shown),
             None => {
@@ -152,7 +169,15 @@ impl Controller {
                 self.u.vis.tick(&src, &shown)
             }
         };
-        if changed {
+        if !changed {
+            return;
+        }
+        if (self.u.vis.mode, self.u.vis.meter.channels) == before {
+            for r in self.vis_live_rects() {
+                self.dirty(r);
+            }
+        } else {
+            // A new picture (live after the calm one, DoP, other channels).
             self.dirty_vis();
         }
     }
