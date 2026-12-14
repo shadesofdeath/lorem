@@ -403,6 +403,12 @@ enum Cmd {
         bmp: ID2D1Bitmap,
         dst: Rect,
     },
+    Polyline {
+        pts: Vec<(f32, f32)>,
+        stroke: f32,
+        color: Color,
+        bounds: Rect,
+    },
     PushClip(Rect),
     PopClip,
 }
@@ -684,6 +690,48 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Strokes an open line through `pts` (window pixels), antialiased, `stroke`
+    /// pixels wide with round joins: curves sampled point by point, such as a
+    /// frequency response.
+    pub fn polyline(&self, pts: &[(f32, f32)], stroke: f32, c: Color) {
+        if pts.len() < 2 || stroke <= 0.0 || c.is_transparent() {
+            return;
+        }
+        if self.record(|| Cmd::Polyline {
+            pts: pts.to_vec(),
+            stroke,
+            color: c,
+            bounds: polyline_bounds(pts, stroke),
+        }) {
+            return;
+        }
+        self.set_color(c);
+        let mut cmds = Vec::with_capacity(pts.len());
+        cmds.push(PathCmd::Move(pts[0].0, pts[0].1));
+        cmds.extend(pts[1..].iter().map(|&(x, y)| PathCmd::Line(x, y)));
+        let Ok(geo) = build_path(&self.gfx.d2d, &cmds, false) else {
+            return;
+        };
+        let props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            dashCap: D2D1_CAP_STYLE_FLAT,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 10.0,
+            dashStyle: D2D1_DASH_STYLE_SOLID,
+            dashOffset: 0.0,
+        };
+        // SAFETY: inside BeginDraw/EndDraw; the geometry and the stroke style come
+        // from this target's factory, and the transform stays the base one.
+        unsafe {
+            let style = self.gfx.d2d.CreateStrokeStyle(&props, None).ok();
+            self.rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            self.rt
+                .DrawGeometry(&geo, self.brush, stroke, style.as_ref());
+            self.rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        }
+    }
+
     /// Draws an image scaled into `dst` (high quality when supported).
     pub fn image(&self, img: &PixelImage, dst: Rect) {
         if img.w == 0 || img.h == 0 || dst.is_empty() {
@@ -817,6 +865,16 @@ impl<'a> Canvas<'a> {
                         self.draw_bitmap(bmp.clone(), *dst);
                     }
                 }
+                Cmd::Polyline {
+                    pts,
+                    stroke,
+                    color,
+                    bounds,
+                } => {
+                    if bounds.intersects(&area) {
+                        self.polyline(pts, *stroke, *color);
+                    }
+                }
                 Cmd::PushClip(r) => self.push_clip(*r),
                 Cmd::PopClip => self.pop_clip(),
             }
@@ -863,6 +921,27 @@ fn shapes_bounds(shapes: &[Shape], x: f32, y: f32, scale: f32) -> Rect {
     let top = (y + b[1] * scale).floor() as i32 - 2;
     let right = (x + b[2] * scale).ceil() as i32 + 2;
     let bottom = (y + b[3] * scale).ceil() as i32 + 2;
+    Rect::new(left, top, right - left, bottom - top)
+}
+
+/// Window-pixel bounds of a polyline through `pts`, with room for the stroke and
+/// antialiasing.
+fn polyline_bounds(pts: &[(f32, f32)], stroke: f32) -> Rect {
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for &(x, y) in pts {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    if x0 > x1 || y0 > y1 {
+        return Rect::ZERO;
+    }
+    let pad = stroke + 2.0;
+    let left = (x0 - pad).floor() as i32;
+    let top = (y0 - pad).floor() as i32;
+    let right = (x1 + pad).ceil() as i32;
+    let bottom = (y1 + pad).ceil() as i32;
     Rect::new(left, top, right - left, bottom - top)
 }
 

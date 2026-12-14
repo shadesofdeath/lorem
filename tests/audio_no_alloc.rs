@@ -5,10 +5,14 @@
 //! plays through the real-time null output (the output of `LOREM_NULL_OUTPUT=1`: no
 //! device, no sound) and through the simulated exclusive-mode device (null runs with
 //! exclusive mode on: sample conversion); after a warm-up, steady playback with a
-//! volume change, a pause and a resume must not allocate there. The zones only count
-//! in debug builds (`cargo test`); in release builds the test checks nothing.
+//! volume change, a pause and a resume must not allocate there, nor with the
+//! parametric equalizer and the crossfeed (Faz 26) switched off and on while playing.
+//! The zones only count in debug builds (`cargo test`); in release builds the test
+//! checks nothing.
 
-use lorem::audio::engine::{Backend, Engine, Event, Source};
+use lorem::audio::dsp::crossfeed::CrossfeedPreset;
+use lorem::audio::dsp::peq::{Band, BandKind, PeqSettings};
+use lorem::audio::engine::{Backend, Dsp, Engine, Event, Source};
 use lorem::audio::fixtures::{quantize, sweep, write_flac, Pcm};
 use lorem::audio::output::{OutFormat, OutputKind, SimDevice};
 use lorem::sys::alloc::{zone_stats, Counting, ZoneStats};
@@ -57,12 +61,17 @@ fn zone_delta(before: ZoneStats) -> ZoneStats {
     }
 }
 
-fn plays_without_allocating(kind: OutputKind, name: &str) {
+/// `dsp`: DSP settings to play with, switched off after the steady second and on
+/// again with the resume.
+fn plays_without_allocating(kind: OutputKind, name: &str, dsp: Option<Dsp>) {
     if !cfg!(debug_assertions) {
         return;
     }
     let (dir, path) = fixture(name);
     let mut e = Engine::new(kind, Arc::new(|| {})).expect("engine");
+    if let Some(d) = &dsp {
+        e.set_dsp(d.clone());
+    }
     e.play(1, Source::file(&path), 0, false);
     // Warm-up: the device opens, the ring fills and the track becomes audible.
     let start = Instant::now();
@@ -77,10 +86,16 @@ fn plays_without_allocating(kind: OutputKind, name: &str) {
     run_for(&mut e, Duration::from_millis(1000));
     let steady = zone_delta(before);
     e.set_volume_db(-6.0);
+    if dsp.is_some() {
+        e.set_dsp(Dsp::default());
+    }
     run_for(&mut e, Duration::from_millis(300));
     e.pause(true);
     run_for(&mut e, Duration::from_millis(300));
     e.pause(false);
+    if let Some(d) = dsp {
+        e.set_dsp(d);
+    }
     run_for(&mut e, Duration::from_millis(300));
     let all = zone_delta(before);
     let (token, ms) = e.position();
@@ -106,7 +121,25 @@ fn plays_without_allocating(kind: OutputKind, name: &str) {
 
 #[test]
 fn null_output_playback_does_not_allocate_on_the_audio_thread() {
-    plays_without_allocating(OutputKind::null(), "null");
+    plays_without_allocating(OutputKind::null(), "null", None);
+}
+
+/// Faz 26: both run on the decode thread; the audio thread only copies.
+#[test]
+fn parametric_eq_and_crossfeed_playback_does_not_allocate_on_the_audio_thread() {
+    let dsp = Dsp {
+        peq: PeqSettings {
+            enabled: true,
+            preamp_db: -6.0,
+            bands: vec![
+                Band::new(BandKind::LowShelf, 105.0, 6.0, 0.7),
+                Band::new(BandKind::Peak, 3000.0, -3.0, 2.0),
+            ],
+        },
+        crossfeed: CrossfeedPreset::Default.settings(),
+        ..Dsp::default()
+    };
+    plays_without_allocating(OutputKind::null(), "peq", Some(dsp));
 }
 
 #[test]
@@ -120,5 +153,5 @@ fn simulated_exclusive_playback_does_not_allocate_on_the_audio_thread() {
         formats: Vec::new(),
         sink: None,
     });
-    plays_without_allocating(kind, "exclusive");
+    plays_without_allocating(kind, "exclusive", None);
 }

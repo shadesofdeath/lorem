@@ -52,7 +52,7 @@ pub enum Reapply {
     Audio,
     /// The engine's DSP settings: `[dsp]`, `playback.speed`, `playback.fade_ms`.
     Dsp,
-    /// `[dsp]`: an open Equalizer window shows the new values.
+    /// `[dsp]`: open Equalizer and Parametric EQ windows show the new values.
     Equalizer,
     /// `[output]`: playback moves to the new output (Playback › Output device).
     Output,
@@ -194,6 +194,7 @@ pub fn reset_state(st: &State) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::dsp::peq::{Band, BandKind};
     use crate::config::settings::{
         Language, Layout, LyricsAlign, LyricsFont, PlaybackOrder, Render, ReplayGainMode, Theme,
         TreeView,
@@ -354,6 +355,45 @@ mod tests {
         (
             "dsp.eq_preamp_db",
             |s| s.dsp.eq_preamp_db = -3.0,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.peq_enabled",
+            |s| s.dsp.peq_enabled = true,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.peq_preamp_db",
+            |s| s.dsp.peq_preamp_db = -6.5,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.peq_bands",
+            |s| {
+                s.dsp
+                    .peq_bands
+                    .push(Band::new(BandKind::Peak, 3000.0, -2.0, 2.0))
+            },
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.peq_profile",
+            |s| s.dsp.peq_profile = "HD 650".into(),
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.crossfeed_enabled",
+            |s| s.dsp.crossfeed_enabled = true,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.crossfeed_cutoff_hz",
+            |s| s.dsp.crossfeed_cutoff_hz = 650.0,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.crossfeed_feed_db",
+            |s| s.dsp.crossfeed_feed_db = 9.5,
             &[Reapply::Dsp, Reapply::Equalizer],
         ),
         (

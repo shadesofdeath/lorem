@@ -2,13 +2,14 @@
 //!
 //! Threads:
 //! * **decode** — opens tracks and runs the chain of §8.1: decoder → (CUE region) →
-//!   ReplayGain → channel map → equalizer → speed (WSOLA) → resampler → crossfade
-//!   mixer, then writes into a lock-free [`Ring`]. Track boundaries and seek targets
-//!   are [`Marker`]s with their frame index in the ring, so a gapless transition is
-//!   just the next track's samples following the last ones of the previous track; a
-//!   run (resampler, equalizer, stretcher) continues across tracks with the same
-//!   format. A crossfade decodes the outgoing track alongside the incoming one for the
-//!   fade's length and mixes both (equal power).
+//!   ReplayGain → channel map → equalizer → parametric equalizer → crossfeed (stereo
+//!   outputs) → speed (WSOLA) → resampler → crossfade mixer, then writes into a
+//!   lock-free [`Ring`]. Track boundaries and seek targets are [`Marker`]s with their
+//!   frame index in the ring, so a gapless transition is just the next track's samples
+//!   following the last ones of the previous track; a run (resampler, equalizers,
+//!   crossfeed, stretcher) continues across tracks with the same format. A crossfade
+//!   decodes the outgoing track alongside the incoming one for the fade's length and
+//!   mixes both (equal power).
 //! * **prefetch** — opens the next track 5 s (or the crossfade length + 1 s) before
 //!   the current one ends.
 //! * Internet radio (§14.1): an `http(s)://` source opens a
@@ -21,14 +22,17 @@
 //!   into account) and publishes the audible token / position through atomics. It
 //!   never allocates while playing.
 //!
-//! With every stage neutral (gain 1, equalizer off, speed 1.00×, no crossfade, fades
-//! idle, volume 0 dB) the samples reach the output untouched.
+//! With every stage neutral (gain 1, both equalizers off or flat, crossfeed off, speed
+//! 1.00×, no crossfade, fades idle, volume 0 dB) the samples reach the output
+//! untouched. The parametric equalizer and the crossfeed (Faz 26) fade in and out on
+//! their own; a run drops them once they are switched off and their fade has ended.
 //!
 //! DSD (Faz 27): a DSD file is converted to PCM ([`DsdOutput::Pcm`], the default) or,
 //! with [`DsdOutput::Dop`] on an exclusive-mode output whose device takes the DoP rate,
 //! sent as DoP: a [`DopDecoder`] delivers payload samples, the run only copies them (no
-//! ReplayGain, equalizer, speed, resampling or crossfade), the audio thread bypasses
-//! fades and volume (mute sends idle) and the device packs them under DoP markers.
+//! ReplayGain, equalizers, crossfeed, speed, resampling or crossfade), the audio thread
+//! bypasses fades and volume (mute sends idle) and the device packs them under DoP
+//! markers.
 //! Anything else (DoP off, shared mode, a rate DoP lacks, a device refusing the DoP
 //! format) plays the track as PCM; the reason comes once as `DoP unavailable: <reason>`
 //! in [`Event::Output`] and [`Backend::dsd_path`] tells how each DSD track plays.
@@ -40,8 +44,10 @@ use super::decoder::stream::{self, Cancel, StreamDecoder, StreamOpener, WinHttpO
 use super::decoder::{self, DecodeError, Decoder, Spec};
 use super::dop::{self, DopDecoder, DsdOutput, DsdPath, DsdProbe};
 use super::dsp::channels::ChannelMap;
+use super::dsp::crossfeed::{Crossfeed, CrossfeedSettings};
 use super::dsp::eq::{Equalizer, BAND_COUNT};
 use super::dsp::gain::{FadeState, Fader, VolumeRamp, MAX_FADE_MS, SKIP_FADE_MS, VOLUME_RAMP_MS};
+use super::dsp::peq::{ParametricEq, PeqSettings};
 use super::dsp::resample::Resampler;
 use super::dsp::speed::{TimeStretch, MAX_SPEED, MIN_SPEED, SPEED_STEP};
 use super::output::{DeviceFormat, OutFormat, Output, OutputKind, StreamHint};
@@ -84,11 +90,17 @@ impl Source {
 
 /// Engine-wide DSP settings (README §8.1). They apply to audio decoded from the moment
 /// they arrive (the decode-ahead is kept short for that).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dsp {
     pub eq_enabled: bool,
     pub eq_preamp_db: f32,
     pub eq_bands_db: [f32; BAND_COUNT],
+    /// Parametric equalizer (Faz 26): headphone correction profiles and hand-made
+    /// bands, after the graphic equalizer.
+    pub peq: PeqSettings,
+    /// Headphone crossfeed (Faz 26), after the parametric equalizer; only a stereo
+    /// output is processed.
+    pub crossfeed: CrossfeedSettings,
     /// Playback speed 0.50–2.00 in steps of 0.05 (1.00 = stretcher bypassed).
     pub speed: f32,
     /// Pause/stop fade (0–500 ms); manual skips and seeks fade for at most 100 ms.
@@ -102,6 +114,8 @@ impl Default for Dsp {
             eq_enabled: false,
             eq_preamp_db: 0.0,
             eq_bands_db: [0.0; BAND_COUNT],
+            peq: PeqSettings::default(),
+            crossfeed: CrossfeedSettings::default(),
             speed: 1.0,
             fade_ms: 0,
         }
@@ -112,6 +126,16 @@ impl Dsp {
     /// The equalizer changes the signal (enabled and not flat).
     pub fn eq_active(&self) -> bool {
         self.eq_enabled && (self.eq_preamp_db != 0.0 || self.eq_bands_db.iter().any(|b| *b != 0.0))
+    }
+
+    /// The parametric equalizer changes the signal (enabled and not flat).
+    pub fn peq_active(&self) -> bool {
+        !self.peq.is_flat()
+    }
+
+    /// The crossfeed is on (it works on stereo outputs only).
+    pub fn crossfeed_active(&self) -> bool {
+        self.crossfeed.enabled
     }
 
     /// Speed on the 0.05 grid within 0.50–2.00 (non-finite → 1.00).
@@ -744,6 +768,11 @@ struct Run {
     map: ChannelMap,
     /// Present while the equalizer changes the signal.
     eq: Option<Equalizer>,
+    /// Present while the parametric equalizer changes the signal or fades out (boxed:
+    /// its filter state is large).
+    peq: Option<Box<ParametricEq>>,
+    /// Present while the crossfeed works on a stereo output or fades out.
+    crossfeed: Option<Crossfeed>,
     /// Present once the speed left 1.00× (at 1.00× it copies verbatim).
     stretch: Option<TimeStretch>,
     res: Option<Resampler>,
@@ -752,7 +781,7 @@ struct Run {
     /// Ring frame index of the run's first output frame.
     base: u64,
     /// DoP payload samples: copied to the output channels and nothing else (no gain,
-    /// equalizer, speed or resampling).
+    /// equalizers, crossfeed, speed or resampling).
     dop: bool,
 }
 
@@ -778,6 +807,8 @@ impl Run {
             out_channels: (out.channels as usize).max(1),
             map,
             eq: None,
+            peq: None,
+            crossfeed: None,
             stretch: None,
             res,
             in_frames: 0,
@@ -785,11 +816,19 @@ impl Run {
             dop,
         };
         run.configure(dsp);
+        // A new run starts at the settings: no fade-in at the start of a track.
+        if let Some(p) = run.peq.as_mut() {
+            p.reset();
+        }
+        if let Some(c) = run.crossfeed.as_mut() {
+            c.reset();
+        }
         Ok(run)
     }
 
     /// Follows the DSP settings (filter state survives gain changes); a DoP run has no
-    /// DSP.
+    /// DSP. The parametric equalizer and the crossfeed fade to the new settings (also
+    /// when switched off: [`Run::drop_idle`] removes them once the fade is over).
     fn configure(&mut self, dsp: &Dsp) {
         if self.dop {
             return;
@@ -801,6 +840,20 @@ impl Run {
                 .set_gains(dsp.eq_preamp_db, &dsp.eq_bands_db);
         } else {
             self.eq = None;
+        }
+        if dsp.peq_active() {
+            self.peq
+                .get_or_insert_with(|| Box::new(ParametricEq::new(rate)))
+                .configure(&dsp.peq);
+        } else if let Some(p) = self.peq.as_mut() {
+            p.configure(&dsp.peq);
+        }
+        if dsp.crossfeed_active() && ch == 2 {
+            self.crossfeed
+                .get_or_insert_with(|| Crossfeed::new(rate))
+                .configure(&dsp.crossfeed);
+        } else if let Some(c) = self.crossfeed.as_mut() {
+            c.set_enabled(false);
         }
         let speed = dsp.speed();
         if speed != 1.0 || self.stretch.is_some() {
@@ -835,10 +888,27 @@ impl Run {
             && self.dop == dop
     }
 
-    /// A stage changes the samples: equalizer, resampling or remixing (a mono source
-    /// copied to every channel stays untouched). Gain and speed are the caller's.
+    /// A stage changes the samples: an equalizer, the crossfeed, resampling or
+    /// remixing (a mono source copied to every channel stays untouched). Gain and
+    /// speed are the caller's.
     fn processed(&self) -> bool {
-        self.eq.is_some() || self.res.is_some() || (!self.map.is_identity() && self.channels != 1)
+        self.eq.is_some()
+            || self.peq.is_some()
+            || self.crossfeed.is_some()
+            || self.res.is_some()
+            || (!self.map.is_identity() && self.channels != 1)
+    }
+
+    /// Drops the parametric equalizer and the crossfeed once they no longer change
+    /// the samples (switched off or flat, fade over): the chain is bit-identical
+    /// without them, and [`Run::processed`] says so.
+    fn drop_idle(&mut self) {
+        if self.peq.as_ref().is_some_and(|p| !p.is_active()) {
+            self.peq = None;
+        }
+        if self.crossfeed.as_ref().is_some_and(|c| !c.is_active()) {
+            self.crossfeed = None;
+        }
     }
 
     /// Output frames this run has produced (or will, once its tail is flushed).
@@ -856,11 +926,18 @@ impl Run {
         if let Some(eq) = self.eq.as_mut() {
             eq.reset();
         }
+        if let Some(p) = self.peq.as_mut() {
+            p.reset();
+        }
+        if let Some(c) = self.crossfeed.as_mut() {
+            c.reset();
+        }
         if let Some(ts) = self.stretch.as_mut() {
             ts.reset();
         }
         self.in_frames = 0;
         self.base = base;
+        self.drop_idle();
     }
 }
 
@@ -873,8 +950,9 @@ struct Bufs {
 }
 
 /// Decodes up to one chunk of `s` through the chain (ReplayGain → channel map →
-/// equalizer → speed → resampler; a DoP run only maps channels) and appends the
-/// output; false at the end (`s.eof`) or when a stream gave up waiting for data.
+/// equalizer → parametric equalizer → crossfeed → speed → resampler; a DoP run only
+/// maps channels) and appends the output; false at the end (`s.eof`) or when a stream
+/// gave up waiting for data.
 fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> bool {
     let ch = (s.spec.channels as usize).max(1);
     let mut want = CHUNK;
@@ -917,6 +995,13 @@ fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> b
     if let Some(eq) = run.eq.as_mut() {
         eq.process(data);
     }
+    if let Some(p) = run.peq.as_mut() {
+        p.process(data, run.out_channels);
+    }
+    if let Some(c) = run.crossfeed.as_mut() {
+        c.process(data, run.out_channels);
+    }
+    run.drop_idle();
     let data: &[f32] = match run.stretch.as_mut() {
         Some(ts) => {
             b.stretched.clear();
@@ -1504,13 +1589,13 @@ impl DecodeThread {
 
     fn set_dsp(&mut self, dsp: Dsp) {
         let speed_changed = dsp.speed() != self.dsp.speed();
-        self.dsp = dsp;
         if let Some(r) = self.run.as_mut() {
             r.configure(&dsp);
         }
         if let Some(f) = self.fading.as_mut() {
             f.run.configure(&dsp);
         }
+        self.dsp = dsp;
         self.announce_source();
         // DoP plays at 1.00× whatever the setting.
         if !speed_changed || self.cur.as_ref().is_some_and(Stream::dop) {
@@ -1527,7 +1612,7 @@ impl DecodeThread {
                 pos_ms: cur.pos_ms(cur.frame),
                 kind: MarkerKind::Start,
                 epoch: ring.epoch(),
-                speed: dsp.speed(),
+                speed: self.dsp.speed(),
             });
         }
     }
@@ -1679,13 +1764,20 @@ impl DecodeThread {
             return;
         };
         let start = outbuf.len();
-        if !produce(cur, run, bufs, outbuf) {
-            return;
-        }
-        if let Some(f) = fading.as_mut() {
-            if f.mix(&mut outbuf[start..], run.out_channels, bufs) {
-                *fading = None;
+        let processed = run.processed();
+        let more = produce(cur, run, bufs, outbuf);
+        // The parametric equalizer or the crossfeed was dropped after fading out:
+        // the samples are untouched again (no dither from now on).
+        let changed = run.processed() != processed;
+        if more {
+            if let Some(f) = fading.as_mut() {
+                if f.mix(&mut outbuf[start..], run.out_channels, bufs) {
+                    *fading = None;
+                }
             }
+        }
+        if changed {
+            self.announce_source();
         }
     }
 

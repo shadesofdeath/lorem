@@ -1,8 +1,10 @@
 //! Engine DSP chain with the lossless capture output (no audio device, no sound):
-//! ReplayGain scale, untouched neutral chain, equalizer, speed, crossfade and the
-//! pause/stop fades (README §8.1).
+//! ReplayGain scale, untouched neutral chain, equalizer, parametric equalizer and
+//! crossfeed (Faz 26), speed, crossfade and the pause/stop fades (README §8.1).
 
-use lorem::audio::dsp::analysis::{channel, sine, tone_amplitude};
+use lorem::audio::dsp::analysis::{channel, max_abs_step, sine, tone_amplitude};
+use lorem::audio::dsp::crossfeed::{CrossfeedPreset, CrossfeedSettings};
+use lorem::audio::dsp::peq::{Band, BandKind, PeqSettings};
 use lorem::audio::engine::{Backend, Dsp, Engine, Event, Source};
 use lorem::audio::fixtures::{write_wav, Pcm};
 use lorem::audio::output::{OutFormat, OutputKind};
@@ -151,6 +153,203 @@ fn equalizer_flat_is_bit_identical_and_bands_shape_the_tone() {
     e.play(3, Source::file(&path), 0, false);
     run_until(&mut e, |ev| matches!(ev, Event::Ended { token: 3 }));
     assert_eq!(taken(&sink), signal);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Faz 26: the parametric equalizer runs in the chain; a tone through a band
+/// changes level as `PeqSettings::response_db` predicts, and off or flat is
+/// bit-identical.
+#[test]
+fn parametric_eq_shapes_the_tone_as_its_response_predicts() {
+    let dir = temp_dir("peq");
+    let rate = 44100;
+    // 100 Hz + 3 kHz, 2 s.
+    let low = sine(100.0, rate, 2.0, 0.2, 2);
+    let high = sine(3000.0, rate, 2.0, 0.2, 2);
+    let signal: Vec<f32> = low.iter().zip(&high).map(|(a, b)| a + b).collect();
+    let path = dir.join("mix.wav");
+    write_wav(&path, rate, 2, Pcm::F32, &signal).expect("write");
+    let (mut e, sink) = capture(rate);
+    // Enabled without bands: flat, bit-identical.
+    e.set_dsp(Dsp {
+        peq: PeqSettings {
+            enabled: true,
+            ..PeqSettings::default()
+        },
+        ..Dsp::default()
+    });
+    e.play(1, Source::file(&path), 0, false);
+    run_until(&mut e, |ev| matches!(ev, Event::Ended { token: 1 }));
+    assert_eq!(taken(&sink), signal, "enabled but flat: bit-identical");
+    // A +9 dB peak at 100 Hz, a -4 dB high shelf at 2 kHz and -3 dB of preamp.
+    let peq = PeqSettings {
+        enabled: true,
+        preamp_db: -3.0,
+        bands: vec![
+            Band::new(BandKind::Peak, 100.0, 9.0, 1.0),
+            Band::new(BandKind::HighShelf, 2000.0, -4.0, 0.7),
+        ],
+    };
+    e.set_dsp(Dsp {
+        peq: peq.clone(),
+        ..Dsp::default()
+    });
+    e.play(2, Source::file(&path), 0, false);
+    run_until(&mut e, |ev| matches!(ev, Event::Ended { token: 2 }));
+    let out = taken(&sink);
+    assert_eq!(out.len(), signal.len());
+    for ch in 0..2 {
+        let got = channel(&out, 2, ch);
+        // Steady state (after the filters settle).
+        let mid = &got[rate as usize / 2..rate as usize * 3 / 2];
+        for freq in [100.0f32, 3000.0] {
+            let want = 10f64.powf(peq.response_db(f64::from(freq), rate) / 20.0);
+            let gain = f64::from(tone_amplitude(mid, rate as f32, freq) / 0.2);
+            assert!(
+                (gain / want - 1.0).abs() < 0.03,
+                "channel {ch}, {freq} Hz: gain {gain}, predicted {want}"
+            );
+        }
+    }
+    // Switched off again (bands kept): untouched.
+    e.set_dsp(Dsp {
+        peq: PeqSettings {
+            enabled: false,
+            ..peq
+        },
+        ..Dsp::default()
+    });
+    e.play(3, Source::file(&path), 0, false);
+    run_until(&mut e, |ev| matches!(ev, Event::Ended { token: 3 }));
+    assert_eq!(taken(&sink), signal, "switched off: bit-identical");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Faz 26: the crossfeed feeds each channel into the other as its response
+/// predicts on a stereo output, leaves other outputs alone, and is bit-identical
+/// when off.
+#[test]
+fn crossfeed_mixes_the_channels_of_a_stereo_output_only() {
+    let dir = temp_dir("crossfeed");
+    let rate = 44100;
+    // 300 Hz on the left only, 2 s.
+    let left = sine(300.0, rate, 2.0, 0.3, 1);
+    let signal: Vec<f32> = left.iter().flat_map(|&l| [l, 0.0]).collect();
+    let path = dir.join("left.wav");
+    write_wav(&path, rate, 2, Pcm::F32, &signal).expect("write");
+    let (mut e, sink) = capture(rate);
+    let settings = CrossfeedPreset::Default.settings();
+    e.set_dsp(Dsp {
+        crossfeed: settings,
+        ..Dsp::default()
+    });
+    e.play(1, Source::file(&path), 0, false);
+    run_until(&mut e, |ev| matches!(ev, Event::Ended { token: 1 }));
+    let out = taken(&sink);
+    assert_eq!(out.len(), signal.len());
+    let (direct_db, cross_db) = settings.response_db(300.0, rate);
+    let span = rate as usize / 2..rate as usize * 3 / 2;
+    let l = tone_amplitude(&channel(&out, 2, 0)[span.clone()], rate as f32, 300.0);
+    let r = tone_amplitude(&channel(&out, 2, 1)[span], rate as f32, 300.0);
+    let (want_l, want_r) = (10f64.powf(direct_db / 20.0), 10f64.powf(cross_db / 20.0));
+    assert!(cross_db < -3.0, "the cross path is quieter: {cross_db} dB");
+    assert!(
+        (f64::from(l / 0.3) / want_l - 1.0).abs() < 0.03,
+        "direct {} vs {want_l}",
+        l / 0.3
+    );
+    assert!(
+        (f64::from(r / 0.3) / want_r - 1.0).abs() < 0.03,
+        "cross {} vs {want_r}",
+        r / 0.3
+    );
+    // Off: untouched.
+    e.set_dsp(Dsp::default());
+    e.play(2, Source::file(&path), 0, false);
+    run_until(&mut e, |ev| matches!(ev, Event::Ended { token: 2 }));
+    assert_eq!(taken(&sink), signal, "off: bit-identical");
+    drop(e);
+
+    // A mono output: the crossfeed does not apply (same samples as off).
+    let mono = |crossfeed: CrossfeedSettings| {
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let kind = OutputKind::Capture {
+            format: OutFormat {
+                rate,
+                channels: 1,
+                mask: 0x4,
+            },
+            sink: Arc::clone(&sink),
+        };
+        let mut e = Engine::new(kind, Arc::new(|| {})).expect("engine");
+        e.set_dsp(Dsp {
+            crossfeed,
+            ..Dsp::default()
+        });
+        e.play(1, Source::file(&path), 0, false);
+        run_until(&mut e, |ev| matches!(ev, Event::Ended { token: 1 }));
+        taken(&sink)
+    };
+    let off = mono(CrossfeedSettings::default());
+    assert_eq!(off.len(), signal.len() / 2);
+    assert_eq!(mono(settings), off, "mono output: no crossfeed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Faz 26: switched off during playback, the parametric equalizer and the
+/// crossfeed fade out (no click), the run drops them and the output is the source
+/// again, sample for sample. The paced capture drains in real time like a device,
+/// so the switch lands in the middle of the track (the decode-ahead is 300 ms).
+#[test]
+fn parametric_eq_and_crossfeed_fade_out_when_switched_off() {
+    let dir = temp_dir("peq-off");
+    let rate = 44100;
+    let signal = sine(440.0, rate, 2.0, 0.4, 2);
+    let path = dir.join("tone.wav");
+    write_wav(&path, rate, 2, Pcm::F32, &signal).expect("write");
+    let sink = Arc::new(Mutex::new(Vec::new()));
+    let kind = OutputKind::PacedCapture {
+        format: OutFormat {
+            rate,
+            channels: 2,
+            mask: 0x3,
+        },
+        sink: Arc::clone(&sink),
+    };
+    let mut e = Engine::new(kind, Arc::new(|| {})).expect("engine");
+    e.set_dsp(Dsp {
+        peq: PeqSettings {
+            enabled: true,
+            preamp_db: -6.0,
+            bands: vec![Band::new(BandKind::Peak, 440.0, 6.0, 2.0)],
+        },
+        crossfeed: CrossfeedPreset::JanMeier.settings(),
+        ..Dsp::default()
+    });
+    e.play(1, Source::file(&path), 0, false);
+    // Half a second of processed audio, then off.
+    wait_len(&sink, rate as usize);
+    e.set_dsp(Dsp::default());
+    run_until(&mut e, |ev| matches!(ev, Event::Ended { token: 1 }));
+    e.stop();
+    drop(e);
+    let out = taken(&sink);
+    // Underruns are padded with exact zeros: compare up to the last sound.
+    let end = |v: &[f32]| v.iter().rposition(|&x| x != 0.0).map_or(0, |i| i + 1);
+    let (out_end, sig_end) = (end(&out), end(&signal));
+    let second = rate as usize * 2;
+    assert!(out_end >= second * 3 / 2, "{out_end} samples");
+    assert!(
+        out[out_end - second..out_end] == signal[sig_end - second..sig_end],
+        "the last second is the source again"
+    );
+    // Something was processed before.
+    let k = out_end.min(sig_end);
+    assert!(out[out_end - k..out_end - second] != signal[sig_end - k..sig_end - second]);
+    // Fades, not jumps: no step much larger than the tone's own.
+    let limit = max_abs_step(&signal, 2) * 2.0;
+    let step = max_abs_step(&out[..out_end], 2);
+    assert!(step <= limit, "click: {step} > {limit}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

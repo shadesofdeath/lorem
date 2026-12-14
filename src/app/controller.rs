@@ -207,6 +207,8 @@ pub enum InlineEdit {
 pub struct Env {
     pub always_on_top: bool,
     pub exclusive: bool,
+    /// Headphone crossfeed on (`[dsp] crossfeed_enabled`, Faz 26).
+    pub crossfeed: bool,
     pub lyrics_visible: bool,
     pub devices: Vec<String>,
     pub device: Option<usize>,
@@ -1433,6 +1435,7 @@ impl Controller {
             keys: &self.keys,
             always_on_top: self.env.always_on_top,
             exclusive: self.env.exclusive,
+            crossfeed: self.env.crossfeed,
             devices: &self.env.devices,
             device: self.env.device,
             can_undo: self.undo_state().0,

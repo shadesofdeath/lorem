@@ -18,6 +18,8 @@ pub struct MenuEnv<'a> {
     pub keys: &'a KeyMap,
     pub always_on_top: bool,
     pub exclusive: bool,
+    /// Headphone crossfeed on (Playback › Headphone crossfeed, Faz 26).
+    pub crossfeed: bool,
     /// Output device names (index = `Cmd::OutputDevice`), `None` selected = follow default.
     pub devices: &'a [String],
     pub device: Option<usize>,
@@ -257,6 +259,9 @@ fn playback(e: &MenuEnv) -> Menu {
         Item::sep(),
         Item::sub(tx("menu.playback.speed"), Menu::new(speed_items)),
         e.item(tx("menu.playback.equalizer"), Cmd::Equalizer),
+        e.item(tx("menu.playback.parametric_eq"), Cmd::ParametricEq),
+        e.item(tx("menu.playback.crossfeed"), Cmd::Crossfeed)
+            .checked(e.crossfeed),
         Item::sep(),
         Item::sub(tx("menu.playback.output_device"), Menu::new(dev_items)),
         e.item(tx("menu.playback.exclusive"), Cmd::Exclusive)
@@ -625,6 +630,7 @@ mod tests {
             keys: &keys,
             always_on_top: false,
             exclusive: false,
+            crossfeed: true,
             devices: &devices,
             device: None,
             can_undo: true,

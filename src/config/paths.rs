@@ -114,6 +114,11 @@ impl Paths {
         self.cache.join("radio")
     }
 
+    /// AutoEQ's headphone index for the Parametric EQ window (Faz 26: 7-day cache).
+    pub fn autoeq_cache_dir(&self) -> PathBuf {
+        self.cache.join("autoeq")
+    }
+
     /// Creates the directories that must exist.
     pub fn ensure(&self) {
         for d in [
@@ -153,6 +158,7 @@ mod tests {
             p.logs_dir(),
             p.art_cache_dir(),
             p.radio_cache_dir(),
+            p.autoeq_cache_dir(),
         ]
     }
 
@@ -182,6 +188,7 @@ mod tests {
         assert_eq!(p.logs_dir(), data.join("logs"));
         assert_eq!(p.art_cache_dir(), data.join(r"cache\art"));
         assert_eq!(p.radio_cache_dir(), data.join(r"cache\radio"));
+        assert_eq!(p.autoeq_cache_dir(), data.join(r"cache\autoeq"));
     }
 
     #[test]

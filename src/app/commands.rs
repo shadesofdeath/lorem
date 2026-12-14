@@ -63,6 +63,10 @@ pub enum Cmd {
     Speed(u16),
     SpeedCustom,
     Equalizer,
+    /// Playback › Parametric EQ… (Faz 26).
+    ParametricEq,
+    /// Playback › Headphone crossfeed: on / off (Faz 26).
+    Crossfeed,
     OutputDefault,
     /// Output device by index in the enumerated list.
     OutputDevice(u16),
@@ -85,6 +89,9 @@ pub enum Cmd {
     Capitalize,
     /// Equalizer window › preset list: preset N of the window's list (not bindable).
     EqPreset(u16),
+    /// Parametric EQ window › an open combo list (filter type, crossfeed
+    /// preset): entry N of that list (not bindable).
+    PeqChoice(u16),
     /// Radio browser › station menu entry N (not bindable): 0 Play, 1 Add to
     /// current playlist, 2 favourite on / off, 3 Open homepage, 4 Copy stream URL.
     RadioMenu(u8),
@@ -227,6 +234,8 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::Speed(125), "playback.speed_125"),
     (Cmd::Speed(150), "playback.speed_150"),
     (Cmd::Equalizer, "playback.equalizer"),
+    (Cmd::ParametricEq, "playback.parametric_eq"),
+    (Cmd::Crossfeed, "playback.crossfeed"),
     (Cmd::Exclusive, "playback.exclusive"),
     (Cmd::SeekBack, "playback.seek_back"),
     (Cmd::SeekForward, "playback.seek_forward"),
