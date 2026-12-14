@@ -6,6 +6,18 @@ Lorem is a dense, native music player for Windows, written in Rust on Win32 and
 Direct2D/DirectWrite: compact, plain and functional, with Light and Dark themes that follow
 Windows and an English and Turkish interface.
 
+## New in 0.2.2
+
+A polish release: no new features, the same look, fewer rough edges at small window sizes and in
+Turkish.
+
+- Narrow playlists keep the Duration column: wide columns shrink first, then Title.
+- The Properties panel's name column fits its longest name.
+- A lyrics line cut by the panel's edge fades instead of showing half its letters.
+- The empty-playlist hint wraps in a narrow panel.
+- The Search lyrics window is larger (760×480), so artist, title and album names are readable.
+- The Year box of the CD ripping window fits a full date.
+
 ## New in 0.2.1
 
 - The main window opens smaller (1000×600) and centred on the screen. A window saved by 0.2.0
