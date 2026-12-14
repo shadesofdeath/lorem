@@ -190,6 +190,7 @@ pub fn reset(current: &Settings) -> Settings {
     Settings {
         tagging: crate::config::settings::TaggingSettings {
             quick: current.tagging.quick.clone(),
+            ..Default::default()
         },
         library: current.library.clone(),
         lastfm: current.lastfm.clone(),
@@ -500,6 +501,11 @@ mod tests {
             "discord.client_id",
             |s| s.discord.client_id = "1".into(),
             &[Reapply::Discord],
+        ),
+        (
+            "tagging.when_unwritable",
+            |s| s.tagging.when_unwritable = crate::config::settings::WhenUnwritable::Library,
+            &[Reapply::Tagging],
         ),
     ];
 

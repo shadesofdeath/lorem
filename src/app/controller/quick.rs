@@ -10,7 +10,7 @@ use super::tags::taggable;
 use super::Controller;
 use crate::app::quick_tags::{self, Target};
 use crate::app::tagger::Batch;
-use crate::config::settings::{QuickTag, QUICK_TAGS_MAX};
+use crate::config::settings::{QuickTag, WhenUnwritable, QUICK_TAGS_MAX};
 use crate::library::track::TrackInfo;
 use std::borrow::Borrow;
 
@@ -78,18 +78,57 @@ impl Controller {
                 let (files, regions): (Vec<&TrackInfo>, Vec<&TrackInfo>) =
                     tracks.into_iter().partition(|t| taggable(t));
                 if !regions.is_empty() {
-                    self.message(crate::tn!(
-                        "quick_tags.regions_skipped",
-                        regions.len() as u64,
-                        count = regions.len()
-                    ));
+                    self.quick_tag_regions(&op, &regions);
                 }
                 let paths: Vec<String> = files.iter().map(|t| t.path.clone()).collect();
+                // Values the library keeps for the field count instead of the
+                // file's (Faz 47).
+                let known: crate::app::tagger::Known = files
+                    .iter()
+                    .filter_map(|t| {
+                        let o = self.m.store.external().get(&t.path, 0)?;
+                        Some((t.path.to_lowercase(), o.get(&op.field)?.clone()))
+                    })
+                    .collect();
                 if !paths.is_empty() {
-                    self.fx.quick_plans.push((op, paths));
+                    self.fx.quick_plans.push((op, paths, known));
                 }
             }
         }
+    }
+
+    /// CUE sheet tracks have no tags of their own: with external tags (Faz 47)
+    /// the preset goes to the library, planned from the values shown;
+    /// otherwise they are left out.
+    fn quick_tag_regions(&mut self, op: &quick_tags::QuickOp, regions: &[&TrackInfo]) {
+        if self.ext.mode == WhenUnwritable::Never {
+            self.message(crate::tn!(
+                "quick_tags.regions_skipped",
+                regions.len() as u64,
+                count = regions.len()
+            ));
+            return;
+        }
+        let current: Vec<Vec<String>> = regions
+            .iter()
+            .map(|t| {
+                let mut f = crate::app::tagedit::fields_from_info(t);
+                if let Some(o) = self.m.store.external().get(&t.path, t.subsong) {
+                    crate::library::external::apply_fields(&mut f, o);
+                }
+                quick_tags::values_in(&f, &op.field)
+            })
+            .collect();
+        let items: Vec<super::external::Unwritable> = regions
+            .iter()
+            .zip(quick_tags::plan(op, &current))
+            .filter_map(|(t, e)| Some((t.path.clone(), t.subsong, vec![e?])))
+            .collect();
+        if items.is_empty() {
+            self.message(crate::t!("quick_tags.nothing").to_string());
+            return;
+        }
+        self.unwritable(items);
     }
 
     /// The library rating of `tracks` (a rating preset): the tracks shown
@@ -175,7 +214,7 @@ mod tests {
         c.exec(&gfx, Cmd::QuickTag(0));
         let fx = c.take_effects();
         assert_eq!(fx.quick_plans.len(), 1);
-        let (op, paths) = &fx.quick_plans[0];
+        let (op, paths, _) = &fx.quick_plans[0];
         assert_eq!(op.field, "MOOD");
         assert_eq!(op.mode, QuickMode::Toggle);
         assert_eq!(paths.len(), 2);

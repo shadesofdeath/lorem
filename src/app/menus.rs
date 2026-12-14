@@ -478,6 +478,12 @@ fn tagging_menu(e: &MenuEnv, enabled: bool) -> Menu {
             .enabled(enabled),
         e.item(tx("menu.tagging.export_stats"), Cmd::ExportTagStats)
             .enabled(enabled),
+        // Faz 47: tag values the library keeps for files that cannot take them.
+        Item::sep(),
+        e.item(tx("menu.tagging.export_external"), Cmd::ExportExternalTags)
+            .enabled(enabled && !e.m.store.external().is_empty()),
+        e.item(tx("menu.tagging.clear_external"), Cmd::ClearExternalTags)
+            .enabled(enabled && !e.m.store.external().is_empty()),
     ])
 }
 

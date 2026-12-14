@@ -27,9 +27,13 @@ pub enum TagEvent {
         seq: u64,
         files: Vec<(String, Result<Fields, String>)>,
     },
-    /// A write batch finished: every file's fresh information, or the error.
+    /// A write batch finished: every file's fresh information, or the error;
+    /// `unwritable`: the failed files that cannot be tagged at all
+    /// ([`write::cannot_be_tagged`]) with their edits, for the library to keep
+    /// as external tags (Faz 47).
     Written {
         results: Vec<(String, Result<TrackInfo, String>)>,
+        unwritable: Vec<(String, Vec<Edit>)>,
     },
     /// A quick tag preset was planned (Faz 45): the edits of the files that
     /// change, and the files whose tags could not be read (path, reason).
@@ -40,9 +44,16 @@ pub enum TagEvent {
 }
 
 enum Job {
-    Read { seq: u64, paths: Vec<String> },
+    Read {
+        seq: u64,
+        paths: Vec<String>,
+    },
     Write(Batch),
-    Quick { op: QuickOp, paths: Vec<String> },
+    Quick {
+        op: QuickOp,
+        paths: Vec<String>,
+        known: Known,
+    },
     Quit,
 }
 
@@ -95,9 +106,12 @@ impl Tagger {
 
     /// Plans quick tag preset `op` for `paths` from their current tags
     /// (answered with [`TagEvent::Planned`]; nothing is written).
-    pub fn plan_quick(&self, op: QuickOp, paths: Vec<String>) {
+    /// Plans preset `op` for `paths` ([`TagEvent::Planned`]); `known`: the
+    /// field's values the library keeps for some of them (external tags,
+    /// Faz 47), which count instead of the file's.
+    pub fn plan_quick(&self, op: QuickOp, paths: Vec<String>, known: Known) {
         if !paths.is_empty() {
-            let _ = self.tx.send(Job::Quick { op, paths });
+            let _ = self.tx.send(Job::Quick { op, paths, known });
         }
     }
 
@@ -132,26 +146,39 @@ fn worker(rx: Receiver<Job>, send: impl Fn(TagEvent)) {
                 send(TagEvent::Fields { seq, files });
             }
             Job::Write(batch) => {
+                let mut unwritable = Vec::new();
                 let results = batch
                     .into_iter()
                     .map(|(p, edits)| {
                         let path = Path::new(&p);
-                        let r =
-                            write::write(path, &edits).and_then(|()| crate::tags::read::read(path));
+                        let r = write::write(path, &edits);
+                        if r.is_err() && write::cannot_be_tagged(path) {
+                            unwritable.push((p.clone(), edits));
+                        }
+                        let r = r.and_then(|()| crate::tags::read::read(path));
                         (p, r)
                     })
                     .collect();
-                send(TagEvent::Written { results });
-            }
-            Job::Quick { op, paths } => {
-                let (batch, errors) = plan_files(&op, paths, |p| {
-                    fields::read_fields(Path::new(p)).map(|f| quick_tags::values_in(&f, &op.field))
+                send(TagEvent::Written {
+                    results,
+                    unwritable,
                 });
+            }
+            Job::Quick { op, paths, known } => {
+                let (batch, errors) =
+                    plan_files(&op, paths, |p| match known.get(&p.to_lowercase()) {
+                        Some(values) => Ok(values.clone()),
+                        None => fields::read_fields(Path::new(p))
+                            .map(|f| quick_tags::values_in(&f, &op.field)),
+                    });
                 send(TagEvent::Planned { batch, errors });
             }
         }
     }
 }
+
+/// Values of a field by lower-case path (external tags, Faz 47).
+pub type Known = std::collections::HashMap<String, Vec<String>>;
 
 /// The edits of preset `op` for `paths`, from their current values of the
 /// field as `read` gives them; files that cannot be read are left out (and
@@ -185,6 +212,73 @@ fn plan_files(
 mod tests {
     use super::*;
     use crate::config::settings::QuickMode;
+
+    /// Faz 47: a write that fails because the file cannot be tagged (here a
+    /// read-only file, then a format without a tag writer) comes back with
+    /// its edits for the library; a missing file does not.
+    #[test]
+    fn files_that_cannot_be_tagged_come_back_with_their_edits() {
+        let dir = std::env::temp_dir().join(format!("lorem-tagger-ro-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let wav = dir.join("ro.wav");
+        crate::audio::fixtures::write_wav(
+            &wav,
+            8000,
+            1,
+            crate::audio::fixtures::Pcm::I16,
+            &[0.0; 800],
+        )
+        .expect("wav");
+        let other = dir.join("notes.txt");
+        std::fs::write(&other, "not audio").expect("txt");
+        let set_ro = |on: bool| {
+            let mut perm = std::fs::metadata(&wav).expect("meta").permissions();
+            perm.set_readonly(on);
+            std::fs::set_permissions(&wav, perm).expect("perm");
+        };
+        assert!(fields::read_fields(&wav).expect("read").writable);
+        set_ro(true);
+        assert!(write::cannot_be_tagged(&wav));
+        // Properties sees it before any write.
+        assert!(!fields::read_fields(&wav).expect("read").writable);
+        assert!(write::cannot_be_tagged(&other));
+        assert!(!write::cannot_be_tagged(&dir.join("missing.wav")));
+        let t = Tagger::start(None);
+        let edit = || {
+            vec![Edit::Set {
+                name: "Genre".into(),
+                values: vec!["Jazz".into()],
+            }]
+        };
+        let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        t.write(vec![
+            (text(&wav), edit()),
+            (text(&other), edit()),
+            (text(&dir.join("missing.wav")), edit()),
+        ]);
+        let mut got = None;
+        for _ in 0..500 {
+            if let Some(e) = t.take().into_iter().next() {
+                got = Some(e);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        set_ro(false);
+        let Some(TagEvent::Written {
+            results,
+            unwritable,
+        }) = got
+        else {
+            panic!("no answer");
+        };
+        assert!(results.iter().all(|(_, r)| r.is_err()));
+        let paths: Vec<&str> = unwritable.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, [text(&wav), text(&other)]);
+        assert_eq!(unwritable[0].1.len(), 1);
+        drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_toggle_plan_looks_at_every_readable_file() {

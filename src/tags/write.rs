@@ -108,6 +108,37 @@ pub fn is_writable(path: &Path) -> bool {
     !super::dsd::is_dsd(path) && native::file_type(path).is_ok_and(native::writable)
 }
 
+/// Whether no tag can be written to `path` at all (Faz 47: the library keeps
+/// such edits as external tags): a file in a format without a tag writer, a
+/// read-only file, or one in a place that refuses writing (access denied,
+/// write-protected or read-only media). A missing file, or one another
+/// program holds open, is not such a file: a later write may work.
+pub fn cannot_be_tagged(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    if meta.permissions().readonly() || !is_writable(path) {
+        return true;
+    }
+    match OpenOptions::new().write(true).open(path) {
+        Ok(_) => false,
+        Err(e) => refuses_writing(&e),
+    }
+}
+
+/// An error of opening a file for writing that a retry will not mend.
+fn refuses_writing(e: &io::Error) -> bool {
+    /// `ERROR_WRITE_PROTECT`: the medium is write-protected.
+    const WRITE_PROTECT: i32 = 19;
+    matches!(
+        e.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    ) || e.raw_os_error() == Some(WRITE_PROTECT)
+}
+
 /// Values as stored: NUL removed, trimmed, empty and repeated values dropped.
 fn clean(values: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

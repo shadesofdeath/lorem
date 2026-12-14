@@ -1389,8 +1389,14 @@ pub(crate) fn read_fields(path: &Path) -> Result<fields::Fields, String> {
         let map = d.tag.map(|t| Native::Id3v2(t).fields()).unwrap_or_default();
         return Ok(fields::to_fields(&map, false));
     }
+    // A read-only file takes no tags either (Faz 47: the Properties window
+    // edits it into the library).
+    let read_only = std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly());
     match load(path, false) {
-        Ok(l) => Ok(fields::to_fields(&l.shown().0, writable(l.file_type))),
+        Ok(l) => Ok(fields::to_fields(
+            &l.shown().0,
+            writable(l.file_type) && !read_only,
+        )),
         Err(LoadError::Unknown) => Ok(fields::to_fields(&FieldMap::new(), false)),
         Err(e) => Err(e.message(cannot_read())),
     }

@@ -10,7 +10,9 @@ use super::{style_edit, Action, Buttons, DialogMenu, DialogWin, Env};
 use crate::app::commands::Cmd;
 use crate::app::controller::taggable;
 use crate::app::tagedit::{fields_from_info, RowView, TagModel};
+use crate::config::settings::WhenUnwritable;
 use crate::geom::{px, Rect};
+use crate::library::external::ExternalTags;
 use crate::library::track::TrackInfo;
 use crate::sys::d2d::{BitmapTarget, Canvas, Gfx};
 use crate::sys::edit::Edit;
@@ -123,6 +125,8 @@ pub struct PropertiesWindow {
     edit: Option<Edit>,
     editing: Option<Editing>,
     error: Option<String>,
+    /// Faz 47: values the library keeps (shown when there is no error).
+    note: Option<String>,
     bottom: Buttons,
     fields: Buttons,
     tools: Buttons,
@@ -181,27 +185,70 @@ fn detail_rows(tracks: &[Arc<TrackInfo>]) -> Vec<PropRow> {
 
 /// The window's model from the tag reader's answer: files in selection order;
 /// tracks that were not read (CUE regions) or failed show their library
-/// information, read-only.
+/// information, read-only. Faz 47: the values the library keeps (`ext`) lie
+/// over the files'; files that cannot be tagged and CUE tracks are edited
+/// into the library unless `[tagging] when_unwritable = "never"`.
 pub fn model_for(
     tracks: &[Arc<TrackInfo>],
     read: Vec<(String, Result<Fields, String>)>,
+    ext: &ExternalTags,
+    mode: WhenUnwritable,
 ) -> TagModel {
     let mut read = read;
+    let mut to_library = Vec::new();
     let files = tracks
         .iter()
-        .map(|t| {
+        .enumerate()
+        .map(|(i, t)| {
             let got = read
                 .iter()
                 .position(|(p, _)| taggable(t) && p.eq_ignore_ascii_case(&t.path))
                 .map(|i| read.swap_remove(i).1);
-            let fields = match got {
-                Some(Ok(f)) => f,
-                _ => fields_from_info(t),
+            let mut fields = match got {
+                Some(Ok(f)) => {
+                    if !f.writable {
+                        to_library.push(i);
+                    }
+                    f
+                }
+                Some(Err(_)) => fields_from_info(t),
+                None => {
+                    if !taggable(t) {
+                        to_library.push(i);
+                    }
+                    fields_from_info(t)
+                }
             };
+            if let Some(o) = ext.get(&t.path, t.subsong) {
+                crate::library::external::apply_fields(&mut fields, o);
+            }
             (t.path.clone(), fields)
         })
         .collect();
-    TagModel::new(files)
+    let mut m = TagModel::new(files);
+    if mode != WhenUnwritable::Never {
+        for i in to_library {
+            m.set_external(i, tracks[i].subsong);
+        }
+    }
+    m
+}
+
+/// The line under the fields (Faz 47): the selection's values that the
+/// library keeps.
+fn external_note(m: &TagModel, tracks: &[Arc<TrackInfo>], ext: &ExternalTags) -> Option<String> {
+    let n = m.external_count();
+    if n > 0 {
+        return Some(crate::tn!(
+            "dialog.properties.external",
+            n as u64,
+            count = n
+        ));
+    }
+    tracks
+        .iter()
+        .any(|t| ext.get(&t.path, t.subsong).is_some())
+        .then(|| crate::t!("dialog.properties.external_values").to_string())
 }
 
 /// Paths the tag reader should read for `tracks`.
@@ -242,6 +289,7 @@ impl PropertiesWindow {
             edit: None,
             editing: None,
             error: None,
+            note: None,
             bottom: Buttons::new(&bottom_labels(), Some(0)),
             fields: Buttons::new(&field_labels(), None),
             tools: Buttons::new(&[tools_label()], None),
@@ -297,12 +345,23 @@ impl PropertiesWindow {
         self.d.win.invalidate();
     }
 
-    /// The tag reader answered read request `seq`.
-    pub fn set_fields(&mut self, env: &Env, seq: u64, read: Vec<(String, Result<Fields, String>)>) {
+    /// The tag reader answered read request `seq`; `ext` and `mode`: the
+    /// external tags and what happens to edits of files that cannot be
+    /// tagged (Faz 47).
+    pub fn set_fields(
+        &mut self,
+        env: &Env,
+        seq: u64,
+        read: Vec<(String, Result<Fields, String>)>,
+        ext: &ExternalTags,
+        mode: WhenUnwritable,
+    ) {
         if seq != self.seq || self.model.is_some() {
             return;
         }
-        self.model = Some(model_for(&self.tracks, read));
+        let m = model_for(&self.tracks, read, ext, mode);
+        self.note = external_note(&m, &self.tracks, ext);
+        self.model = Some(m);
         if self.sel.is_none() {
             self.sel = Some(0);
         }
@@ -696,8 +755,14 @@ impl PropertiesWindow {
         self.end_edit(true);
         if let Some(m) = self.model.as_mut() {
             let edits = m.edits();
+            let stored = m.external_edits();
             if !edits.is_empty() {
                 out.push(Action::WriteTags(edits));
+            }
+            if !stored.is_empty() {
+                out.push(Action::StoreExternal(stored));
+            }
+            if m.is_dirty() {
                 m.mark_applied();
             }
             let n = m.row_count();
@@ -1095,7 +1160,7 @@ impl PropertiesWindow {
             } else {
                 ScrollState::Normal
             },
-            error: self.error.as_deref(),
+            error: self.error.as_deref().or(self.note.as_deref()),
             bottom: &self.bottom,
             fields: &self.fields,
             tools: &self.tools,
@@ -1438,9 +1503,10 @@ pub fn snapshot(
     tab: usize,
     tracks: &[Arc<TrackInfo>],
     writable: bool,
+    external: bool,
 ) -> SysResult<BitmapTarget> {
     let (w, h) = (px(560, scale), px(520, scale));
-    let model = TagModel::new(
+    let mut model = TagModel::new(
         tracks
             .iter()
             .map(|t| {
@@ -1450,6 +1516,17 @@ pub fn snapshot(
             })
             .collect(),
     );
+    // Faz 47 (`--dialog properties-external`): files that cannot be tagged,
+    // edited into the library.
+    let note = if external {
+        for (i, t) in tracks.iter().enumerate() {
+            model.set_external(i, t.subsong);
+        }
+        external_note(&model, tracks, &ExternalTags::default())
+    } else {
+        None
+    };
+    let writable = writable || external;
     let details = detail_rows(tracks);
     let mut bottom = Buttons::new(&bottom_labels(), Some(0));
     let mut fields = Buttons::new(&field_labels(), None);
@@ -1488,7 +1565,7 @@ pub fn snapshot(
         editing: None,
         thumb: None,
         thumb_state: ScrollState::Normal,
-        error: None,
+        error: note.as_deref(),
         bottom: &bottom,
         fields: &fields,
         tools: &tools,
@@ -1559,11 +1636,86 @@ mod tests {
             ),
             ("C:\\b.flac".to_string(), Err("access denied".to_string())),
         ];
-        let m = model_for(&tracks, read);
+        let m = model_for(
+            &tracks,
+            read,
+            &ExternalTags::default(),
+            WhenUnwritable::Never,
+        );
         let paths: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec!["C:\\b.flac", "C:\\a.flac", "C:\\image.flac"]);
         let writable: Vec<bool> = m.files.iter().map(|f| f.writable).collect();
         assert_eq!(writable, vec![false, true, false]);
         assert!(m.writable());
+    }
+
+    /// Faz 47: the library's values lie over the files'; a file that cannot
+    /// be tagged and a CUE track are edited into the library (with a note),
+    /// unless the setting says "Don't save".
+    #[test]
+    fn files_that_cannot_be_tagged_are_edited_into_the_library() {
+        let a = track("C:\\a.wav", "A");
+        let b = track("C:\\b.flac", "B");
+        let cue = Arc::new(TrackInfo {
+            subsong: 2,
+            start_ms: 5000,
+            ..(*track("C:\\image.flac", "Region")).clone()
+        });
+        let tracks = vec![a.clone(), b.clone(), cue.clone()];
+        let read = || {
+            vec![
+                (
+                    "C:\\a.wav".to_string(),
+                    Ok(Fields {
+                        fields: vec![Field {
+                            name: "Title".into(),
+                            values: vec!["From file".into()],
+                        }],
+                        writable: false,
+                    }),
+                ),
+                (
+                    "C:\\b.flac".to_string(),
+                    Ok(Fields {
+                        fields: Vec::new(),
+                        writable: true,
+                    }),
+                ),
+            ]
+        };
+        let mut ext = ExternalTags::default();
+        let mut o = crate::library::external::Overlay::new();
+        o.insert("MOOD".into(), vec!["Calm".into()]);
+        ext.set("c:\\A.WAV", 0, o);
+        let mut m = model_for(&tracks, read(), &ext, WhenUnwritable::Library);
+        assert_eq!(m.external_count(), 2);
+        assert!(m.rows().iter().any(|r| r.name == "MOOD"));
+        assert!(external_note(&m, &tracks, &ext).is_some_and(|n| n.contains("2 of these")));
+        let row = m
+            .rows()
+            .iter()
+            .position(|r| r.name == "Genre")
+            .expect("genre");
+        m.set_text(row, "Jazz").expect("set");
+        let files = m.edits();
+        let stored = m.external_edits();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "C:\\b.flac");
+        let keys: Vec<(&str, u32)> = stored.iter().map(|(p, s, _)| (p.as_str(), *s)).collect();
+        assert_eq!(keys, vec![("C:\\a.wav", 0), ("C:\\image.flac", 2)]);
+        assert!(m.is_dirty());
+        m.mark_applied();
+        assert!(!m.is_dirty());
+        // Don't save: as before Faz 47, read-only (the note still tells of
+        // the values the library has).
+        let m = model_for(&tracks, read(), &ext, WhenUnwritable::Never);
+        assert_eq!(m.external_count(), 0);
+        let writable: Vec<bool> = m.files.iter().map(|f| f.writable).collect();
+        assert_eq!(writable, vec![false, true, false]);
+        assert_eq!(
+            external_note(&m, &tracks, &ext).as_deref(),
+            Some("Some values are stored in the library")
+        );
+        assert_eq!(external_note(&m, &tracks, &ExternalTags::default()), None);
     }
 }

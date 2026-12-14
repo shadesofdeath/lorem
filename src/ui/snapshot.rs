@@ -325,6 +325,9 @@ fn render_with_menu(
     if o.quick_tags {
         ctl.set_quick_tags(&crate::app::quick_tags::demo());
     }
+    if o.external_tags {
+        ctl.external_loaded(crate::app::controller::demo_external(&ctl.m));
+    }
     ctl.layout(gfx, w, h);
     ctl.take_effects();
     match spec {
@@ -681,7 +684,7 @@ fn render_dialog(
             )
             .map_err(SysError::msg)
         }
-        "properties" | "properties-readonly" => {
+        "properties" | "properties-readonly" | "properties-external" => {
             let tab = usize::from(page.trim().eq_ignore_ascii_case("details"));
             let writable = name.trim().eq_ignore_ascii_case("properties");
             crate::app::dialogs::properties::snapshot(
@@ -691,6 +694,7 @@ fn render_dialog(
                 tab,
                 &demo_selection(m),
                 writable,
+                name.trim().eq_ignore_ascii_case("properties-external"),
             )
         }
         "format-from-file-name" => {
@@ -1896,6 +1900,32 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "a-light-context-quick-150",
         "--layout a --theme light --scale 1.5 --quick-tags --menu context@700,224 --hover 780,553",
+    ),
+    // Faz 47: external tags — Properties of files that cannot be tagged,
+    // Library › Tagging with tags stored in the library.
+    (
+        "dialog-properties-external-light",
+        "--theme light --dialog properties-external",
+    ),
+    (
+        "dialog-properties-external-dark",
+        "--theme dark --select 2,5-7 --dialog properties-external",
+    ),
+    (
+        "dialog-properties-external-tr-light",
+        "--theme light --lang tr --dialog properties-external",
+    ),
+    (
+        "dialog-properties-external-150",
+        "--theme light --scale 1.5 --select 2,5-7 --dialog properties-external",
+    ),
+    (
+        "a-dark-menu-tagging-external",
+        "--layout a --theme dark --state playing --external-tags --select 0 --menu menubar:Library --hover 240,246",
+    ),
+    (
+        "a-light-menu-tagging-external-tr",
+        "--layout a --theme light --lang tr --state playing --external-tags --select 0 --menu menubar:Library --hover 240,246",
     ),
 ];
 

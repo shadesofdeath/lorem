@@ -72,6 +72,10 @@ pub enum Cmd {
     ImportTagStats,
     /// Library › Tagging › Write ratings and play counts to tags (Faz 24).
     ExportTagStats,
+    /// Library › Tagging › Write external tags to files (Faz 47).
+    ExportExternalTags,
+    /// Library › Tagging › Clear external tags (Faz 47).
+    ClearExternalTags,
     /// Playback › Chapters › chapter n of the playing track (Faz 24).
     Chapter(u16),
     /// Playback › Chapters › Next chapter.
@@ -328,6 +332,8 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::SmartPlaylist(5), "library.smart_forgotten"),
     (Cmd::ImportTagStats, "library.import_tag_stats"),
     (Cmd::ExportTagStats, "library.export_tag_stats"),
+    (Cmd::ExportExternalTags, "library.export_external_tags"),
+    (Cmd::ClearExternalTags, "library.clear_external_tags"),
     (Cmd::CursorFollowsPlayback, "playback.cursor_follows"),
     (Cmd::Speed(75), "playback.speed_075"),
     (Cmd::Speed(100), "playback.speed_100"),

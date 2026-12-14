@@ -310,6 +310,7 @@ impl Controller {
         if renames.is_empty() {
             return 0;
         }
+        self.external_moved(moved);
         let hits: Vec<u32> = self
             .m
             .store

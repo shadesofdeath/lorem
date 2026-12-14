@@ -13,7 +13,7 @@ use super::{PrefsCmd, PrefsValues};
 use crate::audio::asio::Mode as AsioMode;
 use crate::config::settings::{
     limits, DsdMode, Language, Layout, LyricsAlign, LyricsFont, OutputSettings, QuickMode,
-    QuickTag, Render, ReplayGainMode, Theme, TreeView, VisRefresh, QUICK_TAGS_MAX,
+    QuickTag, Render, ReplayGainMode, Theme, TreeView, VisRefresh, WhenUnwritable, QUICK_TAGS_MAX,
 };
 use crate::i18n::{self, Lang};
 use crate::library::track::TrackInfo;
@@ -809,6 +809,13 @@ pub fn radio() -> Vec<Row> {
 }
 
 /// Tagging › Mode, in the order of [`QuickMode::ALL`].
+/// `[tagging] when_unwritable` (Faz 47), in `WhenUnwritable::ALL` order.
+const UNWRITABLE: &[&str] = &[
+    "prefs.tagging.unwritable_ask",
+    "prefs.tagging.unwritable_library",
+    "prefs.tagging.unwritable_never",
+];
+
 const QUICK_MODES: &[&str] = &[
     "prefs.tagging.mode_set",
     "prefs.tagging.mode_add",
@@ -975,6 +982,19 @@ pub fn tagging() -> Vec<Row> {
         .wide()
         .enabled_if(has_quick_preset),
         Row::info("prefs.tagging.shortcut", quick_shortcut_text).enabled_if(has_quick_preset),
+        // Faz 47: external tags.
+        Row::title("prefs.tagging.unwritable"),
+        Row::line("prefs.tagging.unwritable_help").secondary(),
+        Row::combo(
+            "prefs.tagging.unwritable_choice",
+            UNWRITABLE,
+            |v, _| index_of(WhenUnwritable::ALL, &v.settings.tagging.when_unwritable),
+            |v, _, i| {
+                let cur = v.settings.tagging.when_unwritable;
+                v.settings.tagging.when_unwritable = pick(WhenUnwritable::ALL, i, cur);
+            },
+        )
+        .wide(),
     ]
 }
 

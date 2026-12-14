@@ -628,10 +628,25 @@ pub struct QuickTag {
     pub mode: QuickMode,
 }
 
+config_enum! {
+    /// `tagging.when_unwritable` (Faz 47): what happens to tag edits of a
+    /// file that cannot be tagged (a format without a tag writer, a
+    /// read-only file or medium, a CUE sheet track): ask each time, keep them
+    /// in the library as external tags, or report them and keep nothing.
+    pub enum WhenUnwritable {
+        #[default]
+        Ask = "ask",
+        Library = "library",
+        Never = "never",
+    }
+}
+
 /// `[tagging]`
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TaggingSettings {
+    /// Faz 47: tag edits of files that cannot be tagged.
+    pub when_unwritable: WhenUnwritable,
     /// The quick tag presets in menu order (at most [`QUICK_TAGS_MAX`]); not
     /// written while empty, so a hand-added `[[tagging.quick]]` list stays
     /// valid TOML next to the section.
@@ -1609,7 +1624,7 @@ client_id = ""
 
     /// Keys added after README §17.1 by the user-requested phases (Faz 19–34):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 13] = [
+    const BEYOND_README: [(&str, &str); 14] = [
         ("buffer_ms = 100\n", "dsd_output = \"pcm\"\n"),
         // Faz 34: ASIO output channels.
         ("dsd_output = \"pcm\"\n", "asio_channel_offset = 0\n"),
@@ -1634,6 +1649,8 @@ client_id = ""
         ),
         // Faz 45: the quick tag presets, none by default (only the header).
         ("watch = true\n", "\n[tagging]\n"),
+        // Faz 47: external tags for files that cannot be tagged.
+        ("\n[tagging]\n", "when_unwritable = \"ask\"\n"),
     ];
 
     /// The README schema with the later keys in place.
@@ -1707,7 +1724,18 @@ client_id = ""
         assert_eq!(r.settings, s);
         // None by default: only the header.
         let text = toml::to_string(&Settings::default()).expect("serialize");
-        assert!(text.contains("\n[tagging]\n\n[lyrics]"), "{text}");
+        assert!(
+            text.contains("\n[tagging]\nwhen_unwritable = \"ask\"\n\n[lyrics]"),
+            "{text}"
+        );
+        // Faz 47: the three answers, anything else the default with a warning.
+        let r = from_text("[tagging]\nwhen_unwritable = \"library\"\n");
+        assert_eq!(r.settings.tagging.when_unwritable, WhenUnwritable::Library);
+        let r = from_text("[tagging]\nwhen_unwritable = \"sometimes\"\n");
+        assert_eq!(r.settings.tagging.when_unwritable, WhenUnwritable::Ask);
+        assert!(texts(&r)
+            .iter()
+            .any(|t| t.contains("tagging.when_unwritable")));
     }
 
     /// Faz 32: `display.vis_refresh_hz` takes 30 or 60; anything else is an
@@ -1993,6 +2021,7 @@ client_id = ""
                 watch: false,
             },
             tagging: TaggingSettings {
+                when_unwritable: WhenUnwritable::Never,
                 quick: crate::app::quick_tags::demo(),
             },
             lyrics: LyricsSettings {

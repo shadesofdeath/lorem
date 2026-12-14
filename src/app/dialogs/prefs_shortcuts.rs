@@ -321,6 +321,14 @@ const NAMES: &[(&str, &[&str])] = &[
         &[LIBRARY, TAGGING, "menu.tagging.export_stats"],
     ),
     (
+        "library.export_external_tags",
+        &[LIBRARY, TAGGING, "menu.tagging.export_external"],
+    ),
+    (
+        "library.clear_external_tags",
+        &[LIBRARY, TAGGING, "menu.tagging.clear_external"],
+    ),
+    (
         "library.lyrics_search",
         &[LIBRARY, LYRICS, "menu.lyrics.search"],
     ),

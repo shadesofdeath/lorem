@@ -156,7 +156,11 @@ impl Gui {
                 Reapply::Language => self.apply_language(),
                 // Hooks, plugin processes and the menus' custom commands.
                 Reapply::Plugins => self.plugins_reloaded(old),
-                Reapply::Tagging => self.ctl.set_quick_tags(&self.settings.tagging.quick),
+                Reapply::Tagging => {
+                    self.ctl.set_quick_tags(&self.settings.tagging.quick);
+                    self.ctl
+                        .set_when_unwritable(self.settings.tagging.when_unwritable);
+                }
                 // The controller took these.
                 Reapply::Theme
                 | Reapply::Layout

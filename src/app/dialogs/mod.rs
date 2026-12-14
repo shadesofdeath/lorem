@@ -98,6 +98,9 @@ pub enum Action {
     SetWatch(bool),
     /// Write tag edits (Properties OK / Apply, Format from file name).
     WriteTags(crate::app::tagger::Batch),
+    /// Tag edits of tracks that cannot be tagged, for the library to keep
+    /// (Properties, Faz 47): (path, subsong, edits).
+    StoreExternal(Vec<crate::app::controller::Unwritable>),
     /// Properties › Tools › Format from file name…: open the pattern dialog for
     /// the window's files.
     OpenFormat(Vec<String>),
