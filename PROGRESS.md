@@ -658,3 +658,4 @@
 - Duman testi (yeni x64 sürüm exe'si, sessiz, geçici `LOREM_HOME`): altı senaryoda çıkış 0, günlükte hata/uyarı yok, çalışma kümesi 7,5–11,8 MB.
 - Elle doğrulama: tepsi menüsü yerel olduğundan görüntüsü alınamadı; simgeleri birim testiyle doğrulandı, tepsi menüsü açılıp bakılmadı.
 - Testler 2540/2540 + 18 yoksayılan; clippy ve rustfmt temiz; x64 sürüm derlemesi 16.528.384 bayt.
+- Yayın (kullanıcının onayıyla, 2026-12-14): sürüm 0.2.1 (Cargo.toml, Cargo.lock'ta yalnız lorem, uygulama bildirimi; sürüm notlarında "New in 0.2.1"); `cargo xtask package` ile 6 paket (x64 16.528.896, x86 14.858.240, ARM64 13.956.608 bayt exe; hepsi sürüm 0.2.1.0, statik CRT, Inno Setup 0 uyarı), `RELEASE_NOTES.md`, `SHA256SUMS.txt` (`sha256sum -c` tamam). Testler 2540/2540 + 18, clippy temiz; paketlenen exe ile duman testi ve pencere ölçümü temiz. `main` GitHub'a gönderildi, v0.2.1 yayınlandı (Latest).
