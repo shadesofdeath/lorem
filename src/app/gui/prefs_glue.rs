@@ -5,6 +5,7 @@
 use super::{DialogResult, Gui, APP_DIALOG};
 use crate::app::config_watch::ConfigWatch;
 use crate::app::dialogs::equalizer::EqState;
+use crate::app::dialogs::peq::PeqState;
 use crate::app::dialogs::{PrefsCmd, PrefsValues};
 use crate::app::filetypes;
 use crate::app::radio::Done;
@@ -115,6 +116,9 @@ impl Gui {
                 Reapply::Equalizer => {
                     if let Some(eq) = &mut self.equalizer {
                         eq.set_state(EqState::from(&self.settings.dsp));
+                    }
+                    if let Some(w) = &mut self.peq_dlg {
+                        w.set_state(PeqState::from(&self.settings.dsp));
                     }
                 }
                 Reapply::Output => {

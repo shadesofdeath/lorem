@@ -30,8 +30,12 @@ impl Gui {
         let notice = self.updater.as_ref().and_then(Updater::notice);
         self.ctl.set_update_notice(&self.gfx, notice);
         self.retheme_dialogs();
-        // Preferences › Output: the bit-perfect line comes from the model.
-        let bit_perfect = self.ctl.m.bit_perfect_text(self.settings.dsp.eq_enabled);
+        // Preferences › Output: the bit-perfect line comes from the model; the
+        // parametric equalizer and the crossfeed count as the equalizer (Faz 26).
+        let bit_perfect = self
+            .ctl
+            .m
+            .bit_perfect_text(self.settings.dsp.shapes_sound());
         if let Some(w) = &mut self.prefs {
             w.set_bit_perfect(bit_perfect);
         }

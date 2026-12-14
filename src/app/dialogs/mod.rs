@@ -1,8 +1,8 @@
 //! Self-drawn dialog windows (§7.7): Library search, New autoplaylist,
 //! Preferences, Properties, Format from file name, Lyrics search, Lyrics
-//! editor, Equalizer, Playback speed, Radio browser and About. Each owns its
-//! window and render target; the application routes the window's events to it
-//! and carries out the [`Action`]s it returns.
+//! editor, Equalizer, Parametric EQ, Playback speed, Radio browser and About.
+//! Each owns its window and render target; the application routes the window's
+//! events to it and carries out the [`Action`]s it returns.
 
 use super::controller::SendMode;
 use crate::geom::{Color, Rect};
@@ -26,6 +26,7 @@ pub mod location;
 pub mod lyrics_editor;
 pub mod lyrics_search;
 pub mod organize;
+pub mod peq;
 pub mod prefs;
 pub mod prefs_form;
 pub mod prefs_integrations;
@@ -120,6 +121,19 @@ pub enum Action {
     /// (`config::eq_presets::save`), then confirm with
     /// `EqualizerDialog::preset_saved`.
     EqSavePreset(crate::audio::dsp::eq::Preset),
+    /// Parametric EQ window: the settings changed (sent on every change, for a
+    /// live preview). Apply them to the engine and keep them in `[dsp]` (Faz 26).
+    PeqChanged(peq::PeqState),
+    /// Parametric EQ › Import…: show the open dialog, read the file (at most
+    /// `peq::IMPORT_LIMIT` bytes) and hand it to `PeqDialog::imported` (or the
+    /// failure to `PeqDialog::import_failed`).
+    PeqImport,
+    /// Parametric EQ › Export…: show the save dialog offering `name`, write
+    /// `text` and confirm with `PeqDialog::exported` (or `export_failed`).
+    PeqExport {
+        text: String,
+        name: String,
+    },
     /// Playback speed window: play at this speed (hundredths, as `Cmd::Speed`).
     Speed(u16),
     /// File › Add location…: append this URL to the active playlist.

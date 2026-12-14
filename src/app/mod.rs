@@ -2,6 +2,7 @@
 
 pub mod args;
 pub mod artwork;
+pub mod autoeq;
 pub mod commands;
 pub mod config_watch;
 pub mod controller;

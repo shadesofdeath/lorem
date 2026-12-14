@@ -234,6 +234,7 @@ fn env<'a>(c: &'a Controller, keys: &'a KeyMap) -> MenuEnv<'a> {
         keys,
         always_on_top: false,
         exclusive: false,
+        crossfeed: false,
         devices: &[],
         device: None,
         can_undo: false,

@@ -496,10 +496,13 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// convert[:opus|running|done] | organize[:rename|nofolder|running|done|undone] |
 /// preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
-/// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed | add-location |
-/// radio | about[:licenses]`: the dialog's client area at its default size
+/// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] |
+/// parametric-eq[:profile|search] | speed | add-location | radio |
+/// about[:licenses]`: the dialog's client area at its default size
 /// (`lyrics`: layout A's Lyrics window; `equalizer:save`: with the Save preset…
-/// name box open; `radio`: Top clicks with the demo stations; `preferences`:
+/// name box open; `parametric-eq:profile`: a headphone profile just loaded,
+/// `parametric-eq:search`: AutoEQ results, both from canned data; `radio`: Top
+/// clicks with the demo stations; `preferences`:
 /// General unless a page is named, e.g. `preferences:Playback`,
 /// `preferences:album-art` or `preferences:keyboard-shortcuts:capture`;
 /// `about:licenses`: About's Third-party licenses window).
@@ -686,6 +689,15 @@ fn render_dialog(
                 Some(DEMO_EQ_FOCUS),
                 naming,
             )
+        }
+        "parametric-eq" => {
+            let page = page.trim().to_ascii_lowercase();
+            if !matches!(page.as_str(), "" | "profile" | "search") {
+                return Err(SysError::msg(format!(
+                    "unknown parametric-eq page {page:?}"
+                )));
+            }
+            crate::app::dialogs::peq::demo_snapshot(gfx, &u.t, u.scale, &page)
         }
         "speed" => crate::app::dialogs::speed::snapshot(gfx, &u.t, u.scale, 125),
         "add-location" => crate::app::dialogs::location::snapshot(
@@ -1486,6 +1498,31 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-equalizer-150",
         "--theme light --scale 1.5 --dialog equalizer",
+    ),
+    // Faz 26: parametric EQ, AutoEQ headphone profiles and crossfeed.
+    (
+        "dialog-parametric-eq-light",
+        "--theme light --dialog parametric-eq",
+    ),
+    (
+        "dialog-parametric-eq-dark",
+        "--theme dark --dialog parametric-eq",
+    ),
+    (
+        "dialog-parametric-eq-profile-dark",
+        "--theme dark --dialog parametric-eq:profile",
+    ),
+    (
+        "dialog-parametric-eq-search-light",
+        "--theme light --dialog parametric-eq:search",
+    ),
+    (
+        "dialog-parametric-eq-tr-light",
+        "--theme light --lang tr --dialog parametric-eq:profile",
+    ),
+    (
+        "dialog-parametric-eq-scale-1.5",
+        "--theme light --scale 1.5 --dialog parametric-eq:search",
     ),
     // Faz 11: playback speed (Speed › Custom…).
     ("dialog-speed-light", "--theme light --dialog speed"),

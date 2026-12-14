@@ -7,6 +7,8 @@
 //! numbers out of range — are replaced or clamped with a short warning each.
 
 use super::file;
+use crate::audio::dsp::crossfeed::CrossfeedSettings;
+use crate::audio::dsp::peq::{Band, PeqSettings};
 use crate::i18n::{self, Lang};
 use crate::t;
 use serde::de::{MapAccess, Visitor};
@@ -21,6 +23,8 @@ use toml::{Table, Value};
 /// Inclusive `(min, max)` ranges of the numeric settings (README §8.1,
 /// §17.2); [`Settings::load`] clamps values outside them.
 pub mod limits {
+    use crate::audio::dsp::{crossfeed, peq};
+
     /// `playback.volume_db`.
     pub const VOLUME_DB: (f32, f32) = (-60.0, 0.0);
     /// `playback.rg_preamp_db` and `playback.rg_preamp_untagged_db`.
@@ -37,6 +41,21 @@ pub mod limits {
     pub const EQ_DB: (f32, f32) = (-12.0, 12.0);
     /// Number of `dsp.eq_bands_db` values.
     pub const EQ_BANDS: usize = 10;
+    /// `dsp.peq_preamp_db` (Faz 26).
+    pub const PEQ_PREAMP_DB: (f32, f32) = (-peq::MAX_PREAMP_DB, peq::MAX_PREAMP_DB);
+    /// The gain of each `dsp.peq_bands` entry (dB).
+    pub const PEQ_GAIN_DB: (f32, f32) = (-peq::MAX_GAIN_DB, peq::MAX_GAIN_DB);
+    /// The frequency of each `dsp.peq_bands` entry (Hz).
+    pub const PEQ_FREQ_HZ: (f32, f32) = (peq::MIN_FREQ_HZ, peq::MAX_FREQ_HZ);
+    /// The Q of each `dsp.peq_bands` entry.
+    pub const PEQ_Q: (f32, f32) = (peq::MIN_Q, peq::MAX_Q);
+    /// Most `dsp.peq_bands` entries.
+    pub const PEQ_BANDS: usize = peq::MAX_BANDS;
+    /// `dsp.crossfeed_cutoff_hz`.
+    pub const CROSSFEED_CUTOFF_HZ: (f32, f32) =
+        (crossfeed::MIN_CUTOFF_HZ, crossfeed::MAX_CUTOFF_HZ);
+    /// `dsp.crossfeed_feed_db`.
+    pub const CROSSFEED_FEED_DB: (f32, f32) = (crossfeed::MIN_FEED_DB, crossfeed::MAX_FEED_DB);
 }
 
 /// Declares a closed set of string values: the enum plus `ALL`, `KEYS`,
@@ -385,16 +404,87 @@ pub struct DspSettings {
     /// Equalizer preamp, dB ([`limits::EQ_DB`]).
     #[serde(serialize_with = "ser_f32")]
     pub eq_preamp_db: f32,
+    /// Parametric equalizer switched on (Faz 26).
+    pub peq_enabled: bool,
+    /// Parametric equalizer preamp, dB ([`limits::PEQ_PREAMP_DB`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub peq_preamp_db: f32,
+    /// Parametric equalizer bands, at most [`limits::PEQ_BANDS`]; saved as
+    /// `[[dsp.peq_bands]]` tables (`enabled`, `kind`, `freq_hz`, `gain_db`, `q`),
+    /// an empty list as `peq_bands = []`.
+    pub peq_bands: Vec<Band>,
+    /// Display name of the headphone profile the bands came from (AutoEQ or an
+    /// imported `ParametricEQ.txt`); empty when there is none.
+    pub peq_profile: String,
+    /// Headphone crossfeed switched on (stereo outputs only).
+    pub crossfeed_enabled: bool,
+    /// Crossfeed cutoff, Hz ([`limits::CROSSFEED_CUTOFF_HZ`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub crossfeed_cutoff_hz: f32,
+    /// Crossfeed feed level, dB ([`limits::CROSSFEED_FEED_DB`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub crossfeed_feed_db: f32,
 }
 
 impl Default for DspSettings {
     fn default() -> DspSettings {
+        let crossfeed = CrossfeedSettings::default();
         DspSettings {
             eq_enabled: false,
             eq_preset: "Flat".to_owned(),
             eq_bands_db: [0.0; limits::EQ_BANDS],
             eq_preamp_db: 0.0,
+            peq_enabled: false,
+            peq_preamp_db: 0.0,
+            peq_bands: Vec::new(),
+            peq_profile: String::new(),
+            crossfeed_enabled: crossfeed.enabled,
+            crossfeed_cutoff_hz: crossfeed.cutoff_hz,
+            crossfeed_feed_db: crossfeed.feed_db,
         }
+    }
+}
+
+impl DspSettings {
+    /// The parametric equalizer as the engine and the window take it.
+    pub fn peq(&self) -> PeqSettings {
+        PeqSettings {
+            enabled: self.peq_enabled,
+            preamp_db: self.peq_preamp_db,
+            bands: self.peq_bands.clone(),
+        }
+    }
+
+    /// Keeps `peq` (values clamped, at most [`limits::PEQ_BANDS`] bands).
+    pub fn set_peq(&mut self, peq: &PeqSettings) {
+        let p = peq.sanitized();
+        self.peq_enabled = p.enabled;
+        self.peq_preamp_db = p.preamp_db;
+        self.peq_bands = p.bands;
+    }
+
+    /// The crossfeed as the engine and the window take it.
+    pub fn crossfeed(&self) -> CrossfeedSettings {
+        CrossfeedSettings {
+            enabled: self.crossfeed_enabled,
+            cutoff_hz: self.crossfeed_cutoff_hz,
+            feed_db: self.crossfeed_feed_db,
+        }
+    }
+
+    /// Keeps `crossfeed` (values clamped).
+    pub fn set_crossfeed(&mut self, crossfeed: &CrossfeedSettings) {
+        let c = crossfeed.sanitized();
+        self.crossfeed_enabled = c.enabled;
+        self.crossfeed_cutoff_hz = c.cutoff_hz;
+        self.crossfeed_feed_db = c.feed_db;
+    }
+
+    /// A stage that changes the samples is on: the equalizer, the parametric
+    /// equalizer (unless flat) or the crossfeed. The bit-perfect verdict counts
+    /// any of them as "equalizer is on" (§8.1).
+    pub fn shapes_sound(&self) -> bool {
+        self.eq_enabled || !self.peq().is_flat() || self.crossfeed_enabled
     }
 }
 
@@ -788,6 +878,7 @@ impl Settings {
             clamp_number(&mut doc, default, rule, &mut warnings);
         }
         fix_bands(&mut doc, &mut warnings);
+        fix_peq_bands(&mut doc, &mut warnings);
         file::drop_invalid::<Settings>(&mut doc, |section, key, value| {
             warnings.push(invalid_value(&schema, section, key, value));
         });
@@ -836,8 +927,9 @@ const fn int_range(r: (u32, u32)) -> (f64, f64) {
     (r.0 as f64, r.1 as f64)
 }
 
-/// The clamped numeric keys (`dsp.eq_bands_db` has its own pass).
-const RANGES: [Rule; 9] = [
+/// The clamped numeric keys (`dsp.eq_bands_db` and `dsp.peq_bands` have their own
+/// passes).
+const RANGES: [Rule; 12] = [
     ("playback", "volume_db", float_range(limits::VOLUME_DB)),
     (
         "playback",
@@ -854,6 +946,17 @@ const RANGES: [Rule; 9] = [
     ("playback", "speed", float_range(limits::SPEED)),
     ("output", "buffer_ms", int_range(limits::BUFFER_MS)),
     ("dsp", "eq_preamp_db", float_range(limits::EQ_DB)),
+    ("dsp", "peq_preamp_db", float_range(limits::PEQ_PREAMP_DB)),
+    (
+        "dsp",
+        "crossfeed_cutoff_hz",
+        float_range(limits::CROSSFEED_CUTOFF_HZ),
+    ),
+    (
+        "dsp",
+        "crossfeed_feed_db",
+        float_range(limits::CROSSFEED_FEED_DB),
+    ),
     ("art", "cache_mb", int_range((0, u32::MAX))),
 ];
 
@@ -936,6 +1039,73 @@ fn fix_bands(doc: &mut Table, warnings: &mut Vec<Warning>) {
     }
 }
 
+/// Checks the `dsp.peq_bands` entries (Faz 26): an entry that is not a table, or
+/// whose switch, filter type or numbers cannot be read, is dropped; numbers out of
+/// range are clamped; entries beyond [`limits::PEQ_BANDS`] are dropped. Keys a band
+/// does not have are ignored, missing ones take their defaults. A non-list is left
+/// to the type check.
+fn fix_peq_bands(doc: &mut Table, warnings: &mut Vec<Warning>) {
+    let Some(Value::Array(bands)) = doc.get_mut("dsp").and_then(|s| s.get_mut("peq_bands")) else {
+        return;
+    };
+    let mut clamped = false;
+    let mut kept = Vec::with_capacity(bands.len());
+    for (i, band) in std::mem::take(bands).into_iter().enumerate() {
+        match fix_peq_band(band, &mut clamped) {
+            Some(b) => kept.push(b),
+            None => warnings.push(Warning::new(
+                "config_load.peq_band_invalid",
+                &[("n", &(i + 1))],
+            )),
+        }
+    }
+    if clamped {
+        warnings.push(Warning::new("config_load.peq_bands_clamped", &[]));
+    }
+    if kept.len() > limits::PEQ_BANDS {
+        warnings.push(Warning::new(
+            "config_load.peq_bands_count",
+            &[("max", &limits::PEQ_BANDS), ("got", &kept.len())],
+        ));
+        kept.truncate(limits::PEQ_BANDS);
+    }
+    *bands = kept;
+}
+
+/// One `dsp.peq_bands` entry with its numbers in range (sets `clamped` when one
+/// was not), or `None` when it cannot be used.
+fn fix_peq_band(value: Value, clamped: &mut bool) -> Option<Value> {
+    let Value::Table(mut band) = value else {
+        return None;
+    };
+    if band.get("enabled").is_some_and(|v| !v.is_bool()) {
+        return None;
+    }
+    if let Some(kind) = band.get("kind") {
+        kind.as_str()
+            .and_then(crate::audio::dsp::peq::BandKind::parse)?;
+    }
+    let ranges = [
+        ("freq_hz", float_range(limits::PEQ_FREQ_HZ)),
+        ("gain_db", float_range(limits::PEQ_GAIN_DB)),
+        ("q", float_range(limits::PEQ_Q)),
+    ];
+    for (key, (min, max)) in ranges {
+        let Some(value) = band.get_mut(key) else {
+            continue;
+        };
+        let x = match *value {
+            Value::Integer(i) => i as f64,
+            Value::Float(f) if !f.is_nan() => f,
+            _ => return None,
+        };
+        let c = x.clamp(min, max);
+        *clamped |= c != x;
+        *value = Value::Float(c);
+    }
+    Some(Value::Table(band))
+}
+
 /// The warning for a value that `file::drop_invalid` removed.
 fn invalid_value(schema: &Table, section: &str, key: Option<&str>, value: &Value) -> Warning {
     let Some(key) = key else {
@@ -988,6 +1158,7 @@ fn widen(v: f32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::dsp::peq::BandKind;
     use crate::config::file::TempDir;
 
     /// README §17.1 example schema, verbatim.
@@ -1110,7 +1281,20 @@ client_id = ""
 
     /// Keys added after README §17.1 by the user-requested phases (Faz 19–31):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 1] = [("buffer_ms = 100\n", "dsd_output = \"pcm\"\n")];
+    const BEYOND_README: [(&str, &str); 8] = [
+        ("buffer_ms = 100\n", "dsd_output = \"pcm\"\n"),
+        // Faz 26: parametric equalizer and crossfeed.
+        ("eq_preamp_db = 0.0\n", "peq_enabled = false\n"),
+        ("peq_enabled = false\n", "peq_preamp_db = 0.0\n"),
+        ("peq_preamp_db = 0.0\n", "peq_bands = []\n"),
+        ("peq_bands = []\n", "peq_profile = \"\"\n"),
+        ("peq_profile = \"\"\n", "crossfeed_enabled = false\n"),
+        (
+            "crossfeed_enabled = false\n",
+            "crossfeed_cutoff_hz = 700.0\n",
+        ),
+        ("crossfeed_cutoff_hz = 700.0\n", "crossfeed_feed_db = 4.5\n"),
+    ];
 
     /// The README schema with the later keys in place.
     fn full_schema() -> String {
@@ -1132,6 +1316,131 @@ client_id = ""
         assert!(!r.warnings.is_empty());
         let text = toml::to_string(&Settings::default()).expect("serialize");
         assert!(text.contains("dsd_output = \"pcm\""), "{text}");
+    }
+
+    /// Faz 26: `dsp.peq_bands` as inline tables or `[[dsp.peq_bands]]`, values
+    /// clamped, unusable entries dropped, at most 16 bands; the other new keys
+    /// go through the ranges.
+    #[test]
+    fn parametric_eq_and_crossfeed_are_read_and_checked() {
+        let r = from_text(
+            "[dsp]\npeq_enabled = true\npeq_preamp_db = -5.5\npeq_profile = \"HD 650\"\n\
+             peq_bands = [{ kind = \"low_shelf\", freq_hz = 105, gain_db = 6.5, q = 0.7 },\n\
+             { enabled = false, freq_hz = 2950.0, gain_db = -3.1, q = 2.25 }]\n\
+             crossfeed_enabled = true\ncrossfeed_cutoff_hz = 650\ncrossfeed_feed_db = 9.5\n",
+        );
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let d = &r.settings.dsp;
+        assert_eq!(
+            d.peq(),
+            PeqSettings {
+                enabled: true,
+                preamp_db: -5.5,
+                bands: vec![
+                    Band::new(BandKind::LowShelf, 105.0, 6.5, 0.7),
+                    Band {
+                        enabled: false,
+                        ..Band::new(BandKind::Peak, 2950.0, -3.1, 2.25)
+                    },
+                ],
+            }
+        );
+        assert_eq!(d.peq_profile, "HD 650");
+        assert_eq!(
+            d.crossfeed(),
+            CrossfeedSettings {
+                enabled: true,
+                cutoff_hz: 650.0,
+                feed_db: 9.5,
+            }
+        );
+        assert!(d.shapes_sound());
+        // The table form reads the same.
+        let r2 = from_text(
+            "[dsp]\npeq_enabled = true\npeq_preamp_db = -5.5\npeq_profile = \"HD 650\"\n\
+             crossfeed_enabled = true\ncrossfeed_cutoff_hz = 650\ncrossfeed_feed_db = 9.5\n\
+             [[dsp.peq_bands]]\nkind = \"low_shelf\"\nfreq_hz = 105\ngain_db = 6.5\nq = 0.7\n\
+             [[dsp.peq_bands]]\nenabled = false\nfreq_hz = 2950.0\ngain_db = -3.1\nq = 2.25\n",
+        );
+        assert_eq!(r2.settings, r.settings);
+        assert!(r2.warnings.is_empty(), "{:?}", r2.warnings);
+
+        // Out of range: clamped; unusable entries: dropped with their number.
+        let r = from_text(
+            "[dsp]\npeq_preamp_db = -40\ncrossfeed_cutoff_hz = 5000\ncrossfeed_feed_db = 0\n\
+             peq_bands = [{ freq_hz = 5, gain_db = 30, q = 50 }, 'x', { kind = 'comb' },\n\
+             { freq_hz = 'high' }, { enabled = 1 }, { gain_db = -2, colour = 'red' }]\n",
+        );
+        let d = &r.settings.dsp;
+        assert_eq!(d.peq_preamp_db, -24.0);
+        assert_eq!((d.crossfeed_cutoff_hz, d.crossfeed_feed_db), (2000.0, 1.0));
+        assert_eq!(
+            d.peq_bands,
+            vec![
+                Band::new(BandKind::Peak, 10.0, 24.0, 20.0),
+                Band::new(BandKind::Peak, 1000.0, -2.0, Band::default().q),
+            ]
+        );
+        for n in 2..=5 {
+            assert!(
+                has_warning(&r, &format!("dsp.peq_bands: entry {n} "), "ignored"),
+                "{n}: {:?}",
+                texts(&r)
+            );
+        }
+        assert!(has_warning(&r, "dsp.peq_bands", "clamped"));
+        for key in [
+            "dsp.peq_preamp_db",
+            "dsp.crossfeed_cutoff_hz",
+            "dsp.crossfeed_feed_db",
+        ] {
+            assert!(has_warning(&r, key, " clamped to "), "{key}");
+        }
+        assert_eq!(r.warnings.len(), 8, "{:?}", texts(&r));
+
+        // More than 16 bands: the first 16 are kept.
+        let many: Vec<String> = (0..20)
+            .map(|i| format!("{{ freq_hz = {} }}", 100 + i))
+            .collect();
+        let r = from_text(&format!("[dsp]\npeq_bands = [{}]\n", many.join(", ")));
+        assert_eq!(r.settings.dsp.peq_bands.len(), limits::PEQ_BANDS);
+        assert_eq!(r.settings.dsp.peq_bands[15].freq_hz, 115.0);
+        assert!(has_warning(&r, "dsp.peq_bands", "20"), "{:?}", texts(&r));
+        assert_eq!(r.warnings.len(), 1);
+
+        // Not a list: the default, with the usual warning.
+        let r = from_text("[dsp]\npeq_bands = \"low_shelf 105 Hz\"\n");
+        assert!(r.settings.dsp.peq_bands.is_empty());
+        assert!(has_warning(&r, "dsp.peq_bands", "expected a list"));
+
+        // Off, flat or empty: nothing shapes the sound.
+        let mut d = DspSettings::default();
+        assert!(!d.shapes_sound());
+        d.peq_enabled = true;
+        assert!(
+            !d.shapes_sound(),
+            "an enabled but empty parametric EQ is flat"
+        );
+        d.peq_bands = vec![Band::new(BandKind::Peak, 1000.0, 3.0, 1.0)];
+        assert!(d.shapes_sound());
+        d.peq_enabled = false;
+        d.crossfeed_enabled = true;
+        assert!(d.shapes_sound());
+        // set_peq / set_crossfeed keep values in range.
+        d.set_peq(&PeqSettings {
+            enabled: true,
+            preamp_db: 99.0,
+            bands: vec![Band::new(BandKind::Notch, 1.0, 0.0, 0.0); 20],
+        });
+        assert_eq!(d.peq_preamp_db, 24.0);
+        assert_eq!(d.peq_bands.len(), limits::PEQ_BANDS);
+        assert_eq!(d.peq_bands[0].freq_hz, 10.0);
+        d.set_crossfeed(&CrossfeedSettings {
+            enabled: true,
+            cutoff_hz: 10.0,
+            feed_db: 99.0,
+        });
+        assert_eq!((d.crossfeed_cutoff_hz, d.crossfeed_feed_db), (300.0, 15.0));
     }
 
     #[test]
@@ -1203,6 +1512,19 @@ client_id = ""
                 eq_preset: "Bass boost".to_owned(),
                 eq_bands_db: [7.0, 6.0, 4.5, 2.5, 1.0, 0.0, 0.0, 0.1, -0.3, -12.0],
                 eq_preamp_db: -4.0,
+                peq_enabled: true,
+                peq_preamp_db: -6.4,
+                peq_bands: vec![
+                    Band::new(BandKind::LowShelf, 105.0, 6.5, 0.7),
+                    Band {
+                        enabled: false,
+                        ..Band::new(BandKind::Peak, 2950.0, -3.1, 2.25)
+                    },
+                ],
+                peq_profile: "Sennheiser HD 650 (oratory1990) — ölçüm".to_owned(),
+                crossfeed_enabled: true,
+                crossfeed_cutoff_hz: 650.0,
+                crossfeed_feed_db: 9.5,
             },
             library: LibrarySettings {
                 folders: vec![r"C:\Music".to_owned(), r"D:\Müzik\Arşiv".to_owned()],
@@ -1258,6 +1580,10 @@ client_id = ""
             "volume_db = -12.5",
             "rg_preamp_untagged_db = -6.1",
             "eq_bands_db = [7.0, 6.0, 4.5, 2.5, 1.0, 0.0, 0.0, 0.1, -0.3, -12.0]",
+            "peq_preamp_db = -6.4",
+            "crossfeed_cutoff_hz = 650.0",
+            "[[dsp.peq_bands]]\nenabled = true\nkind = \"low_shelf\"\nfreq_hz = 105.0\ngain_db = 6.5\nq = 0.7\n",
+            "kind = \"peak\"\nfreq_hz = 2950.0\ngain_db = -3.1\nq = 2.25\n",
             "\"Ctrl+O\" = \"file.open\"",
             "global = [\"Ctrl+Alt+P:playback.playpause\"]",
         ] {

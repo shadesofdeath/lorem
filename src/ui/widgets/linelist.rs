@@ -313,13 +313,52 @@ impl LineList {
     /// text. `focused`: the window has the keyboard on this list (the
     /// selection in the accent colour, else the inactive selection colour).
     pub fn draw(&self, cx: &Ctx, focused: bool, texts: impl Fn(usize) -> (String, String)) {
+        let pad = px(TEXT_PAD, cx.s);
+        self.draw_rows(cx, focused, |i, r, main_c, second_c| {
+            let (main, second) = texts(i);
+            let inner = Rect::new(r.x + pad, r.y, (r.w - 2 * pad).max(0), r.h);
+            match self.split {
+                Some(f) => {
+                    let split_x = inner.x + (inner.w as f32 * f.clamp(0.0, 1.0)) as i32;
+                    let main_r = Rect::new(inner.x, r.y, (split_x - inner.x - pad).max(0), r.h);
+                    cx.text(&main, main_r, main_c);
+                    let second_r = Rect::new(split_x, r.y, (inner.right() - split_x).max(0), r.h);
+                    cx.text(&second, second_r, second_c);
+                }
+                None => {
+                    let mut main_right = inner.right();
+                    if !second.is_empty() {
+                        let w = cx.measure(&second, crate::ui::draw::W_REGULAR);
+                        let x = (inner.right() - w).max(inner.x);
+                        let style = cx.style(second_c).align(Align::Right);
+                        cx.c.text(&second, Rect::new(x, r.y, inner.right() - x, r.h), &style);
+                        main_right = x - pad;
+                    }
+                    cx.text(
+                        &main,
+                        Rect::new(inner.x, r.y, (main_right - inner.x).max(0), r.h),
+                        main_c,
+                    );
+                }
+            }
+        });
+    }
+
+    /// Frame, row backgrounds and scrollbar like [`LineList::draw`]; `row(i, r,
+    /// main, second)` paints row `i`'s content in `r` (clipped to the rows) with
+    /// the main and second text colours for its state (tables with columns).
+    pub fn draw_rows(
+        &self,
+        cx: &Ctx,
+        focused: bool,
+        row: impl Fn(usize, Rect, crate::geom::Color, crate::geom::Color),
+    ) {
         let t = cx.t;
         let c = cx.c;
         c.fill(self.rect, t.surface);
         c.frame(self.rect, if focused { t.accent } else { t.line }, 1);
         let rows = self.rows_rect();
         c.push_clip(rows);
-        let pad = px(TEXT_PAD, cx.s);
         for (i, r) in self.visible() {
             let selected = self.selected == Some(i);
             let bg = if selected && focused {
@@ -343,32 +382,7 @@ impl LineList {
             } else {
                 (t.text, t.text_secondary)
             };
-            let (main, second) = texts(i);
-            let inner = Rect::new(r.x + pad, r.y, (r.w - 2 * pad).max(0), r.h);
-            match self.split {
-                Some(f) => {
-                    let split_x = inner.x + (inner.w as f32 * f.clamp(0.0, 1.0)) as i32;
-                    let main_r = Rect::new(inner.x, r.y, (split_x - inner.x - pad).max(0), r.h);
-                    cx.text(&main, main_r, main_c);
-                    let second_r = Rect::new(split_x, r.y, (inner.right() - split_x).max(0), r.h);
-                    cx.text(&second, second_r, second_c);
-                }
-                None => {
-                    let mut main_right = inner.right();
-                    if !second.is_empty() {
-                        let w = cx.measure(&second, crate::ui::draw::W_REGULAR);
-                        let x = (inner.right() - w).max(inner.x);
-                        let style = cx.style(second_c).align(Align::Right);
-                        c.text(&second, Rect::new(x, r.y, inner.right() - x, r.h), &style);
-                        main_right = x - pad;
-                    }
-                    cx.text(
-                        &main,
-                        Rect::new(inner.x, r.y, (main_right - inner.x).max(0), r.h),
-                        main_c,
-                    );
-                }
-            }
+            row(i, r, main_c, second_c);
         }
         c.pop_clip();
         if let Some(sb) = self.scrollbar_rect() {

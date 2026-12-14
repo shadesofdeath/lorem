@@ -224,6 +224,11 @@ const NAMES: &[(&str, &[&str])] = &[
     ("playback.speed_125", &[PLAYBACK, SPEED, "1.25\u{00D7}"]),
     ("playback.speed_150", &[PLAYBACK, SPEED, "1.50\u{00D7}"]),
     ("playback.equalizer", &[PLAYBACK, "menu.playback.equalizer"]),
+    (
+        "playback.parametric_eq",
+        &[PLAYBACK, "menu.playback.parametric_eq"],
+    ),
+    ("playback.crossfeed", &[PLAYBACK, "menu.playback.crossfeed"]),
     ("playback.exclusive", &[PLAYBACK, "menu.playback.exclusive"]),
     (
         "playback.seek_back",
@@ -1542,6 +1547,7 @@ mod tests {
             keys,
             always_on_top: false,
             exclusive: false,
+            crossfeed: false,
             devices: &[],
             device: None,
             can_undo: true,

@@ -19,6 +19,7 @@ use super::dialogs::location::LocationDialog;
 use super::dialogs::lyrics_editor::LyricsEditorDialog;
 use super::dialogs::lyrics_search::{LyricsSearchDialog, SearchInit};
 use super::dialogs::organize::{self as organize_dlg, OrganizeDialog};
+use super::dialogs::peq::{PeqDialog, PeqState};
 use super::dialogs::prefs::PrefsWindow;
 use super::dialogs::properties::{self as props_dlg, PropertiesWindow};
 use super::dialogs::radio::RadioBrowser;
@@ -102,12 +103,34 @@ enum DialogResult {
     ConvertFolder(PathBuf),
     /// Organize files › Browse…: the destination folder.
     OrganizeFolder(PathBuf),
+    /// Parametric EQ › Import…: the file's name and its bytes, or why it could
+    /// not be read (Faz 26).
+    PeqImported {
+        name: String,
+        bytes: Result<Vec<u8>, String>,
+    },
+    /// Parametric EQ › Export…: where the file went, or why it could not be
+    /// written.
+    PeqExported {
+        path: PathBuf,
+        result: Result<(), String>,
+    },
     /// Save cover as…: the picture's bytes to `path`.
     SaveCover { path: PathBuf, data: Vec<u8> },
     /// A deferred shell action failed: the status bar message.
     Failed(String),
     /// A deferred Preferences action (§17.2) finished.
     Prefs(prefs_glue::PrefsDone),
+}
+
+/// Parametric EQ › Import…: the file's bytes, refused above
+/// `peq::IMPORT_LIMIT` (an Equalizer APO text is a few kilobytes).
+fn read_peq_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if len > crate::app::dialogs::peq::IMPORT_LIMIT {
+        return Err(t!("dialog.peq.too_large").to_string());
+    }
+    std::fs::read(path).map_err(|e| e.to_string())
 }
 
 /// "Audio files" / "Playlists" / "All files" filters of the open dialogs.
@@ -311,6 +334,8 @@ pub struct Gui {
     lyrics_search: Option<LyricsSearchDialog>,
     lyrics_editor: Option<LyricsEditorDialog>,
     equalizer: Option<EqualizerDialog>,
+    /// Playback › Parametric EQ… (Faz 26).
+    peq_dlg: Option<PeqDialog>,
     speed_dlg: Option<SpeedDialog>,
     location_dlg: Option<LocationDialog>,
     /// Help › About Lorem and its Third-party licenses window (§7.7).
@@ -375,6 +400,10 @@ enum DialogKind {
     Eq,
     /// The equalizer's preset list popup.
     EqPopup,
+    /// The Parametric EQ window (Faz 26).
+    Peq,
+    /// Its combo lists (filter type, crossfeed preset).
+    PeqPopup,
     Speed,
     Location,
     Radio,
@@ -1088,17 +1117,20 @@ impl Gui {
         self.apply();
     }
 
-    /// Equalizer, speed and fade settings → engine (§8.1).
+    /// Equalizers, crossfeed, speed and fade settings → engine (§8.1).
     fn push_dsp(&mut self) {
         let d = &self.settings.dsp;
         let dsp = crate::audio::engine::Dsp {
             eq_enabled: d.eq_enabled,
             eq_preamp_db: d.eq_preamp_db,
             eq_bands_db: d.eq_bands_db,
+            peq: d.peq(),
+            crossfeed: d.crossfeed(),
             speed: self.ctl.m.speed,
             fade_ms: self.settings.playback.fade_ms,
         };
         self.ctl.player.set_dsp(dsp);
+        self.ctl.env.crossfeed = d.crossfeed_enabled;
     }
 
     /// Open dialogs follow the theme (title bar, EDIT colours, repaint).
@@ -1145,6 +1177,9 @@ impl Gui {
             w.retheme(&env);
         }
         if let Some(w) = self.equalizer.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.peq_dlg.as_mut() {
             w.retheme(&env);
         }
         if let Some(w) = self.speed_dlg.as_mut() {
@@ -1526,7 +1561,10 @@ impl Gui {
                     };
                     self.prefs = PrefsWindow::open(self.main, &env);
                     let values = self.prefs_values();
-                    let bit_perfect = self.ctl.m.bit_perfect_text(self.settings.dsp.eq_enabled);
+                    let bit_perfect = self
+                        .ctl
+                        .m
+                        .bit_perfect_text(self.settings.dsp.shapes_sound());
                     if let Some(w) = &mut self.prefs {
                         w.set_values(values);
                         w.set_devices(self.devices.clone());
@@ -1588,6 +1626,8 @@ impl Gui {
             Cmd::LyricsEdit => self.open_lyrics_editor(),
             Cmd::Speed(_) => self.push_dsp(),
             Cmd::Equalizer => self.open_equalizer(),
+            Cmd::ParametricEq => self.open_parametric_eq(),
+            Cmd::Crossfeed => self.toggle_crossfeed(),
             Cmd::AddLocation => {
                 if let Some(w) = &self.location_dlg {
                     w.activate();
@@ -2004,6 +2044,29 @@ impl Gui {
                         w.set_folder(&dir);
                     }
                 }
+                DialogResult::PeqImported { name, bytes } => {
+                    let mut out = Vec::new();
+                    let from = self.peq_dlg.as_mut().map(|w| {
+                        match &bytes {
+                            Ok(b) => w.imported(&name, b, &mut out),
+                            Err(e) => w.import_failed(&name, e),
+                        }
+                        w.win()
+                    });
+                    if let Some(from) = from {
+                        for a in out {
+                            self.dialog_action(from, a);
+                        }
+                    }
+                }
+                DialogResult::PeqExported { path, result } => {
+                    if let Some(w) = self.peq_dlg.as_mut() {
+                        match result {
+                            Ok(()) => w.exported(&path),
+                            Err(e) => w.export_failed(&path, &e),
+                        }
+                    }
+                }
                 DialogResult::SaveCover { path, data } => {
                     if let Err(e) = std::fs::write(&path, &data) {
                         self.ctl.message(t!("main.save_cover_failed", error = e));
@@ -2360,6 +2423,36 @@ impl Gui {
         let state = EqState::from(&self.settings.dsp);
         self.equalizer = EqualizerDialog::open(self.main, &env, state, presets);
         self.apply();
+    }
+
+    /// Playback › Parametric EQ… (Faz 26): opens the window, or brings it to the
+    /// front. AutoEQ downloads use the shared HTTP client; the index is cached in
+    /// the cache folder.
+    fn open_parametric_eq(&mut self) {
+        if let Some(w) = &self.peq_dlg {
+            w.activate();
+            return;
+        }
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let state = PeqState::from(&self.settings.dsp);
+        let cache = self.paths.as_ref().map(|p| p.autoeq_cache_dir());
+        self.peq_dlg = PeqDialog::open(self.main, &env, state, self.http.clone(), cache);
+        self.apply();
+    }
+
+    /// Playback › Headphone crossfeed: on / off, at once and kept (Faz 26).
+    fn toggle_crossfeed(&mut self) {
+        let d = &mut self.settings.dsp;
+        d.crossfeed_enabled = !d.crossfeed_enabled;
+        self.push_dsp();
+        self.save_settings_now();
+        if let Some(w) = self.peq_dlg.as_mut() {
+            w.set_state(PeqState::from(&self.settings.dsp));
+        }
     }
 
     /// Library › Radio browser… (Ctrl+R): opens the window, or brings it to the
@@ -2923,6 +3016,10 @@ impl Gui {
             .is_some_and(|w| w.popup() == Some(id))
         {
             Some(DialogKind::EqPopup)
+        } else if self.peq_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Peq)
+        } else if self.peq_dlg.as_ref().is_some_and(|w| w.popup() == Some(id)) {
+            Some(DialogKind::PeqPopup)
         } else if self.speed_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Speed)
         } else if self.location_dlg.as_ref().is_some_and(|w| w.win() == id) {
@@ -2976,6 +3073,13 @@ impl Gui {
             }
             return None;
         }
+        if which == DialogKind::PeqPopup {
+            if let (Event::Paint, Some(w)) = (&ev, self.peq_dlg.as_mut()) {
+                w.paint_popup(&env);
+                return Some(0);
+            }
+            return None;
+        }
         if which == DialogKind::PrefsPopup {
             if let (Event::Paint, Some(w)) = (&ev, self.prefs.as_mut()) {
                 w.paint_popup(&env);
@@ -3018,6 +3122,12 @@ impl Gui {
                     // Drag steps only touched the settings in memory.
                     self.save_settings();
                 }
+                // Dropping the window ends its AutoEQ thread; its changes only
+                // touched the settings in memory.
+                DialogKind::Peq => {
+                    self.peq_dlg = None;
+                    self.save_settings();
+                }
                 DialogKind::Speed => self.speed_dlg = None,
                 DialogKind::Location => self.location_dlg = None,
                 DialogKind::Radio => self.radio = None,
@@ -3031,6 +3141,7 @@ impl Gui {
                 | DialogKind::PrefsPopup
                 | DialogKind::Lyrics
                 | DialogKind::EqPopup
+                | DialogKind::PeqPopup
                 | DialogKind::RadioPopup => {}
             }
             return None;
@@ -3089,6 +3200,10 @@ impl Gui {
                 .equalizer
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Peq => self
+                .peq_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Speed => self
                 .speed_dlg
                 .as_mut()
@@ -3113,6 +3228,7 @@ impl Gui {
             | DialogKind::PrefsPopup
             | DialogKind::Lyrics
             | DialogKind::EqPopup
+            | DialogKind::PeqPopup
             | DialogKind::RadioPopup => None,
         };
         if !out.is_empty() {
@@ -3332,6 +3448,75 @@ impl Gui {
                 self.push_dsp();
             }
             Action::EqSavePreset(p) => self.save_eq_preset(p),
+            Action::PeqChanged(state) => {
+                // Heard at once; the file is written when the window closes (or
+                // at exit), as with the equalizer.
+                let d = &mut self.settings.dsp;
+                d.set_peq(&state.peq);
+                d.peq_profile = state.profile;
+                d.set_crossfeed(&state.crossfeed);
+                self.settings_dirty = true;
+                self.push_dsp();
+            }
+            Action::PeqImport => {
+                let tx = self.dialog_tx.clone();
+                let main = self.main;
+                let title = t!("dialog.peq.import_title");
+                let kind = t!("dialog.peq.filter_txt");
+                let all = t!("main.filter_all");
+                window::defer(Box::new(move || {
+                    let filters = [(kind, "*.txt"), (all, "*.*")];
+                    let path = match dialogs::open_files(Some(from), title, &filters, false) {
+                        Ok(paths) => paths.into_iter().next()?,
+                        Err(e) => {
+                            log_error!("import dialog: {e}");
+                            return None;
+                        }
+                    };
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let bytes = read_peq_file(&path);
+                    tx.send(DialogResult::PeqImported { name, bytes }).ok()?;
+                    Some((
+                        main,
+                        Event::App {
+                            msg: APP_DIALOG,
+                            wparam: 0,
+                            lparam: 0,
+                        },
+                    ))
+                }));
+            }
+            Action::PeqExport { text, name } => {
+                let tx = self.dialog_tx.clone();
+                let main = self.main;
+                let title = t!("dialog.peq.export_title");
+                let kind = t!("dialog.peq.filter_txt");
+                let all = t!("main.filter_all");
+                window::defer(Box::new(move || {
+                    let filters = [(kind, "*.txt"), (all, "*.*")];
+                    let path = match dialogs::save_file(Some(from), title, &filters, &name, "txt") {
+                        Ok(Some((path, _))) => path,
+                        Ok(None) => return None,
+                        Err(e) => {
+                            log_error!("export dialog: {e}");
+                            return None;
+                        }
+                    };
+                    let result = std::fs::write(&path, text.as_bytes()).map_err(|e| e.to_string());
+                    tx.send(DialogResult::PeqExported { path, result }).ok()?;
+                    Some((
+                        main,
+                        Event::App {
+                            msg: APP_DIALOG,
+                            wparam: 0,
+                            lparam: 0,
+                        },
+                    ))
+                }));
+            }
             Action::Speed(p) => self.ctl.exec(&self.gfx, Cmd::Speed(p)),
             Action::AddLocation(url) => self
                 .loader
@@ -3858,6 +4043,7 @@ impl Gui {
                     self.column_dlg.as_ref().map(|w| w.win()),
                     self.layout_dlg.as_ref().map(|w| w.win()),
                     self.convert_dlg.as_ref().map(|w| w.win()),
+                    self.peq_dlg.as_ref().map(|w| w.win()),
                     self.health_dlg.as_ref().map(|w| w.win()),
                     self.organize_dlg.as_ref().map(|w| w.win()),
                     self.prefs.as_ref().map(|w| w.win()),
@@ -4069,6 +4255,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         lyrics_search: None,
         lyrics_editor: None,
         equalizer: None,
+        peq_dlg: None,
         speed_dlg: None,
         location_dlg: None,
         about: None,

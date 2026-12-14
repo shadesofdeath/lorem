@@ -10,7 +10,9 @@
 use lorem::audio::decoder::dsd::{write_dff_bits, write_dsf_bits, DffInfoText};
 use lorem::audio::dop::{self, DopPacker, DsdOutput, DsdPath, RawDsdReader, IDLE};
 use lorem::audio::dsp::convert::SampleFormat::{self, I24In32, I24Packed, I32};
+use lorem::audio::dsp::crossfeed::CrossfeedPreset;
 use lorem::audio::dsp::eq::BAND_COUNT;
+use lorem::audio::dsp::peq::{Band, BandKind, PeqSettings};
 use lorem::audio::engine::{Backend, Dsp, Engine, Event, Source};
 use lorem::audio::fixtures::{quantize, sweep, write_wav, Pcm};
 use lorem::audio::output::{device_samples, DeviceFormat, OutFormat, OutputKind, SimDevice};
@@ -187,12 +189,19 @@ fn dop_reaches_the_device_bit_perfect_whatever_the_dsp() {
     let path = dsf(&dir, "a.dsf", DSD64, &data);
     let (kind, sink) = sim(vec![(176_400, I24In32), (88_200, I24In32)]);
     let mut e = engine(kind, DsdOutput::Dop);
-    // Volume, ReplayGain, equalizer, speed and fades do not apply to DoP.
+    // Volume, ReplayGain, both equalizers, crossfeed, speed and fades do not apply
+    // to DoP.
     e.set_volume_db(-12.0);
     e.set_dsp(Dsp {
         eq_enabled: true,
         eq_preamp_db: -3.0,
         eq_bands_db: [6.0; BAND_COUNT],
+        peq: PeqSettings {
+            enabled: true,
+            preamp_db: -4.0,
+            bands: vec![Band::new(BandKind::LowShelf, 105.0, 6.0, 0.7)],
+        },
+        crossfeed: CrossfeedPreset::JanMeier.settings(),
         speed: 1.5,
         fade_ms: 150,
     });
