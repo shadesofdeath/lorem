@@ -976,3 +976,24 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 47] Hızlı etiketin CUE parçalarında planı dosya planından ayrı hesaplanır (toggle iki grup için ayrı karar verir) — CUE parçaları aynı yolu farklı alt parçayla paylaşır, yazıcı planı yol tabanlı.
 - [Faz 47] Satırı olmayan dosyaların (kitaplık dışı çalma listesi dosyaları) harici etiketleri de saklanır; eksik parçalar silinince harici satırlar kalır — küçük veri; "Harici etiketleri temizle" ile silinir.
 - [Faz 47] Komutlar Kitaplık › Etiketleme alt menüsünde (satır menüsünün Etiketleme alt menüsü de); üst seviyeye öğe eklenmedi — altın görüntüler değişmez.
+- [Faz 35] Gruplama: albüm sanatçısı (yoksa sanatçı) + albüm, Türkçe duyarlı katlanmış; görünen ad en sık yazım — kitaplık ağacı ve filtre paneliyle aynı albümler, aynı adlar.
+- [Faz 35] Albümsüz parçalar: hepsi tek "(albüm yok)" karosu (anahtar 0, kapaksız, her sıralamada sonda) — binlerce tek parçalık karo ızgarayı doldurmasın, parçalar yine erişilebilir kalsın.
+- [Faz 35] Albüm anahtarı: kapak önbelleğinin anahtarı (`art::cache::key(sanatçı, albüm)`) — grup küçük resimleriyle aynı disk önbelleği ve "kapak yok" kümesi paylaşılıyor, ikinci bir anahtar şeması yok.
+- [Faz 35] Albüm dizini: okuyucu iş parçacığında kurulur, kitaplık değişene (`Out::changes`) kadar önbellekte, Arc ile arayüze paylaşılır, dört sıralama baştan hesaplanır — sıralama değiştirmek arayüzde ~1,5 ms, veritabanına dönülmez.
+- [Faz 35] Filtre kısıtı: yalnız filtre paneli görünürken ve bir seçim ya da arama metni daraltırken; okuyucuya filtrenin bütün listeleri gönderilir, FacetCache ortak — panel kapalıyken ya da "Tümü"ndeyken ızgara tüm kitaplığı gösterir.
+- [Faz 35] Filtreli tıklama: albüme tıklamak albümün tüm parçalarını verir, yalnız filtrenin geçirdiklerini değil — ızgarada birim albümdür; filtrenin parça kümesi filtre panelinin kendi tıklamasıyla zaten alınıyor.
+- [Faz 35] Sıralamalar: Albüm (ad, sonra sanatçı), Albüm sanatçısı (sanatçı, yıl, ad), Yıl artan (yılsızlar sonda), Eklenme tarihi yeniden eskiye — yılda kronolojik okuma doğal, eklenmede en yeniler en çok aranan.
+- [Faz 35] Kısayol: Ctrl+G (Görünüm › Albüm ızgarası), yeniden atanabilir `view.album_grid` — boştaydı, "grid"in G'si.
+- [Faz 35] Merkez görünüm: A, B ve özel düzende sekmeler + çalma listesi alanının yerini alır, A'da 1 px çerçeve kalır, çalma listesi arkada hesaplanmaya devam eder — geri dönünce kaydırma ve seçim yerinde.
+- [Faz 35] Ortak durum: panel ve merkez görünüm seçimi, imleci, sıralamayı ve boyutu paylaşır; kaydırma konumları ayrı — aynı albüm listesinin iki görünümü, her biri kendi alanında kayar.
+- [Faz 35] Tekerlek: bir çentik bir satır (sistem "bir ekran" ayarındaysa bir sayfa), artan hassas tekerlek değeri saklanır — tam satır kaydırma kuralıyla uyumlu.
+- [Faz 35] Kitaplık Seçimi zamanlaması: tıklama hemen, tuşlar 300 ms durunca doldurur — filtre paneliyle aynı; oklarla gezerken liste her adımda yeniden kurulmasın.
+- [Faz 35] Gizli liste kısayolları: merkez görünüm klavyedeyken Sil, Kes, Kopyala, Yapıştır, Tümünü seç, Çal, Kuyruğa ekle, Özellikler ve Puan gizli listeye gitmez (Ctrl+A ızgarada albümleri seçer); liste odağı ızgaraya yönlenir — görünmeyen listede parça silinmesin.
+- [Faz 35] Başlık: "Albümler" + sayı ("16 albüm", daraltılınca "16 albümden 1"); yüklenmemişken ve boş kitaplıkta sayı yok — diğer panellerin başlık düzeni, "0 albüm" gürültüsü yok.
+- [Faz 35] Yer tutucu: chrome_bg zemin, line_soft çerçeve, ortada plak dairesi ve nokta (t.line) — kapak yüklenirken ve yokken aynı sakin görünüm, yanıp sönme yok.
+- [Faz 35] Çalan albüm işareti: kapağın sağ alt köşesinde vurgu rengi daire içinde çal/duraklat simgesi — seçim çerçevesinden ayrı ve küçük.
+- [Faz 35] Kapaklar: boyut × ölçek pikselde istenir, en çok 24 istek yolda, en yakın önce (yükleyici LIFO olduğu için toplu istek ters gönderilir), LRU 24 MB, ızgara gizlenince bırakılır; Direct2D görüntü önbelleği eşiği 80 → 1024 — 1,5 ölçekte büyük karolarda bir ekran + ön yükleme sığsın, bellek sınırlı kalsın.
+- [Faz 35] Tek sütun: dar sütunda kapak sütun genişliğine kadar küçülür (en az 32 px) — boyut ayarı ne olursa olsun karo taşmaz.
+- [Faz 35] Explorer'da göster: ilk seçili albümün (seçim yoksa imlecin) ilk dosyası — mevcut komut tek dosya alıyor.
+- [Faz 35] Varsayılanlar: sıralama ve boyut varsayılandayken state.toml'a yazılmaz, `view.album_grid` varsayılan kapalı — mevcut state dosyaları ve golden görüntüler değişmez.
+- [Faz 35] Anlık görüntüler: yalnız xtask betikleri, MATRIX'e dokunulmadı — golden görüntüler ve paralel birleştirmelerle çakışma riski yok.
