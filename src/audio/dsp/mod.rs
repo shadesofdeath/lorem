@@ -6,6 +6,8 @@ pub mod channels;
 pub mod convert;
 pub mod convolver;
 pub mod crossfeed;
+pub mod declick;
+pub mod dehum;
 pub mod eq;
 pub mod fft;
 pub mod gain;

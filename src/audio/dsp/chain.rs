@@ -20,21 +20,29 @@
 //!   rate (more work at 44.1 → 192 kHz) and would not change the result.
 //! * Fader and volume stay last, on the audio thread.
 //!
-//! The chain holds the effects that can be ordered: the graphic equalizer, the
-//! parametric equalizer, the crossfeed and the convolver; a later kind (VST3) is one
-//! more [`Effect`] with its own key. [`DEFAULT_CHAIN`] is the order of the fixed chain
-//! before Faz 33, and each stage follows the same rules as then (the equalizer is
-//! present while it changes the signal, the parametric equalizer and the crossfeed
-//! fade in and out and are dropped once silent), so the default chain gives the
-//! same samples bit for bit.
+//! The chain holds the effects that can be ordered: click removal and hum removal
+//! (Faz 48), the graphic equalizer, the parametric equalizer, the crossfeed and the
+//! convolver; a later kind (VST3) is one more [`Effect`] with its own key.
+//! [`DEFAULT_CHAIN`] is the order of the fixed chain before Faz 33, and each stage
+//! follows the same rules as then (the equalizer is present while it changes the
+//! signal, the parametric equalizer and the crossfeed fade in and out and are
+//! dropped once silent), so the default chain gives the same samples bit for bit.
 //!
 //! A change of order (or an effect leaving the chain) crossfades from the old chain
 //! to the new one over [`SWITCH_MS`]: the old stages keep running on a copy of the
 //! input for that long. A further change during the crossfade waits for it to end
 //! ([`Chain::wants_configure`]).
+//!
+//! Click removal is the one stage with latency ([`Chain::latency`]): it cannot fade
+//! itself in or out, so switching it on or off crossfades the whole chain the same
+//! way (switching on, the old chain plays alone until the new one's delayed output
+//! begins). The engine skips the initial delay of a run and flushes its tail at the
+//! end.
 
 use super::convolver::{ConvolverSettings, ConvolverStage, Kernel};
 use super::crossfeed::Crossfeed;
+use super::declick::Declicker;
+use super::dehum::{DeHum, DehumSettings};
 use super::eq::Equalizer;
 use super::peq::{smoothstep, ParametricEq};
 use crate::audio::engine::Dsp;
@@ -43,6 +51,10 @@ use std::sync::Arc;
 /// An effect the user can place in the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Effect {
+    /// Click and crackle removal (Faz 48; latency: see [`Chain::latency`]).
+    DeClick,
+    /// Mains hum and rumble removal (Faz 48).
+    DeHum,
     /// The 10-band graphic equalizer.
     Equalizer,
     /// The parametric equalizer (AutoEQ profiles, Faz 26).
@@ -54,8 +66,11 @@ pub enum Effect {
 }
 
 impl Effect {
-    /// Every kind, in the order a missing one is put back into a chain.
-    pub const ALL: [Effect; 4] = [
+    /// Every kind, in the order a missing one is put back into a chain (restoration
+    /// first: it repairs the recording before anything shapes it).
+    pub const ALL: [Effect; 6] = [
+        Effect::DeClick,
+        Effect::DeHum,
         Effect::Equalizer,
         Effect::ParametricEq,
         Effect::Crossfeed,
@@ -65,6 +80,8 @@ impl Effect {
     /// The name in `config.toml` (`[dsp] chain`).
     pub fn key(self) -> &'static str {
         match self {
+            Effect::DeClick => "declick",
+            Effect::DeHum => "dehum",
             Effect::Equalizer => "equalizer",
             Effect::ParametricEq => "parametric_eq",
             Effect::Crossfeed => "crossfeed",
@@ -119,6 +136,8 @@ const PIECE: usize = 1024;
 /// The effects' processing state (each present only while it is needed).
 #[derive(Clone, Default)]
 struct Stages {
+    declick: Option<Box<Declicker>>,
+    dehum: Option<Box<DeHum>>,
     eq: Option<Equalizer>,
     peq: Option<Box<ParametricEq>>,
     crossfeed: Option<Crossfeed>,
@@ -128,6 +147,8 @@ struct Stages {
 impl Stages {
     fn present(&self, e: Effect) -> bool {
         match e {
+            Effect::DeClick => self.declick.is_some(),
+            Effect::DeHum => self.dehum.is_some(),
             Effect::Equalizer => self.eq.is_some(),
             Effect::ParametricEq => self.peq.is_some(),
             Effect::Crossfeed => self.crossfeed.is_some(),
@@ -137,6 +158,8 @@ impl Stages {
 
     fn drop(&mut self, e: Effect) {
         match e {
+            Effect::DeClick => self.declick = None,
+            Effect::DeHum => self.dehum = None,
             Effect::Equalizer => self.eq = None,
             Effect::ParametricEq => self.peq = None,
             Effect::Crossfeed => self.crossfeed = None,
@@ -147,6 +170,16 @@ impl Stages {
     fn process(&mut self, order: &[Effect], data: &mut [f32], ch: usize) {
         for e in order {
             match e {
+                Effect::DeClick => {
+                    if let Some(d) = self.declick.as_mut() {
+                        d.process(data);
+                    }
+                }
+                Effect::DeHum => {
+                    if let Some(h) = self.dehum.as_mut() {
+                        h.process(data, ch);
+                    }
+                }
                 Effect::Equalizer => {
                     if let Some(eq) = self.eq.as_mut() {
                         eq.process(data);
@@ -172,6 +205,12 @@ impl Stages {
     }
 
     fn reset(&mut self) {
+        if let Some(d) = self.declick.as_mut() {
+            d.reset();
+        }
+        if let Some(h) = self.dehum.as_mut() {
+            h.reset();
+        }
         if let Some(eq) = self.eq.as_mut() {
             eq.reset();
         }
@@ -186,9 +225,12 @@ impl Stages {
         }
     }
 
-    /// Drops the stages that faded out (parametric equalizer, crossfeed,
-    /// convolver): the chain is bit-identical without them.
+    /// Drops the stages that faded out (hum removal, parametric equalizer,
+    /// crossfeed, convolver): the chain is bit-identical without them.
     fn drop_idle(&mut self) {
+        if self.dehum.as_ref().is_some_and(|h| !h.is_active()) {
+            self.dehum = None;
+        }
         if self.peq.as_ref().is_some_and(|p| !p.is_active()) {
             self.peq = None;
         }
@@ -204,14 +246,22 @@ impl Stages {
     }
 }
 
-/// The chain before an order change, fading out.
+/// The chain before an order change, fading out: alone for `delay` frames, then
+/// crossfading over `total`.
 #[derive(Clone)]
 struct Switch {
     order: Vec<Effect>,
     stages: Stages,
     pos: u32,
+    delay: u32,
     total: u32,
     scratch: Vec<f32>,
+}
+
+impl Switch {
+    fn done(&self) -> bool {
+        self.pos >= self.delay + self.total
+    }
 }
 
 /// The chain of one run (one source format): its effects in order.
@@ -238,7 +288,13 @@ impl Chain {
             pending: false,
         };
         c.configure(dsp, kernel);
-        // A new run starts at the settings: no fade-in at the start of a track.
+        // A new run starts at the settings: no fade-in at the start of a track (nor a
+        // crossfade for click removal: the engine skips its delay).
+        c.old = None;
+        c.pending = false;
+        if let Some(h) = c.stages.dehum.as_mut() {
+            h.reset();
+        }
         if let Some(p) = c.stages.peq.as_mut() {
             p.reset();
         }
@@ -271,17 +327,30 @@ impl Chain {
     /// Follows the settings (see the module docs).
     pub fn configure(&mut self, dsp: &Dsp, kernel: Option<&Arc<Kernel>>) {
         let members = members(&dsp.chain);
+        let mut fresh = false;
         if members != self.order {
             if self.old.is_some() {
                 self.pending = true;
             } else {
                 self.reorder(dsp, members);
+                fresh = self.old.is_some();
             }
         }
+        self.configure_declick(dsp, fresh);
         let (rate, ch) = (self.rate, self.channels);
         let order = &self.order;
         let m = |e: Effect| order.contains(&e);
         let s = &mut self.stages;
+        if dsp.dehum_active() && m(Effect::DeHum) {
+            s.dehum
+                .get_or_insert_with(|| Box::new(DeHum::new(rate)))
+                .configure(&dsp.dehum);
+        } else if let Some(h) = s.dehum.as_mut() {
+            h.configure(&DehumSettings {
+                enabled: false,
+                ..dsp.dehum
+            });
+        }
         if dsp.eq_active() && m(Effect::Equalizer) {
             s.eq.get_or_insert_with(|| Equalizer::new(rate, ch))
                 .set_gains(dsp.eq_preamp_db, &dsp.eq_bands_db);
@@ -315,6 +384,51 @@ impl Chain {
         }
     }
 
+    /// Click removal follows the settings: its settings change in place, switching
+    /// it on or off crossfades the chain (one that just started crossfading for a
+    /// new order, `fresh`, takes the change too; another waits for its end).
+    fn configure_declick(&mut self, dsp: &Dsp, fresh: bool) {
+        let want = dsp.declick_active() && self.order.contains(&Effect::DeClick);
+        match (want, self.stages.declick.as_mut()) {
+            (true, Some(d)) => {
+                d.configure(&dsp.declick);
+                return;
+            }
+            (false, None) => return,
+            _ => {}
+        }
+        if self.old.is_some() && !fresh {
+            self.pending = true;
+            return;
+        }
+        if self.old.is_none() {
+            self.old = Some(Box::new(self.switch_from_here()));
+        }
+        if want {
+            let d = Declicker::new(self.rate, self.channels, &dsp.declick);
+            if let Some(sw) = self.old.as_mut() {
+                // The old chain alone until the delayed output begins.
+                sw.delay = u32::try_from(d.latency()).unwrap_or(u32::MAX);
+            }
+            self.stages.declick = Some(Box::new(d));
+        } else {
+            self.stages.declick = None;
+        }
+    }
+
+    /// A crossfade from the chain as it is now.
+    fn switch_from_here(&self) -> Switch {
+        let total = (u64::from(self.rate) * u64::from(SWITCH_MS) / 1000).max(1) as u32;
+        Switch {
+            order: self.order.clone(),
+            stages: self.stages.clone(),
+            pos: 0,
+            delay: 0,
+            total,
+            scratch: vec![0.0; PIECE * self.channels],
+        }
+    }
+
     /// Takes the order `members`, crossfading when the stages that change the
     /// signal come in another sequence.
     fn reorder(&mut self, dsp: &Dsp, members: Vec<Effect>) {
@@ -329,6 +443,8 @@ impl Chain {
             .iter()
             .copied()
             .filter(|e| match e {
+                Effect::DeClick => dsp.declick_active(),
+                Effect::DeHum => dsp.dehum_active() || s.dehum.is_some(),
                 Effect::Equalizer => dsp.eq_active(),
                 Effect::ParametricEq => dsp.peq_active() || s.peq.is_some(),
                 Effect::Crossfeed => {
@@ -338,14 +454,7 @@ impl Chain {
             })
             .collect();
         if before != after && !before.is_empty() {
-            let total = (u64::from(self.rate) * u64::from(SWITCH_MS) / 1000).max(1) as u32;
-            self.old = Some(Box::new(Switch {
-                order: std::mem::take(&mut self.order),
-                stages: self.stages.clone(),
-                pos: 0,
-                total,
-                scratch: vec![0.0; PIECE * self.channels],
-            }));
+            self.old = Some(Box::new(self.switch_from_here()));
         }
         for e in Effect::ALL {
             if !members.contains(&e) {
@@ -375,7 +484,7 @@ impl Chain {
         let piece = sw.scratch.len().max(ch);
         let mut at = 0;
         while at < data.len() {
-            if sw.pos >= sw.total {
+            if sw.done() {
                 stages.process(order, &mut data[at..], ch);
                 return;
             }
@@ -386,9 +495,10 @@ impl Chain {
             sw.stages.process(&sw.order, prev, ch);
             stages.process(order, cur, ch);
             let total = f64::from(sw.total);
+            let end = sw.delay.saturating_add(sw.total);
             for (frame, before) in cur.chunks_mut(ch).zip(prev.chunks(ch)) {
-                sw.pos = (sw.pos + 1).min(sw.total);
-                let t = smoothstep(f64::from(sw.pos) / total) as f32;
+                sw.pos = (sw.pos + 1).min(end);
+                let t = smoothstep(f64::from(sw.pos.saturating_sub(sw.delay)) / total) as f32;
                 for (s, b) in frame.iter_mut().zip(before) {
                     *s = t * *s + (1.0 - t) * b;
                 }
@@ -400,7 +510,7 @@ impl Chain {
     /// Between buffers: ends a finished crossfade and drops the stages that faded
     /// out (this frees memory).
     pub fn maintain(&mut self) {
-        if self.old.as_ref().is_some_and(|s| s.pos >= s.total) {
+        if self.old.as_ref().is_some_and(|s| s.done()) {
             self.old = None;
         }
         self.stages.drop_idle();
@@ -431,18 +541,28 @@ impl Chain {
         self.stages.drop_idle();
     }
 
-    /// Frames the chain delays the signal: none (the convolver adds no latency).
+    /// Frames the chain delays the signal now: click removal's look-ahead while it
+    /// is present (the convolver and the filters add none).
     pub fn latency(&self) -> usize {
-        0
+        self.stages.declick.as_ref().map_or(0, |d| d.latency())
+    }
+
+    /// Clicks repaired since the run started or was reset.
+    pub fn clicks(&self) -> u64 {
+        self.stages.declick.as_ref().map_or(0, |d| d.clicks())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::dsp::analysis::{max_abs_step, sine, white_noise};
+    use crate::audio::dsp::analysis::{
+        channel, max_abs_step, music_like, sine, tone_amplitude, white_noise,
+    };
     use crate::audio::dsp::convolver::{prepare, ImpulseResponse};
     use crate::audio::dsp::crossfeed::CrossfeedPreset;
+    use crate::audio::dsp::declick::{DeclickSettings, Geometry};
+    use crate::audio::dsp::dehum::Mains;
     use crate::audio::dsp::peq::{Band, BandKind, PeqSettings};
     use std::path::PathBuf;
 
@@ -706,5 +826,144 @@ mod tests {
         let chain = Chain::new(rate, 2, &dsp, None);
         assert!(chain.wants_kernel());
         assert_eq!(chain.latency(), 0);
+    }
+
+    /// Click removal on, hum removal on at 50 Hz (no rumble filter), in `chain`.
+    fn restoration(chain: &[Effect]) -> Dsp {
+        Dsp {
+            chain: chain.to_vec(),
+            declick: DeclickSettings {
+                enabled: true,
+                ..DeclickSettings::default()
+            },
+            dehum: DehumSettings {
+                enabled: true,
+                mains: Mains::Hz50,
+                rumble: false,
+                ..DehumSettings::default()
+            },
+            ..Dsp::default()
+        }
+    }
+
+    #[test]
+    fn click_removal_delays_the_chain_and_switches_without_a_click() {
+        let rate = 44_100;
+        let mut dsp = restoration(&[Effect::DeClick]);
+        let mut chain = Chain::new(rate, 2, &dsp, None);
+        let lat = chain.latency();
+        assert_eq!(lat, Geometry::for_rate(rate).latency());
+        assert!(lat > 0 && chain.processed());
+        // Clean music: the same samples, `lat` frames later.
+        let x = music_like(rate, 2.0, 2, 4);
+        let mut y = x.clone();
+        for piece in y.chunks_mut(2 * 1000) {
+            chain.process(piece);
+            chain.maintain();
+        }
+        assert!(y[..2 * lat].iter().all(|s| *s == 0.0));
+        assert!(y[2 * lat..]
+            .iter()
+            .zip(&x)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+        assert_eq!(chain.clicks(), 0);
+
+        // Off, on again during that crossfade (waits for it), off once more.
+        let x = sine(997.0, rate, 1.5, 0.4, 2);
+        let natural = max_abs_step(&x, 2);
+        let mut chain = Chain::new(rate, 2, &dsp, None);
+        let mut y = x.clone();
+        let mut latency = Vec::new();
+        for (i, piece) in y.chunks_mut(2 * 1000).enumerate() {
+            let on = match i {
+                10 | 30 => Some(false),
+                11 => Some(true),
+                _ => None,
+            };
+            if let Some(on) = on {
+                dsp.declick.enabled = on;
+                chain.configure(&dsp, None);
+            }
+            if i == 11 {
+                assert_eq!(chain.latency(), 0, "waits for the running crossfade");
+            }
+            chain.process(piece);
+            chain.maintain();
+            if chain.wants_configure() {
+                chain.configure(&dsp, None);
+            }
+            latency.push(chain.latency());
+        }
+        assert_eq!((latency[9], latency[10], latency[11]), (lat, 0, lat));
+        assert_eq!((latency[29], latency[30]), (lat, 0));
+        let step = max_abs_step(&y[2 * lat..], 2);
+        assert!(step < natural * 1.5, "step {step} natural {natural}");
+        // Off at the end: untouched once the crossfade is over.
+        assert!(!chain.processed());
+        let tail = 2 * 33_000;
+        assert!(y[tail..]
+            .iter()
+            .zip(&x[tail..])
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+
+    #[test]
+    fn hum_removal_works_anywhere_in_the_chain_and_leaves_when_switched_off() {
+        let rate = 48_000;
+        let tone = sine(1000.0, rate, 3.0, 0.3, 2);
+        let hum = sine(50.0, rate, 3.0, 0.1, 2);
+        let x: Vec<f32> = tone.iter().zip(&hum).map(|(a, b)| a + b).collect();
+        let level = |y: &[f32], f: f32| {
+            let late = channel(&y[y.len() / 2..], 2, 0);
+            tone_amplitude(&late, rate as f32, f)
+        };
+        let shaping = shaped();
+        let mut reference = x.clone();
+        let mut plain = Chain::new(rate, 2, &shaping, None);
+        plain.process(&mut reference);
+        for order in [
+            vec![Effect::DeHum, Effect::Equalizer, Effect::ParametricEq],
+            vec![Effect::Equalizer, Effect::DeHum, Effect::ParametricEq],
+            vec![Effect::Equalizer, Effect::ParametricEq, Effect::DeHum],
+        ] {
+            let mut dsp = Dsp {
+                dehum: restoration(&[]).dehum,
+                chain: order.clone(),
+                ..shaped()
+            };
+            dsp.crossfeed.enabled = false;
+            let mut chain = Chain::new(rate, 2, &dsp, None);
+            assert_eq!(chain.latency(), 0, "no delay");
+            let mut y = x.clone();
+            for piece in y.chunks_mut(2 * 777) {
+                chain.process(piece);
+            }
+            let mut flat = dsp.clone();
+            flat.dehum.enabled = false;
+            let mut r = x.clone();
+            Chain::new(rate, 2, &flat, None).process(&mut r);
+            let gone = 20.0 * (level(&r, 50.0) / level(&y, 50.0)).log10();
+            assert!(gone >= 40.0, "{order:?}: hum down {gone:.1} dB");
+            let kept = 20.0 * (level(&y, 1000.0) / level(&r, 1000.0)).log10();
+            assert!(kept.abs() < 0.1, "{order:?}: tone {kept:.3} dB");
+            // Switched off: fades out and leaves the chain.
+            dsp.dehum.enabled = false;
+            chain.configure(&dsp, None);
+            let mut z = x.clone();
+            for piece in z.chunks_mut(2 * 4800) {
+                chain.process(piece);
+                chain.maintain();
+            }
+            assert!(chain.stages.dehum.is_none(), "{order:?}");
+        }
+        // Without its effects switched on the chain only shapes as before.
+        let mut dsp = Dsp {
+            chain: Effect::ALL.to_vec(),
+            ..shaping.clone()
+        };
+        dsp.chain.retain(|e| *e != Effect::Convolver);
+        let mut y = x.clone();
+        Chain::new(rate, 2, &dsp, None).process(&mut y);
+        assert_eq!(y, reference);
     }
 }

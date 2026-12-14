@@ -1,11 +1,12 @@
 //! Playback › DSP Manager… (Faz 33): the order of the effects and the convolver,
-//! in one fixed window (600×390 at 96 DPI).
+//! in one fixed window (600×430 at 96 DPI).
 //!
 //! * **Active effects** (left): the chain in processing order, each with its
 //!   on / off checkbox. Move up · Move down · Remove · Configure… beside it.
 //!   Remove also switches the effect off; Configure… opens the effect's own
-//!   window (Equalizer, Parametric EQ — which holds the crossfeed too) or, for the
-//!   convolver, moves the focus to its settings below.
+//!   window (Equalizer, Parametric EQ — which holds the crossfeed too —, Vinyl
+//!   restoration for click and hum removal, Faz 48) or, for the convolver, moves
+//!   the focus to its settings below.
 //! * **Available effects** (right): the kinds not in the chain; Add puts the
 //!   selected one at the end of the chain, switched on.
 //! * A note says what stays fixed around the chain (ReplayGain and channel
@@ -46,11 +47,12 @@ use crate::ui::widgets::controls::{
 use crate::ui::widgets::linelist::{LineList, Press, ROW_H};
 
 /// Client size at 96 DPI (not resizable).
-pub const CLIENT: (i32, i32) = (600, 390);
+pub const CLIENT: (i32, i32) = (600, 430);
 const PAD: i32 = 12;
 const TITLE_H: i32 = 20;
-/// Rows the Active list shows.
-const LIST_ROWS: i32 = 6;
+/// Rows the Active list shows (the Available list, a button row shorter, still
+/// holds every kind).
+const LIST_ROWS: i32 = 8;
 const NOTE_H: i32 = 16;
 const INFO_H: i32 = 18;
 const SLIDER_H: i32 = 22;
@@ -123,6 +125,8 @@ pub fn effect_label(e: Effect) -> &'static str {
 
 fn effect_label_in(lang: Lang, e: Effect) -> &'static str {
     let key = match e {
+        Effect::DeClick => "dsp_manager.declick",
+        Effect::DeHum => "dsp_manager.dehum",
         Effect::Equalizer => "dsp_manager.equalizer",
         Effect::ParametricEq => "dsp_manager.parametric_eq",
         Effect::Crossfeed => "dsp_manager.crossfeed",
@@ -142,7 +146,7 @@ pub struct DspState {
     /// `dsp.chain` as written (names this version does not know included).
     pub chain: Vec<String>,
     /// The switches, in [`Effect::ALL`] order.
-    pub enabled: [bool; 4],
+    pub enabled: [bool; Effect::ALL.len()],
     pub file: String,
     pub normalize: bool,
     pub gain_db: f32,
@@ -1630,7 +1634,7 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     p.buttons.draw(&cx, p.button_focus);
 }
 
-/// Snapshot variants (`--dialog dsp-manager[:convolver|error]`).
+/// Snapshot variants (`--dialog dsp-manager[:convolver|error|restoration]`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Demo {
     /// The default chain, the crossfeed off, no impulse response.
@@ -1639,6 +1643,8 @@ pub enum Demo {
     Convolver,
     /// The convolver's file cannot be used.
     Error,
+    /// Click and hum removal at the front of the chain (Faz 48).
+    Restoration,
 }
 
 impl Demo {
@@ -1646,6 +1652,7 @@ impl Demo {
         match variant {
             Some("convolver") => Demo::Convolver,
             Some("error") => Demo::Error,
+            Some("restoration") => Demo::Restoration,
             _ => Demo::Chain,
         }
     }
@@ -1695,6 +1702,18 @@ fn demo_state(demo: Demo) -> (DspState, IrInfo) {
             d.convolver_file = r"D:\Impulses\Hall 5.1.wav".into();
             IrInfo::Failed(IrError::Channels(6))
         }
+        Demo::Restoration => {
+            d.set_effects(&[
+                Effect::DeClick,
+                Effect::DeHum,
+                Effect::Equalizer,
+                Effect::ParametricEq,
+                Effect::Crossfeed,
+            ]);
+            d.declick_enabled = true;
+            d.dehum_enabled = true;
+            IrInfo::None
+        }
     };
     (DspState::from_settings(&d), ir)
 }
@@ -1708,7 +1727,10 @@ pub fn snapshot(gfx: &Gfx, t: &Tokens, scale: f32, demo: Demo) -> SysResult<Bitm
     let mut active = LineList::new(None);
     active.set_rect(l.active, scale);
     active.set_len(s.active().len());
-    active.select(if demo == Demo::Convolver { 1 } else { 0 });
+    active.select(match demo {
+        Demo::Convolver | Demo::Restoration => 1,
+        _ => 0,
+    });
     let mut available = LineList::new(None);
     available.set_rect(l.available, scale);
     available.set_len(s.available().len());
@@ -1777,7 +1799,15 @@ mod tests {
         d.save_chain_preset("A");
         let s = DspState::from_settings(&d);
         assert_eq!(s.active(), [Effect::Crossfeed, Effect::Equalizer]);
-        assert_eq!(s.available(), [Effect::ParametricEq, Effect::Convolver]);
+        assert_eq!(
+            s.available(),
+            [
+                Effect::DeClick,
+                Effect::DeHum,
+                Effect::ParametricEq,
+                Effect::Convolver
+            ]
+        );
         let mut back = DspSettings::default();
         s.apply_to(&mut back);
         assert_eq!(back, d);
@@ -1797,7 +1827,15 @@ mod tests {
         // Remove switches off; the effect becomes available.
         assert_eq!(s.remove(1), Some(Effect::ParametricEq));
         assert!(!s.is_enabled(Effect::ParametricEq));
-        assert_eq!(s.available(), [Effect::ParametricEq, Effect::Convolver]);
+        assert_eq!(
+            s.available(),
+            [
+                Effect::DeClick,
+                Effect::DeHum,
+                Effect::ParametricEq,
+                Effect::Convolver
+            ]
+        );
         assert_eq!(s.remove(5), None);
         // Add puts it last, switched on.
         assert_eq!(s.add(Effect::Convolver), 2);
@@ -1809,6 +1847,18 @@ mod tests {
         assert!(s.toggle(0));
         assert!(s.is_enabled(Effect::Equalizer));
         assert!(!s.toggle(7));
+        // Faz 48: the restoration effects are added like any other, and their
+        // switches go back to the settings.
+        assert_eq!(s.add(Effect::DeHum), 3);
+        assert_eq!(s.add(Effect::DeClick), 4);
+        assert!(s.is_enabled(Effect::DeClick) && s.is_enabled(Effect::DeHum));
+        let mut d = DspSettings::default();
+        s.apply_to(&mut d);
+        assert!(d.declick_enabled && d.dehum_enabled);
+        assert!(d.is_on(Effect::DeClick) && d.is_on(Effect::DeHum));
+        assert_eq!(s.remove(4), Some(Effect::DeClick));
+        s.apply_to(&mut d);
+        assert!(!d.declick_enabled && !d.effects().contains(&Effect::DeClick));
     }
 
     #[test]
@@ -1961,7 +2011,9 @@ mod tests {
                 );
                 assert!(l.trim.w >= px(200, s));
                 assert!(l.buttons[DELETE].right() + px(BUTTON_GAP, s) <= l.buttons[CLOSE].x);
-                assert!(l.available.h >= 4 * px(ROW_H, s) + 2, "every kind fits");
+                let kinds = Effect::ALL.len() as i32;
+                assert!(l.available.h >= kinds * px(ROW_H, s) + 2, "every kind fits");
+                assert!(l.active.h >= kinds * px(ROW_H, s) + 2, "a full chain fits");
                 // The column holds its longest label.
                 for b in [UP, DOWN, REMOVE, CONFIGURE] {
                     assert!(l.buttons[b].w >= w.buttons[b]);

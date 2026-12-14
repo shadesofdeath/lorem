@@ -10,6 +10,8 @@ use super::file;
 use crate::audio::dsp::chain::{self, Effect};
 use crate::audio::dsp::convolver::{ConvolverSettings, ImpulseResponse};
 use crate::audio::dsp::crossfeed::CrossfeedSettings;
+use crate::audio::dsp::declick::DeclickSettings;
+use crate::audio::dsp::dehum::{DehumSettings, Mains};
 use crate::audio::dsp::peq::{Band, PeqSettings};
 use crate::i18n::{self, Lang};
 use crate::t;
@@ -26,7 +28,7 @@ use toml::{Table, Value};
 /// Inclusive `(min, max)` ranges of the numeric settings (README §8.1,
 /// §17.2); [`Settings::load`] clamps values outside them.
 pub mod limits {
-    use crate::audio::dsp::{convolver, crossfeed, peq};
+    use crate::audio::dsp::{convolver, crossfeed, declick, dehum, peq};
 
     /// `playback.volume_db`.
     pub const VOLUME_DB: (f32, f32) = (-60.0, 0.0);
@@ -65,6 +67,15 @@ pub mod limits {
     pub const CONVOLVER_GAIN_DB: (f32, f32) = (convolver::MIN_GAIN_DB, convolver::MAX_GAIN_DB);
     /// `dsp.convolver_mix` (percent wet).
     pub const CONVOLVER_MIX: (u32, u32) = (0, 100);
+    /// `dsp.declick_sensitivity` (Faz 48, percent).
+    pub const DECLICK_SENSITIVITY: (u32, u32) =
+        (declick::MIN_SENSITIVITY, declick::MAX_SENSITIVITY);
+    /// `dsp.dehum_harmonics`: notched multiples above the mains frequency.
+    pub const DEHUM_HARMONICS: (u32, u32) = (dehum::MIN_HARMONICS, dehum::MAX_HARMONICS);
+    /// `dsp.dehum_q`.
+    pub const DEHUM_Q: (f32, f32) = (dehum::MIN_Q, dehum::MAX_Q);
+    /// `dsp.dehum_rumble_hz`.
+    pub const DEHUM_RUMBLE_HZ: (f32, f32) = (dehum::MIN_RUMBLE_HZ, dehum::MAX_RUMBLE_HZ);
 }
 
 /// Declares a closed set of string values: the enum plus `ALL`, `KEYS`,
@@ -603,9 +614,10 @@ pub struct DspSettings {
     /// Crossfeed feed level, dB ([`limits::CROSSFEED_FEED_DB`]).
     #[serde(serialize_with = "ser_f32")]
     pub crossfeed_feed_db: f32,
-    /// The effects in processing order (Faz 33): `equalizer`, `parametric_eq`,
-    /// `crossfeed`, `convolver`. A name this version does not know is kept (and
-    /// reported once at load) so that a newer version's effects survive.
+    /// The effects in processing order (Faz 33): `declick`, `dehum` (Faz 48),
+    /// `equalizer`, `parametric_eq`, `crossfeed`, `convolver`. A name this version
+    /// does not know is kept (and reported once at load) so that a newer version's
+    /// effects survive.
     pub chain: Vec<String>,
     /// Convolver switched on.
     pub convolver_enabled: bool,
@@ -620,6 +632,30 @@ pub struct DspSettings {
     pub convolver_mix: u32,
     /// Align each output channel's direct path to the earliest one.
     pub convolver_align: bool,
+    /// Click removal switched on (Faz 48; it runs only where `chain` has
+    /// `declick`).
+    pub declick_enabled: bool,
+    /// Click detection sensitivity, percent ([`limits::DECLICK_SENSITIVITY`]).
+    pub declick_sensitivity: u32,
+    /// Also remove crackle (very short, faint clicks).
+    pub declick_crackle: bool,
+    /// Output what is removed instead of the repaired signal (for tuning).
+    pub declick_clicks_only: bool,
+    /// Hum removal switched on (Faz 48; it runs only where `chain` has `dehum`).
+    pub dehum_enabled: bool,
+    /// Mains frequency: `auto`, `50` or `60`.
+    pub dehum_mains: Mains,
+    /// Notched multiples above the mains frequency
+    /// ([`limits::DEHUM_HARMONICS`]).
+    pub dehum_harmonics: u32,
+    /// Q of every notch ([`limits::DEHUM_Q`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub dehum_q: f32,
+    /// The rumble high-pass (4th-order Butterworth) is on.
+    pub dehum_rumble: bool,
+    /// Its corner, Hz ([`limits::DEHUM_RUMBLE_HZ`]).
+    #[serde(serialize_with = "ser_f32")]
+    pub dehum_rumble_hz: f32,
     /// Named chains (DSP Manager): saved as `[[dsp.chain_presets]]` tables.
     pub chain_presets: Vec<ChainPreset>,
 }
@@ -640,6 +676,8 @@ pub struct ChainPreset {
 impl Default for DspSettings {
     fn default() -> DspSettings {
         let crossfeed = CrossfeedSettings::default();
+        let declick = DeclickSettings::default();
+        let dehum = DehumSettings::default();
         DspSettings {
             eq_enabled: false,
             eq_preset: "Flat".to_owned(),
@@ -662,6 +700,16 @@ impl Default for DspSettings {
             convolver_gain_db: 0.0,
             convolver_mix: 100,
             convolver_align: false,
+            declick_enabled: declick.enabled,
+            declick_sensitivity: declick.sensitivity,
+            declick_crackle: declick.crackle,
+            declick_clicks_only: declick.clicks_only,
+            dehum_enabled: dehum.enabled,
+            dehum_mains: dehum.mains,
+            dehum_harmonics: dehum.harmonics,
+            dehum_q: dehum.q,
+            dehum_rumble: dehum.rumble,
+            dehum_rumble_hz: dehum.rumble_hz,
             chain_presets: Vec::new(),
         }
     }
@@ -702,10 +750,54 @@ impl DspSettings {
         self.crossfeed_feed_db = c.feed_db;
     }
 
-    /// A stage that changes the samples is on and in the chain: the equalizer, the
-    /// parametric equalizer (unless flat), the crossfeed or the convolver (with an
-    /// impulse response). The bit-perfect verdict counts any of them as
-    /// "equalizer is on" (§8.1).
+    /// Click removal as the engine and the window take it.
+    pub fn declick(&self) -> DeclickSettings {
+        DeclickSettings {
+            enabled: self.declick_enabled,
+            sensitivity: self.declick_sensitivity,
+            crackle: self.declick_crackle,
+            clicks_only: self.declick_clicks_only,
+        }
+        .sanitized()
+    }
+
+    /// Keeps `declick` (values clamped).
+    pub fn set_declick(&mut self, declick: &DeclickSettings) {
+        let d = declick.sanitized();
+        self.declick_enabled = d.enabled;
+        self.declick_sensitivity = d.sensitivity;
+        self.declick_crackle = d.crackle;
+        self.declick_clicks_only = d.clicks_only;
+    }
+
+    /// Hum removal as the engine and the window take it.
+    pub fn dehum(&self) -> DehumSettings {
+        DehumSettings {
+            enabled: self.dehum_enabled,
+            mains: self.dehum_mains,
+            harmonics: self.dehum_harmonics,
+            q: self.dehum_q,
+            rumble: self.dehum_rumble,
+            rumble_hz: self.dehum_rumble_hz,
+        }
+        .sanitized()
+    }
+
+    /// Keeps `dehum` (values clamped).
+    pub fn set_dehum(&mut self, dehum: &DehumSettings) {
+        let h = dehum.sanitized();
+        self.dehum_enabled = h.enabled;
+        self.dehum_mains = h.mains;
+        self.dehum_harmonics = h.harmonics;
+        self.dehum_q = h.q;
+        self.dehum_rumble = h.rumble;
+        self.dehum_rumble_hz = h.rumble_hz;
+    }
+
+    /// A stage that changes the samples is on and in the chain: click or hum
+    /// removal, the equalizer, the parametric equalizer (unless flat), the
+    /// crossfeed or the convolver (with an impulse response). The bit-perfect
+    /// verdict counts any of them as "equalizer is on" (§8.1).
     pub fn shapes_sound(&self) -> bool {
         let chain = self.effects();
         Effect::ALL.into_iter().any(|e| {
@@ -750,6 +842,8 @@ impl DspSettings {
     /// The switch of `e`.
     pub fn is_enabled(&self, e: Effect) -> bool {
         match e {
+            Effect::DeClick => self.declick_enabled,
+            Effect::DeHum => self.dehum_enabled,
             Effect::Equalizer => self.eq_enabled,
             Effect::ParametricEq => self.peq_enabled,
             Effect::Crossfeed => self.crossfeed_enabled,
@@ -764,6 +858,8 @@ impl DspSettings {
 
     pub fn set_enabled(&mut self, e: Effect, on: bool) {
         match e {
+            Effect::DeClick => self.declick_enabled = on,
+            Effect::DeHum => self.dehum_enabled = on,
             Effect::Equalizer => self.eq_enabled = on,
             Effect::ParametricEq => self.peq_enabled = on,
             Effect::Crossfeed => self.crossfeed_enabled = on,
@@ -1387,7 +1483,7 @@ const fn int_range(r: (u32, u32)) -> (f64, f64) {
 
 /// The clamped numeric keys (`dsp.eq_bands_db` and `dsp.peq_bands` have their own
 /// passes).
-const RANGES: [Rule; 15] = [
+const RANGES: [Rule; 19] = [
     ("playback", "volume_db", float_range(limits::VOLUME_DB)),
     (
         "playback",
@@ -1426,6 +1522,18 @@ const RANGES: [Rule; 15] = [
         float_range(limits::CONVOLVER_GAIN_DB),
     ),
     ("dsp", "convolver_mix", int_range(limits::CONVOLVER_MIX)),
+    (
+        "dsp",
+        "declick_sensitivity",
+        int_range(limits::DECLICK_SENSITIVITY),
+    ),
+    ("dsp", "dehum_harmonics", int_range(limits::DEHUM_HARMONICS)),
+    ("dsp", "dehum_q", float_range(limits::DEHUM_Q)),
+    (
+        "dsp",
+        "dehum_rumble_hz",
+        float_range(limits::DEHUM_RUMBLE_HZ),
+    ),
     ("art", "cache_mb", int_range((0, u32::MAX))),
 ];
 
@@ -2046,9 +2154,9 @@ client_id = ""
         assert_eq!(r.needs_write, !BEYOND_README.is_empty());
     }
 
-    /// Keys added after README §17.1 by the user-requested phases (Faz 19–47):
+    /// Keys added after README §17.1 by the user-requested phases (Faz 19–48):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 33] = [
+    const BEYOND_README: [(&str, &str); 43] = [
         // Faz 36: the window title, status bar, tray and mini player formats.
         (
             "year_album | folder\n",
@@ -2102,7 +2210,18 @@ client_id = ""
         ("convolver_normalize = true\n", "convolver_gain_db = 0.0\n"),
         ("convolver_gain_db = 0.0\n", "convolver_mix = 100\n"),
         ("convolver_mix = 100\n", "convolver_align = false\n"),
-        ("convolver_align = false\n", "chain_presets = []\n"),
+        // Faz 48: click and hum removal.
+        ("convolver_align = false\n", "declick_enabled = false\n"),
+        ("declick_enabled = false\n", "declick_sensitivity = 50\n"),
+        ("declick_sensitivity = 50\n", "declick_crackle = false\n"),
+        ("declick_crackle = false\n", "declick_clicks_only = false\n"),
+        ("declick_clicks_only = false\n", "dehum_enabled = false\n"),
+        ("dehum_enabled = false\n", "dehum_mains = \"auto\"\n"),
+        ("dehum_mains = \"auto\"\n", "dehum_harmonics = 5\n"),
+        ("dehum_harmonics = 5\n", "dehum_q = 30.0\n"),
+        ("dehum_q = 30.0\n", "dehum_rumble = true\n"),
+        ("dehum_rumble = true\n", "dehum_rumble_hz = 20.0\n"),
+        ("dehum_rumble_hz = 20.0\n", "chain_presets = []\n"),
         // Faz 30: the plugin lists, empty by default (only the header).
         ("playback.playpause\"]\n", "\n[plugins]\n"),
         // Faz 32: the visualization panels' refresh rate.
@@ -2614,6 +2733,133 @@ client_id = ""
         ));
     }
 
+    /// Faz 48: click and hum removal read, clamped and checked; written back the
+    /// same; the chain names `declick` and `dehum`.
+    #[test]
+    fn restoration_settings_are_read_and_checked() {
+        let r = from_text(
+            "[dsp]\nchain = [\"declick\", \"dehum\", \"equalizer\"]\ndeclick_enabled = true\n\
+             declick_sensitivity = 80\ndeclick_crackle = true\ndeclick_clicks_only = true\n\
+             dehum_enabled = true\ndehum_mains = \"60\"\ndehum_harmonics = 8\ndehum_q = 45.5\n\
+             dehum_rumble = false\ndehum_rumble_hz = 15\n",
+        );
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let d = &r.settings.dsp;
+        assert_eq!(
+            d.effects(),
+            [Effect::DeClick, Effect::DeHum, Effect::Equalizer]
+        );
+        assert_eq!(
+            d.declick(),
+            DeclickSettings {
+                enabled: true,
+                sensitivity: 80,
+                crackle: true,
+                clicks_only: true,
+            }
+        );
+        assert_eq!(
+            d.dehum(),
+            DehumSettings {
+                enabled: true,
+                mains: Mains::Hz60,
+                harmonics: 8,
+                q: 45.5,
+                rumble: false,
+                rumble_hz: 15.0,
+            }
+        );
+        assert!(d.is_on(Effect::DeClick) && d.is_on(Effect::DeHum));
+        assert!(d.shapes_sound());
+        // Round trip.
+        let text = toml::to_string(&r.settings).expect("serialize");
+        let again = from_text(&text);
+        assert!(again.warnings.is_empty(), "{:?}", again.warnings);
+        assert_eq!(again.settings.dsp, *d);
+        assert!(text.contains("dehum_mains = \"60\""), "{text}");
+
+        // Out of range: clamped with a warning; a bad mains value: the default.
+        let r = from_text(
+            "[dsp]\ndeclick_sensitivity = 250\ndehum_harmonics = 0\ndehum_q = 400\n\
+             dehum_rumble_hz = 2\ndehum_mains = \"55\"\ndeclick_crackle = \"yes\"\n",
+        );
+        let d = &r.settings.dsp;
+        assert_eq!(d.declick_sensitivity, 100);
+        assert_eq!(d.dehum_harmonics, 1);
+        assert_eq!(d.dehum_q, 100.0);
+        assert_eq!(d.dehum_rumble_hz, 10.0);
+        assert_eq!(d.dehum_mains, Mains::Auto);
+        assert!(!d.declick_crackle);
+        assert!(has_warning(
+            &r,
+            "dsp.declick_sensitivity clamped to 100",
+            ""
+        ));
+        assert!(has_warning(&r, "dsp.dehum_harmonics clamped to 1", ""));
+        assert!(has_warning(&r, "dsp.dehum_q clamped to 100", ""));
+        assert!(has_warning(&r, "dsp.dehum_rumble_hz clamped to 10", ""));
+        assert!(
+            texts(&r).iter().any(|w| w.contains("dsp.dehum_mains")),
+            "{:?}",
+            texts(&r)
+        );
+        assert!(
+            texts(&r).iter().any(|w| w.contains("dsp.declick_crackle")),
+            "{:?}",
+            texts(&r)
+        );
+        assert_eq!(texts(&r).len(), 6, "{:?}", texts(&r));
+
+        // Off by default and not in the default chain: nothing shapes the sound.
+        let d = DspSettings::default();
+        assert!(!d.declick_enabled && !d.dehum_enabled);
+        assert!(!d.effects().contains(&Effect::DeClick));
+        assert!(!d.effects().contains(&Effect::DeHum));
+        assert!(!d.shapes_sound());
+        // Switched on but out of the chain: not heard.
+        let mut d = DspSettings {
+            declick_enabled: true,
+            dehum_enabled: true,
+            ..DspSettings::default()
+        };
+        assert!(!d.is_on(Effect::DeClick) && !d.shapes_sound());
+        // Switching on from the window puts each at the front of the chain.
+        d.switch(Effect::DeHum, true);
+        d.switch(Effect::DeClick, true);
+        assert_eq!(
+            d.effects(),
+            [
+                Effect::DeClick,
+                Effect::DeHum,
+                Effect::Equalizer,
+                Effect::ParametricEq,
+                Effect::Crossfeed
+            ]
+        );
+        assert!(d.shapes_sound());
+        // A chain preset keeps the order and the switches only.
+        d.declick_sensitivity = 90;
+        assert!(d.save_chain_preset("Vinyl"));
+        let p = d.chain_preset("vinyl").expect("preset");
+        assert!(
+            p.enabled.contains(&"declick".to_owned()) && p.enabled.contains(&"dehum".to_owned())
+        );
+        assert_eq!(p.chain[..2], ["declick".to_owned(), "dehum".to_owned()]);
+        // set_* clamp.
+        let mut d = DspSettings::default();
+        d.set_declick(&DeclickSettings {
+            sensitivity: 500,
+            ..DeclickSettings::default()
+        });
+        d.set_dehum(&DehumSettings {
+            q: f32::NAN,
+            harmonics: 99,
+            ..DehumSettings::default()
+        });
+        assert_eq!(d.declick_sensitivity, 100);
+        assert_eq!((d.dehum_q, d.dehum_harmonics), (30.0, 10));
+    }
+
     #[test]
     fn chain_helpers_keep_unknown_names_and_presets_switch_effects() {
         let mut d = DspSettings {
@@ -2764,6 +3010,16 @@ client_id = ""
                 convolver_gain_db: -4.5,
                 convolver_mix: 65,
                 convolver_align: true,
+                declick_enabled: true,
+                declick_sensitivity: 72,
+                declick_crackle: true,
+                declick_clicks_only: true,
+                dehum_enabled: true,
+                dehum_mains: Mains::Hz50,
+                dehum_harmonics: 9,
+                dehum_q: 42.5,
+                dehum_rumble: false,
+                dehum_rumble_hz: 25.0,
                 chain_presets: vec![
                     ChainPreset {
                         name: "Oda".to_owned(),

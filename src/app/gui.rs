@@ -28,6 +28,7 @@ use super::dialogs::peq::{PeqDialog, PeqState};
 use super::dialogs::prefs::PrefsWindow;
 use super::dialogs::properties::{self as props_dlg, PropertiesWindow};
 use super::dialogs::radio::RadioBrowser;
+use super::dialogs::restoration::{RestorationDialog, RestorationState, Section};
 use super::dialogs::restore::RestoreDialog;
 use super::dialogs::search::SearchWindow;
 use super::dialogs::speed::SpeedDialog;
@@ -384,6 +385,9 @@ pub struct Gui {
     peq_dlg: Option<PeqDialog>,
     /// Playback › DSP Manager… (Faz 33).
     dsp_dlg: Option<DspManager>,
+    /// Vinyl restoration (Faz 48): DSP Manager › Configure… on click or hum
+    /// removal.
+    vinyl_dlg: Option<RestorationDialog>,
     /// The convolver's impulse response: the file it was read from and what
     /// came of it. Read on a worker thread; `ir_loading` is the file being read
     /// by read number `ir_seq`.
@@ -486,6 +490,9 @@ enum DialogKind {
     /// The DSP Manager (Faz 33) and its preset list.
     DspManager,
     DspPopup,
+    /// Vinyl restoration (Faz 48) and its mains list.
+    Vinyl,
+    VinylPopup,
     Speed,
     Location,
     /// File › Restore…'s confirmation (Faz 37).
@@ -1518,8 +1525,8 @@ impl Gui {
         self.apply();
     }
 
-    /// Equalizers, crossfeed, the convolver, the chain's order, speed and fade
-    /// settings → engine (§8.1). A new impulse response file is read first (on a
+    /// Click and hum removal, equalizers, crossfeed, the convolver, the chain's
+    /// order, speed and fade settings → engine (§8.1). A new impulse response file is read first (on a
     /// worker thread: the convolver passes the audio through until it is in).
     fn push_dsp(&mut self) {
         self.load_ir();
@@ -1531,6 +1538,8 @@ impl Gui {
             peq: d.peq(),
             crossfeed: d.crossfeed(),
             convolver: d.convolver(self.loaded_ir()),
+            declick: d.declick(),
+            dehum: d.dehum(),
             chain: d.effects(),
             speed: self.ctl.m.speed,
             fade_ms: self.settings.playback.fade_ms,
@@ -1631,8 +1640,8 @@ impl Gui {
     }
 
     /// The DSP settings changed somewhere (a window, the Playback menu, a
-    /// reloaded `config.toml`): the open Equalizer, Parametric EQ and DSP Manager
-    /// windows show them (except `from`, which made the change).
+    /// reloaded `config.toml`): the open Equalizer, Parametric EQ, DSP Manager and
+    /// Vinyl restoration windows show them (except `from`, which made the change).
     fn sync_dsp_windows(&mut self, from: Option<WindowId>) {
         let d = &self.settings.dsp;
         let not_from = |w: WindowId| Some(w) != from;
@@ -1641,6 +1650,9 @@ impl Gui {
         }
         if let Some(w) = self.peq_dlg.as_mut().filter(|w| not_from(w.win())) {
             w.set_state(PeqState::from(d));
+        }
+        if let Some(w) = self.vinyl_dlg.as_mut().filter(|w| not_from(w.win())) {
+            w.set_state(RestorationState::from_settings(d));
         }
         let info = self.ir_info();
         if let Some(w) = self.dsp_dlg.as_mut() {
@@ -1713,6 +1725,9 @@ impl Gui {
             w.retheme(&env);
         }
         if let Some(w) = self.dsp_dlg.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.vinyl_dlg.as_mut() {
             w.retheme(&env);
         }
         if let Some(w) = self.speed_dlg.as_mut() {
@@ -2794,6 +2809,10 @@ impl Gui {
     fn apply(&mut self) {
         self.sync_lyrics_window();
         self.sync_mini_player();
+        // Vinyl restoration: the mains frequency auto detection found.
+        if let Some(w) = &mut self.vinyl_dlg {
+            w.poll();
+        }
         // Preferences › Output: the ASIO driver's buffer and latency as it runs.
         if let Some(w) = &mut self.prefs {
             w.set_asio_status(crate::audio::asio::status());
@@ -3242,6 +3261,24 @@ impl Gui {
         let state = DspState::from_settings(&self.settings.dsp);
         let info = self.ir_info();
         self.dsp_dlg = DspManager::open(self.main, &env, state, info);
+        self.apply();
+    }
+
+    /// DSP Manager › Configure… on click or hum removal (Faz 48): opens the Vinyl
+    /// restoration window at `section`, or brings it to the front there.
+    fn open_restoration(&mut self, section: Section) {
+        if let Some(w) = &mut self.vinyl_dlg {
+            w.show_section(section);
+            w.activate();
+            return;
+        }
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let state = RestorationState::from_settings(&self.settings.dsp);
+        self.vinyl_dlg = RestorationDialog::open(self.main, &env, state, section);
         self.apply();
     }
 
@@ -3967,6 +4004,14 @@ impl Gui {
             Some(DialogKind::DspManager)
         } else if self.dsp_dlg.as_ref().is_some_and(|w| w.popup() == Some(id)) {
             Some(DialogKind::DspPopup)
+        } else if self.vinyl_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Vinyl)
+        } else if self
+            .vinyl_dlg
+            .as_ref()
+            .is_some_and(|w| w.popup() == Some(id))
+        {
+            Some(DialogKind::VinylPopup)
         } else if self.speed_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Speed)
         } else if self.location_dlg.as_ref().is_some_and(|w| w.win() == id) {
@@ -4031,6 +4076,13 @@ impl Gui {
         }
         if which == DialogKind::DspPopup {
             if let (Event::Paint, Some(w)) = (&ev, self.dsp_dlg.as_mut()) {
+                w.paint_popup(&env);
+                return Some(0);
+            }
+            return None;
+        }
+        if which == DialogKind::VinylPopup {
+            if let (Event::Paint, Some(w)) = (&ev, self.vinyl_dlg.as_mut()) {
                 w.paint_popup(&env);
                 return Some(0);
             }
@@ -4124,6 +4176,11 @@ impl Gui {
                     self.dsp_dlg = None;
                     self.save_settings();
                 }
+                // Its changes only touched the settings in memory.
+                DialogKind::Vinyl => {
+                    self.vinyl_dlg = None;
+                    self.save_settings();
+                }
                 DialogKind::Speed => self.speed_dlg = None,
                 DialogKind::Location => self.location_dlg = None,
                 DialogKind::Restore => self.restore_dlg = None,
@@ -4142,6 +4199,7 @@ impl Gui {
                 | DialogKind::EqPopup
                 | DialogKind::PeqPopup
                 | DialogKind::DspPopup
+                | DialogKind::VinylPopup
                 | DialogKind::RadioPopup => {}
             }
             return None;
@@ -4224,6 +4282,10 @@ impl Gui {
                 .dsp_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Vinyl => self
+                .vinyl_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Speed => self
                 .speed_dlg
                 .as_mut()
@@ -4256,6 +4318,7 @@ impl Gui {
             | DialogKind::EqPopup
             | DialogKind::PeqPopup
             | DialogKind::DspPopup
+            | DialogKind::VinylPopup
             | DialogKind::RadioPopup => None,
         };
         if !out.is_empty() {
@@ -4537,7 +4600,26 @@ impl Gui {
                 self.push_dsp();
                 self.sync_dsp_windows(Some(from));
             }
+            Action::RestorationChanged(state) => {
+                // Heard at once; written when the window closes (or at exit).
+                // Switching an effect on puts it back into the chain.
+                let d = &mut self.settings.dsp;
+                let was = (d.is_on(Effect::DeClick), d.is_on(Effect::DeHum));
+                d.set_declick(&state.declick);
+                d.set_dehum(&state.dehum);
+                if state.declick.enabled && !was.0 {
+                    d.switch(Effect::DeClick, true);
+                }
+                if state.dehum.enabled && !was.1 {
+                    d.switch(Effect::DeHum, true);
+                }
+                self.settings_dirty = true;
+                self.push_dsp();
+                self.sync_dsp_windows(Some(from));
+            }
             Action::DspConfigure(effect) => match effect {
+                Effect::DeClick => self.open_restoration(Section::Clicks),
+                Effect::DeHum => self.open_restoration(Section::Hum),
                 Effect::Equalizer => self.open_equalizer(),
                 // The crossfeed is set in the Parametric EQ window.
                 Effect::ParametricEq | Effect::Crossfeed => self.open_parametric_eq(),
@@ -5281,6 +5363,7 @@ impl Gui {
                     self.convert_dlg.as_ref().map(|w| w.win()),
                     self.peq_dlg.as_ref().map(|w| w.win()),
                     self.dsp_dlg.as_ref().map(|w| w.win()),
+                    self.vinyl_dlg.as_ref().map(|w| w.win()),
                     self.health_dlg.as_ref().map(|w| w.win()),
                     self.analysis_dlg.as_ref().map(|w| w.win()),
                     self.rg_dlg.as_ref().map(|w| w.win()),
@@ -5518,6 +5601,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         equalizer: None,
         peq_dlg: None,
         dsp_dlg: None,
+        vinyl_dlg: None,
         ir: None,
         ir_loading: None,
         ir_seq: 0,

@@ -38,6 +38,7 @@ pub mod prefs_plugins;
 pub mod prefs_shortcuts;
 pub mod properties;
 pub mod radio;
+pub mod restoration;
 pub mod restore;
 pub mod search;
 pub mod speed;
@@ -199,6 +200,9 @@ pub enum Action {
     DspChanged(Box<dsp_manager::DspState>),
     /// DSP Manager › Configure…: open the effect's own window.
     DspConfigure(crate::audio::dsp::chain::Effect),
+    /// Vinyl restoration (Faz 48): click or hum removal settings changed; the
+    /// application keeps them and applies them at once.
+    RestorationChanged(restoration::RestorationState),
     /// DSP Manager › Browse…: pick an impulse response file (answered with
     /// `DspManager::file_chosen`).
     ConvolverBrowse,
