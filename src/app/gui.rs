@@ -72,6 +72,7 @@ use std::sync::{Arc, Mutex};
 
 mod desktop;
 mod language;
+mod plugins;
 mod prefs_glue;
 mod scrobble;
 mod shortcuts;
@@ -378,6 +379,8 @@ pub struct Gui {
     integrations: scrobble::Integrations,
     /// Preferences OK / Apply and the `config.toml` watch (§17).
     prefs_glue: prefs_glue::PrefsGlue,
+    /// Custom commands, hooks and plugin processes (Faz 30).
+    plugins: plugins::Plugins,
 }
 
 /// Which dialog window an event belongs to.
@@ -1636,6 +1639,7 @@ impl Gui {
                     }
                     self.init_prefs_integrations();
                     self.init_prefs_shortcuts();
+                    self.refresh_plugin_page();
                     if let Some(lib) = &self.library {
                         lib.request_folders();
                         lib.request_counts();
@@ -2277,6 +2281,8 @@ impl Gui {
             }
         }
         self.forward_scrobbles(fx.scrobble);
+        // Before any nested `apply` below: the events keep their order.
+        let plugin_message = self.deliver_plugins(fx.plugins);
         if let Some(c) = fx.clipboard {
             if let Err(e) = clipboard::set(self.main, &c.files, &c.text, Some(&c.private)) {
                 log_error!("clipboard: {e}");
@@ -2344,6 +2350,9 @@ impl Gui {
             for (seq, key, res) in demo {
                 self.ctl.lyrics_shown(seq, &key, &res, 0);
             }
+            self.apply();
+        }
+        if plugin_message {
             self.apply();
         }
     }
@@ -3795,6 +3804,7 @@ impl Gui {
                 LibEvent::Scanned(_) => self.ctl.set_progress(None),
                 LibEvent::Changed => {
                     self.ctl.refresh_autoplaylists();
+                    self.ctl.library_updated();
                     if let Some(lib) = &self.library {
                         lib.tree(self.ctl.u.tree.view());
                     }
@@ -3874,6 +3884,10 @@ impl Gui {
             return self.other_event(id, ev);
         }
         if let Some(r) = self.desktop_event(&ev) {
+            self.apply();
+            return r;
+        }
+        if let Some(r) = self.plugin_event(&ev) {
             self.apply();
             return r;
         }
@@ -4337,6 +4351,8 @@ impl Gui {
                 self.presence = None;
                 self.updater = None;
                 self.end_integrations();
+                // Plugin processes are asked to stop (up to 2 s, then killed).
+                self.end_plugins();
                 // Stops the library threads (and the folder watcher).
                 self.library = None;
                 self.drop_target = None;
@@ -4548,6 +4564,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         updater: None,
         integrations: Default::default(),
         prefs_glue: Default::default(),
+        plugins: Default::default(),
     };
     gui.ctl.lyrics_enabled = true;
     gui.push_dsp();
@@ -4603,6 +4620,10 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         gui.start_config_watch();
     }
     gui.init_integrations(saving.then(|| paths.library_db()));
+    // Plugins (Faz 30): normal runs only; the demo fixture starts no program.
+    if saving {
+        gui.start_plugins();
+    }
     if saving {
         // Organizer runs a crash interrupted (Faz 22): their results are kept and
         // the library gets the renames it still owes before it starts.

@@ -248,6 +248,9 @@ pub struct Settings {
     pub listenbrainz: ListenBrainzSettings,
     pub discord: DiscordSettings,
     pub shortcuts: Shortcuts,
+    /// `[plugins]` (Faz 30): custom commands, event hooks and plugin
+    /// processes, written by hand; Preferences › Plugins shows them.
+    pub plugins: crate::plugins::PluginsConfig,
 }
 
 /// `[general]`
@@ -726,6 +729,9 @@ const HEADER: &str = "# Lorem settings. A missing or invalid value falls back to
 /// against the schema.
 const SHORTCUTS: &str = "shortcuts";
 
+/// The `[plugins]` section: lists of tables, checked by [`fix_plugins`].
+const PLUGINS: &str = "plugins";
+
 impl Settings {
     /// Reads `config.toml`; never fails.
     ///
@@ -850,7 +856,7 @@ impl Settings {
                 }
                 Some(_) => {}
             }
-            if name == SHORTCUTS {
+            if name == SHORTCUTS || name == PLUGINS {
                 continue;
             }
             let (Some(Value::Table(section)), Value::Table(defaults)) =
@@ -880,6 +886,7 @@ impl Settings {
         }
         fix_bands(&mut doc, &mut warnings);
         fix_peq_bands(&mut doc, &mut warnings);
+        fix_plugins(&mut doc, &mut warnings);
         file::drop_invalid::<Settings>(&mut doc, |section, key, value| {
             warnings.push(invalid_value(&schema, section, key, value));
         });
@@ -1107,6 +1114,107 @@ fn fix_peq_band(value: Value, clamped: &mut bool) -> Option<Value> {
     Some(Value::Table(band))
 }
 
+/// Checks the hand-written `[plugins]` lists entry by entry, so that one typo
+/// costs its key rather than the whole list: an unknown list or entry key, an
+/// entry that is not a table and a value of the wrong type are dropped with a
+/// warning each (`plugins.command[0].enabled: expected true or false; …`).
+/// Unknown spellings (`mode = "every"`) are kept: they are saved back as
+/// written and reported by the plugin checks (Preferences › Plugins).
+fn fix_plugins(doc: &mut Table, warnings: &mut Vec<Warning>) {
+    let Some(Value::Table(section)) = doc.get_mut(PLUGINS) else {
+        return;
+    };
+    section.retain(|list, value| {
+        let setting = format!("{PLUGINS}.{list}");
+        let Some((keys, accepts)) = plugin_entry(list) else {
+            warnings.push(Warning::new(
+                "config_load.unknown_setting",
+                &[("name", &setting)],
+            ));
+            return false;
+        };
+        let Value::Array(entries) = value else {
+            warnings.push(Warning::new(
+                "config_load.expected_list",
+                &[("setting", &setting)],
+            ));
+            return false;
+        };
+        let mut index = 0;
+        entries.retain_mut(|entry| {
+            let name = format!("{setting}[{index}]");
+            index += 1;
+            let Value::Table(fields) = entry else {
+                warnings.push(Warning::new(
+                    "config_load.value_ignored",
+                    &[("setting", &name)],
+                ));
+                return false;
+            };
+            let mut schema = Table::new();
+            schema.insert(name.clone(), Value::Table(keys.clone()));
+            fields.retain(|key, v| {
+                if !keys.contains_key(key) {
+                    let field = format!("{name}.{key}");
+                    warnings.push(Warning::new(
+                        "config_load.unknown_setting",
+                        &[("name", &field)],
+                    ));
+                    return false;
+                }
+                let mut probe = Table::new();
+                probe.insert(key.to_owned(), v.clone());
+                let ok = accepts(probe);
+                if !ok {
+                    warnings.push(invalid_value(&schema, &name, Some(key), v));
+                }
+                ok
+            });
+            true
+        });
+        true
+    });
+}
+
+/// Whether a table deserializes as an entry of one `[plugins]` list.
+type EntryCheck = fn(Table) -> bool;
+
+/// Every key of a `[[plugins.<list>]]` entry with its default value (the
+/// reference for value types), and whether a table deserializes as one.
+fn plugin_entry(list: &str) -> Option<(Table, EntryCheck)> {
+    use crate::plugins::{CommandConfig, HookConfig, ProcessConfig};
+    fn accepts<T: serde::de::DeserializeOwned>(t: Table) -> bool {
+        T::deserialize(Value::Table(t)).is_ok()
+    }
+    // The working folder is left out of a saved entry when unset.
+    let dir = Some(String::new());
+    let (keys, check): (Result<Table, _>, EntryCheck) = match list {
+        "command" => (
+            Table::try_from(CommandConfig {
+                working_dir: dir,
+                ..CommandConfig::default()
+            }),
+            accepts::<CommandConfig>,
+        ),
+        "hook" => (
+            Table::try_from(HookConfig {
+                working_dir: dir,
+                ..HookConfig::default()
+            }),
+            accepts::<HookConfig>,
+        ),
+        "process" => (
+            Table::try_from(ProcessConfig {
+                working_dir: dir,
+                ..ProcessConfig::default()
+            }),
+            accepts::<ProcessConfig>,
+        ),
+        _ => return None,
+    };
+    Some((keys.unwrap_or_default(), check))
+}
+
 /// The warning for a value that `file::drop_invalid` removed.
 fn invalid_value(schema: &Table, section: &str, key: Option<&str>, value: &Value) -> Warning {
     let Some(key) = key else {
@@ -1234,7 +1342,7 @@ client_id = ""
 # "Ctrl+O" = "file.open"  … bütün komut kimlikleri; global = ["Ctrl+Alt+P:playback.playpause"]
 "##;
 
-    const SECTIONS: [&str; 12] = [
+    const SECTIONS: [&str; 13] = [
         "general",
         "display",
         "playback",
@@ -1247,6 +1355,7 @@ client_id = ""
         "listenbrainz",
         "discord",
         "shortcuts",
+        "plugins",
     ];
 
     fn from_text(text: &str) -> LoadResult {
@@ -1282,7 +1391,7 @@ client_id = ""
 
     /// Keys added after README §17.1 by the user-requested phases (Faz 19–31):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 8] = [
+    const BEYOND_README: [(&str, &str); 9] = [
         ("buffer_ms = 100\n", "dsd_output = \"pcm\"\n"),
         // Faz 26: parametric equalizer and crossfeed.
         ("eq_preamp_db = 0.0\n", "peq_enabled = false\n"),
@@ -1295,6 +1404,8 @@ client_id = ""
             "crossfeed_cutoff_hz = 700.0\n",
         ),
         ("crossfeed_cutoff_hz = 700.0\n", "crossfeed_feed_db = 4.5\n"),
+        // Faz 30: the plugin lists, empty by default (only the header).
+        ("playback.playpause\"]\n", "\n[plugins]\n"),
     ];
 
     /// The README schema with the later keys in place.
@@ -1561,6 +1672,7 @@ client_id = ""
                 ]),
                 global: vec!["Ctrl+Alt+P:playback.playpause".to_owned()],
             },
+            plugins: demo_plugins(),
         };
 
         s.save(&path).expect("save");
@@ -1601,9 +1713,144 @@ client_id = ""
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("volume_db = -2.9\n"), "{text}");
         assert!(text.contains("[shortcuts]\nglobal = []"), "{text}");
+        assert!(text.ends_with("\n[plugins]\n"), "{text}");
         let r = Settings::load(&path);
         assert_eq!(r.settings, Settings::default());
         assert!(r.warnings.is_empty() && !r.needs_write);
+    }
+
+    /// One entry of each plugin list, with an unknown spelling in each
+    /// spelled field.
+    fn demo_plugins() -> crate::plugins::PluginsConfig {
+        use crate::plugins::{
+            CommandConfig, CommandMode, ConsoleMode, HookConfig, PluginsConfig, ProcessConfig,
+            ShowIn,
+        };
+        PluginsConfig {
+            command: vec![
+                CommandConfig {
+                    name: "Open in tag editor".to_owned(),
+                    program: r"C:\Tools\tageditor.exe".to_owned(),
+                    args: vec!["--batch".to_owned()],
+                    track_args: vec!["%path%".to_owned()],
+                    mode: CommandMode::All,
+                    working_dir: Some("%folder%".to_owned()),
+                    console: ConsoleMode::Visible,
+                    show_in: vec![ShowIn::Row, ShowIn::Playback],
+                    enabled: true,
+                },
+                CommandConfig {
+                    name: "Every".to_owned(),
+                    program: "x.exe".to_owned(),
+                    mode: CommandMode::Other("every".to_owned()),
+                    console: ConsoleMode::Other("Fullscreen".to_owned()),
+                    show_in: vec![ShowIn::Other("toolbar".to_owned())],
+                    enabled: false,
+                    ..CommandConfig::default()
+                },
+            ],
+            hook: vec![HookConfig {
+                event: "track_begun".to_owned(),
+                program: "notify.exe".to_owned(),
+                args: vec!["%title%".to_owned()],
+                ..HookConfig::default()
+            }],
+            process: vec![ProcessConfig {
+                name: "scrobbler".to_owned(),
+                program: "python.exe".to_owned(),
+                args: vec!["scrobbler.py".to_owned()],
+                restart: false,
+                ..ProcessConfig::default()
+            }],
+        }
+    }
+
+    #[test]
+    fn plugins_section_round_trips() {
+        let s = Settings {
+            plugins: demo_plugins(),
+            ..Settings::default()
+        };
+        let text = s.to_text().expect("text");
+        for line in [
+            "[[plugins.command]]",
+            "[[plugins.hook]]",
+            "[[plugins.process]]",
+            "mode = \"every\"",
+            "console = \"Fullscreen\"",
+            "show_in = [\"toolbar\"]",
+            "event = \"track_begun\"",
+        ] {
+            assert!(text.contains(line), "{line:?} in\n{text}");
+        }
+        // An unset working folder is left out rather than written empty.
+        assert_eq!(text.matches("working_dir").count(), 1, "{text}");
+        let r = Settings::parse_edited(text.as_bytes()).expect("valid");
+        assert_eq!(r.settings, s);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert!(!r.needs_write);
+        // Hand-written lists after the saved defaults stay valid TOML.
+        let text = format!(
+            "{}\n[[plugins.command]]\nname = \"A\"\nprogram = \"a.exe\"\n",
+            Settings::default().to_text().expect("text")
+        );
+        let r = Settings::parse_edited(text.as_bytes()).expect("valid");
+        assert_eq!(r.settings.plugins.command.len(), 1);
+        assert_eq!(r.settings.plugins.command[0].name, "A");
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn plugin_entries_are_checked_key_by_key() {
+        let r = from_text(
+            r#"
+[plugins]
+extra = 1
+hook = 5
+process = [1, { name = "p", program = "p.exe", restart = "yes" }]
+
+[[plugins.command]]
+name = "A"
+program = "a.exe"
+enabled = "yes"
+nmae = "typo"
+mode = "every"
+
+[[plugins.command]]
+name = 7
+program = "b.exe"
+"#,
+        );
+        let p = &r.settings.plugins;
+        assert_eq!(p.command.len(), 2, "one bad key costs only that key");
+        assert_eq!(p.command[0].name, "A");
+        assert!(p.command[0].enabled);
+        assert_eq!(
+            p.command[0].mode,
+            crate::plugins::CommandMode::Other("every".to_owned())
+        );
+        assert_eq!(
+            (p.command[1].name.as_str(), p.command[1].program.as_str()),
+            ("", "b.exe")
+        );
+        assert!(p.hook.is_empty());
+        assert_eq!(p.process.len(), 1);
+        assert_eq!(p.process[0].name, "p");
+        assert!(p.process[0].restart);
+        let mut warnings = texts(&r);
+        warnings.sort();
+        assert_eq!(
+            warnings,
+            [
+                "plugins.command[0].enabled: expected true or false; default used",
+                "plugins.command[1].name: expected text; default used",
+                "plugins.hook: expected a list; default used",
+                "plugins.process[0]: invalid value ignored",
+                "plugins.process[1].restart: expected true or false; default used",
+                "unknown setting plugins.command[0].nmae ignored",
+                "unknown setting plugins.extra ignored",
+            ]
+        );
     }
 
     #[test]

@@ -147,15 +147,20 @@ choice! {
     }
 }
 
-/// The `[plugins]` section.
+/// The `[plugins]` section. Empty lists are left out when saving: a written
+/// `command = []` next to a hand-added `[[plugins.command]]` would make the
+/// file invalid TOML (a key defined twice).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PluginsConfig {
     /// `[[plugins.command]]` entries.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<CommandConfig>,
     /// `[[plugins.hook]]` entries.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hook: Vec<HookConfig>,
     /// `[[plugins.process]]` entries.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub process: Vec<ProcessConfig>,
 }
 
@@ -597,6 +602,9 @@ restart = false
         assert_eq!(parse("[plugins]\n"), PluginsConfig::default());
         let text = toml::to_string(&Doc::default()).expect("serialize");
         assert_eq!(parse(&text), PluginsConfig::default());
+        // Only the header: hand-added `[[plugins.command]]` tables then stay
+        // valid TOML.
+        assert_eq!(text.trim(), "[plugins]", "{text}");
         let p = parse("[[plugins.process]]\nname = 'x'\nprogram = 'x.exe'\n");
         assert!(p.process[0].enabled && p.process[0].restart);
     }

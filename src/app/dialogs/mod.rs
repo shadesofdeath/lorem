@@ -31,6 +31,7 @@ pub mod prefs;
 pub mod prefs_form;
 pub mod prefs_integrations;
 pub mod prefs_pages;
+pub mod prefs_plugins;
 pub mod prefs_shortcuts;
 pub mod properties;
 pub mod radio;

@@ -198,6 +198,21 @@ pub enum Cmd {
     TreeView(u8),
     // Tray
     ShowWindow,
+    // Plugins (Faz 30)
+    /// Runs custom command N of `[[plugins.command]]`, chosen in the menu of
+    /// `CommandPlace` (not bindable: the list is the user's own).
+    CustomCommand(u16, CommandPlace),
+}
+
+/// Where a custom command was chosen; it decides the tracks the command gets.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CommandPlace {
+    /// The playlist row context menu: the selected rows.
+    Row,
+    /// The library tree context menu: the tracks under the node.
+    Tree,
+    /// The Playback menu: the playing track.
+    Playback,
 }
 
 /// Commands that can be bound to shortcuts, with their config ids (§17.1).

@@ -35,6 +35,7 @@ mod edit;
 mod library;
 mod lyrics;
 mod persist;
+mod plugins;
 mod radio;
 mod resume;
 mod scrobble;
@@ -48,6 +49,7 @@ pub use edit::{min_col_width, MIN_COL_W};
 pub use library::{SendMode, SMART_PLAYLISTS};
 pub use lyrics::{LyricsJob, PREFETCH_MS, TIMER_LYRICS};
 pub use persist::{Persist, TIMER_AUTOSAVE, TIMER_STATE};
+pub use plugins::{CommandRun, PluginEffects, MAX_COMMAND_TRACKS, MAX_RATING_EVENTS};
 pub use sleep::{fade_gain_db, SLEEP_FADE_MS, SLEEP_FLOOR_DB, SLEEP_MINUTES};
 pub use tags::{taggable, QUEUED};
 pub use transfer::{ClipData, PasteData};
@@ -211,6 +213,8 @@ pub struct Effects {
     pub lyrics_window: bool,
     /// Plain text for the clipboard (Copy lyrics).
     pub clipboard_text: Option<String>,
+    /// Player events and custom commands for the plugin runtime (Faz 30).
+    pub plugins: PluginEffects,
 }
 
 /// The tab rename box (§15: native EDIT over the tab).
@@ -363,6 +367,8 @@ pub struct Controller {
     lyr: lyrics::LyricsTrack,
     /// Favourite radio stations (README §14.3: the tree's Radio branch).
     pub radio_favs: Vec<crate::radio::browser::Station>,
+    /// Custom commands and the watch that finds player events (Faz 30).
+    plugins: plugins::Plugins,
 }
 
 fn default_clock() -> u64 {
@@ -417,6 +423,7 @@ impl Controller {
             lyrics_window: None,
             lyr: lyrics::LyricsTrack::default(),
             radio_favs: Vec::new(),
+            plugins: plugins::Plugins::default(),
         };
         c.ensure_playlist_ids();
         c
@@ -426,6 +433,7 @@ impl Controller {
         if self.lyrics_enabled {
             self.sync_lyrics();
         }
+        self.watch_plugins();
         std::mem::take(&mut self.fx)
     }
 
@@ -1522,6 +1530,7 @@ impl Controller {
             return;
         };
         let menu = menus::menubar(i, &self.menu_env());
+        let menu = self.with_custom_commands(menu, MenuSource::MenuBar(i));
         self.open_menu(
             gfx,
             MenuSource::MenuBar(i),
@@ -1547,7 +1556,11 @@ impl Controller {
     pub fn context_menu(&mut self, gfx: &Gfx, h: Hit, x: i32, y: i32, keyboard: bool) {
         let (source, menu) = match h {
             Hit::Row(_) | Hit::GroupHeader(_) | Hit::ListEmpty => {
-                (MenuSource::Row, menus::row_context(&self.menu_env()))
+                let menu = menus::row_context(&self.menu_env());
+                (
+                    MenuSource::Row,
+                    self.with_custom_commands(menu, MenuSource::Row),
+                )
             }
             Hit::Tab(i) => {
                 self.context_tab = Some(i);
@@ -2398,6 +2411,9 @@ impl Controller {
         if let Some(reason) = out.device_error {
             self.fx.device_error = Some(reason);
         }
+        if out.finished {
+            self.note_track_finished();
+        }
         if out.info_changed {
             self.u.invalidate_lists();
             self.m.forget_durations();
@@ -2559,6 +2575,7 @@ impl Controller {
             Cmd::Next => self.transport(gfx, playback::next),
             Cmd::Previous => self.transport(gfx, playback::previous),
             Cmd::Random => self.transport(gfx, playback::random),
+            Cmd::CustomCommand(i, place) => self.custom_command(gfx, i, place),
             Cmd::PlayFocused => {
                 let focus = self
                     .m

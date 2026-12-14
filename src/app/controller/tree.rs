@@ -36,6 +36,8 @@ pub enum TreeAction {
     Add,
     New,
     Play,
+    /// Custom command N (Faz 30) for the node's tracks.
+    Command(u16),
 }
 
 /// A node action waiting for the library's answer.
@@ -258,7 +260,7 @@ impl Controller {
             self.u.tree.selected_pick(),
             Some(Pick::All) | Some(Pick::Group(..))
         );
-        let menu = menus::tree_context(library);
+        let menu = self.with_custom_commands(menus::tree_context(library), MenuSource::Tree);
         self.open_menu(gfx, MenuSource::Tree, menu, Anchor::At(x, y), keyboard);
     }
 
@@ -380,6 +382,7 @@ impl Controller {
             TreeAction::Send => self.send_tracks_as(gfx, tracks, SendMode::Send, &p.label),
             TreeAction::Add => self.send_tracks_as(gfx, tracks, SendMode::Add, &p.label),
             TreeAction::New => self.send_tracks_as(gfx, tracks, SendMode::New, &p.label),
+            TreeAction::Command(i) => self.run_command_on(usize::from(i), &tracks),
             TreeAction::Selection | TreeAction::Play => {
                 self.library_selection(gfx, tracks);
                 if p.action == TreeAction::Play {

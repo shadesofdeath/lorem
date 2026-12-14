@@ -76,6 +76,8 @@ impl Gui {
         new.lastfm = old.lastfm.clone();
         new.listenbrainz = old.listenbrainz.clone();
         new.discord = old.discord.clone();
+        // Plugins only shows `[plugins]`: config.toml is where it changes.
+        new.plugins = old.plugins.clone();
         // The Keyboard Shortcuts page: its bindings as a whole.
         new.shortcuts = v.settings.shortcuts.clone();
         self.put_settings(&old, new);
@@ -151,6 +153,8 @@ impl Gui {
                 }
                 // Every text anew, without a restart (README §18).
                 Reapply::Language => self.apply_language(),
+                // Hooks, plugin processes and the menus' custom commands.
+                Reapply::Plugins => self.plugins_reloaded(old),
                 // The controller took these.
                 Reapply::Theme
                 | Reapply::Layout
@@ -367,6 +371,7 @@ impl Gui {
             w.set_values(values);
         }
         self.init_prefs_integrations();
+        self.refresh_plugin_page();
     }
 
     /// Runs a modal dialog owned by the Preferences window (the main window
