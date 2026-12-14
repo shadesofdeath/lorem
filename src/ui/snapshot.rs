@@ -494,6 +494,7 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 
 /// `--dialog library-search | new-autoplaylist | custom-column | customize-layout |
 /// convert[:opus|running|done] | organize[:rename|nofolder|running|done|undone] |
+/// stats[:week|year|last-year|all|time|albums|tracks|genres|skipped|hover|empty|quiet|reading|min] |
 /// preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed | add-location |
@@ -583,6 +584,15 @@ fn render_dialog(
                 .map(|t| crate::library::track::TrackInfo::clone(t))
                 .collect();
             crate::app::dialogs::health::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
+        }
+        "stats" => {
+            // The whole demo library, with made-up listening history (Faz 29).
+            let tracks: Vec<crate::library::track::TrackInfo> = m
+                .store
+                .iter()
+                .map(|t| crate::library::track::TrackInfo::clone(t))
+                .collect();
+            crate::app::dialogs::stats::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
         }
         "customize-layout" => crate::app::dialogs::layout::snapshot(
             gfx,
@@ -822,11 +832,11 @@ pub const MATRIX: &[(&str, &str)] = &[
     ),
     (
         "a-light-menu-smart",
-        "--layout a --theme light --state playing --menu menubar:Library --hover 240,173",
+        "--layout a --theme light --state playing --menu menubar:Library --hover 240,195",
     ),
     (
         "a-dark-menu-tagging",
-        "--layout a --theme dark --state playing --select 3,4 --menu menubar:Library --hover 240,224",
+        "--layout a --theme dark --state playing --select 3,4 --menu menubar:Library --hover 240,246",
     ),
     ("a-dark-paused", "--layout a --theme dark --state paused"),
     ("a-dark-stopped", "--layout a --theme dark --state stopped"),
@@ -1324,6 +1334,43 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-organize-scale-1.5",
         "--theme light --scale 1.5 --dialog organize",
+    ),
+    ("dialog-stats-light", "--theme light --dialog stats"),
+    ("dialog-stats-dark", "--theme dark --dialog stats:hover"),
+    (
+        "dialog-stats-week-light",
+        "--theme light --dialog stats:week+skipped",
+    ),
+    (
+        "dialog-stats-year-dark",
+        "--theme dark --dialog stats:year+albums+time",
+    ),
+    (
+        "dialog-stats-last-year-light",
+        "--theme light --dialog stats:last-year+genres",
+    ),
+    (
+        "dialog-stats-all-time-light",
+        "--theme light --dialog stats:all+tracks+hover",
+    ),
+    ("dialog-stats-empty-light", "--theme light --dialog stats:empty"),
+    ("dialog-stats-quiet-dark", "--theme dark --dialog stats:quiet"),
+    (
+        "dialog-stats-reading-light",
+        "--theme light --dialog stats:reading",
+    ),
+    ("dialog-stats-tr-light", "--theme light --lang tr --dialog stats"),
+    (
+        "dialog-stats-tr-dark",
+        "--theme dark --lang tr --dialog stats:year+time+hover",
+    ),
+    (
+        "dialog-stats-min-tr-light",
+        "--theme light --lang tr --dialog stats:min+week+skipped",
+    ),
+    (
+        "dialog-stats-scale-1.5",
+        "--theme light --scale 1.5 --dialog stats",
     ),
     (
         "dialog-preferences-library-light",

@@ -497,6 +497,7 @@ fn library(e: &MenuEnv) -> Menu {
         e.item(tx("menu.library.rescan"), Cmd::Rescan),
         e.item(tx("menu.library.configure"), Cmd::ConfigureFolders),
         e.item(tx("menu.library.health_center"), Cmd::HealthCenter),
+        e.item(tx("menu.library.statistics"), Cmd::ListeningStats),
         e.item(tx("menu.library.organize"), Cmd::OrganizeLibrary),
         Item::sub(tx("menu.library.smart"), smart_menu(e)),
         Item::sep(),

@@ -31,6 +31,7 @@ pub mod rgscan;
 pub mod saver;
 pub mod scrobbler;
 pub mod shell_media;
+pub mod statistics;
 pub mod tagedit;
 pub mod tagger;
 pub mod tray;
