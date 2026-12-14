@@ -510,7 +510,8 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// bulk-tags[:errors|musicbrainz] | preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | mini-player[:width] | equalizer[:Save] |
-/// parametric-eq[:profile|search] | dsp-manager[:convolver|error] | speed |
+/// parametric-eq[:profile|search] | dsp-manager[:convolver|error|vst3] |
+/// vst3-params | speed |
 /// add-location | radio | restore[:nolibrary] | about[:licenses]`: the dialog's
 /// client area at its default size
 /// (`lyrics`: layout A's Lyrics window; `mini-player`: the mini player, `:width`
@@ -518,7 +519,8 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// `parametric-eq:profile`: a headphone profile just loaded,
 /// `parametric-eq:search`: AutoEQ results, both from canned data;
 /// `dsp-manager:convolver`: an impulse response loaded, `dsp-manager:error`: one
-/// the convolver cannot use; `radio`: Top
+/// the convolver cannot use, `dsp-manager:vst3`: fake VST3 plugins listed and in
+/// the chain; `vst3-params`: a plugin's generic parameter window; `radio`: Top
 /// clicks with the demo stations; `preferences`:
 /// General unless a page is named, e.g. `preferences:Playback`,
 /// `preferences:album-art`, `preferences:keyboard-shortcuts:capture` or
@@ -753,12 +755,13 @@ fn render_dialog(
         "dsp-manager" => {
             use crate::app::dialogs::dsp_manager::{self, Demo};
             let page = page.trim().to_ascii_lowercase();
-            if !matches!(page.as_str(), "" | "convolver" | "error") {
+            if !matches!(page.as_str(), "" | "convolver" | "error" | "vst3") {
                 return Err(SysError::msg(format!("unknown dsp-manager page {page:?}")));
             }
             let demo = Demo::parse((!page.is_empty()).then_some(page.as_str()));
             dsp_manager::snapshot(gfx, &u.t, u.scale, demo)
         }
+        "vst3-params" => crate::app::dialogs::vst3_params::snapshot(gfx, &u.t, u.scale),
         "speed" => crate::app::dialogs::speed::snapshot(gfx, &u.t, u.scale, 125),
         "add-location" => crate::app::dialogs::location::snapshot(
             gfx,
@@ -1770,6 +1773,50 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "a-dark-menu-playback-dsp-manager-tr",
         "--layout a --theme dark --state playing --lang tr --menu menubar:Playback --hover 260,407",
+    ),
+    // Faz 38: VST3 plugins (fake data): in the DSP Manager, the generic
+    // parameter window and Preferences › DSP › VST3 with a blacklisted plugin.
+    (
+        "dialog-dsp-manager-vst3-light",
+        "--theme light --dialog dsp-manager:vst3",
+    ),
+    (
+        "dialog-dsp-manager-vst3-dark",
+        "--theme dark --dialog dsp-manager:vst3",
+    ),
+    (
+        "dialog-dsp-manager-vst3-tr-light",
+        "--theme light --lang tr --dialog dsp-manager:vst3",
+    ),
+    (
+        "dialog-dsp-manager-vst3-scale-1.5",
+        "--theme dark --scale 1.5 --dialog dsp-manager:vst3",
+    ),
+    ("dialog-vst3-params-light", "--theme light --dialog vst3-params"),
+    ("dialog-vst3-params-dark", "--theme dark --dialog vst3-params"),
+    (
+        "dialog-vst3-params-tr-light",
+        "--theme light --lang tr --dialog vst3-params",
+    ),
+    (
+        "dialog-vst3-params-scale-1.5",
+        "--theme light --scale 1.5 --dialog vst3-params",
+    ),
+    (
+        "dialog-preferences-vst3-light",
+        "--theme light --dialog preferences:VST3",
+    ),
+    (
+        "dialog-preferences-vst3-dark",
+        "--theme dark --dialog preferences:VST3",
+    ),
+    (
+        "dialog-preferences-vst3-tr-light",
+        "--theme light --lang tr --dialog preferences:VST3",
+    ),
+    (
+        "dialog-preferences-vst3-scale-1.5",
+        "--theme dark --scale 1.5 --dialog preferences:VST3",
     ),
     // Faz 11: playback speed (Speed › Custom…).
     ("dialog-speed-light", "--theme light --dialog speed"),

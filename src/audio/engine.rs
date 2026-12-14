@@ -63,6 +63,7 @@ use super::dsp::speed::{TimeStretch, MAX_SPEED, MIN_SPEED, SPEED_STEP};
 use super::output::{DeviceFormat, OutFormat, Output, OutputKind, StreamHint};
 use super::ring::{Marker, MarkerKind, Markers, Ring};
 use super::tap::{Tap, TapOutput};
+use super::vst3::PluginRef;
 use crate::sys::com::ComGuard;
 use crate::sys::sync::Event as WakeEvent;
 use std::collections::VecDeque;
@@ -117,6 +118,9 @@ pub struct Dsp {
     /// The effects in processing order (Faz 33); one missing from it does not run
     /// whatever its own settings say.
     pub chain: Vec<Effect>,
+    /// The VST3 plugins of the chain (Faz 38): their slots on the plugin host and
+    /// their switches. A plugin stage of `chain` without an entry here does not run.
+    pub plugins: Vec<PluginRef>,
     /// Playback speed 0.50–2.00 in steps of 0.05 (1.00 = stretcher bypassed).
     pub speed: f32,
     /// Pause/stop fade (0–500 ms); manual skips and seeks fade for at most 100 ms.
@@ -134,6 +138,7 @@ impl Default for Dsp {
             crossfeed: CrossfeedSettings::default(),
             convolver: ConvolverSettings::default(),
             chain: DEFAULT_CHAIN.to_vec(),
+            plugins: Vec::new(),
             speed: 1.0,
             fade_ms: 0,
         }
@@ -888,7 +893,13 @@ impl Run {
         let chain = if dop {
             Chain::empty(spec.rate, out_channels)
         } else {
-            Chain::new(spec.rate, out_channels, dsp, kernel)
+            let mut c = Chain::new(spec.rate, out_channels, dsp, kernel);
+            // Like the convolver's kernel, a plugin that is being prepared (for a
+            // new rate) is waited for a while, so that the track starts with it.
+            if c.wants_plugins() {
+                c.start_plugins(super::vst3::START_WAIT);
+            }
+            c
         };
         let mut run = Run {
             rate: spec.rate,

@@ -31,6 +31,7 @@ pub mod taskbar;
 pub mod text;
 pub mod time;
 pub mod tray;
+pub mod vst3;
 pub mod wasapi;
 pub mod watch;
 pub mod wavpack;

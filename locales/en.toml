@@ -693,6 +693,35 @@ browse_title = "Choose an impulse response"
 browse_filter = "Impulse responses"
 # The status bar when the file cannot be used and the window is closed.
 status_error = "Convolver not used: {reason}."
+# VST3 plug-ins in the chain (Faz 38): the short state on the row and the note.
+vst3_plugin = "VST3 plug-in"
+vst3_tag = "VST3"
+vst3_loading = "Loading…"
+vst3_bypassed = "Bypassed"
+vst3_failed = "Failed"
+vst3_blocked = "Blocked"
+vst3_missing = "Missing"
+vst3_no_latency = "Ready, no latency."
+vst3_latency = "Latency: {n} samples, not compensated."
+vst3_idle = "Loads when playback starts."
+vst3_loading_note = "Loading the plug-in…"
+vst3_bypass_layout = "Bypassed: the plug-in does not accept {n} channels."
+vst3_bypass_64 = "Bypassed: the plug-in processes 64-bit audio only."
+vst3_failed_note = "Not used: {reason}."
+vst3_blocked_note = "Blocked: it crashed Lorem. Re-enable it in Preferences › VST3."
+vst3_missing_note = "Not found. Scan for plug-ins in Preferences › VST3."
+
+# VST3 plug-ins (Faz 38): status bar messages.
+[vst3]
+blocked_at_start = "Blocked after a crash: {name}. Re-enable it in Preferences › VST3."
+failed = "{name} was taken out of the DSP chain: {reason}."
+scanned = "Plug-in scan finished: {found} effects found, {failed} files failed."
+
+# A VST3 plug-in's generic parameter window (Faz 38).
+[vst3_params]
+title = "{name} — Parameters"
+note = "This plug-in has no editor of its own. Changes are heard at once."
+none = "The plug-in has no parameters to set."
 
 # Format from file name window (§7.7, §11; the %field% pattern syntax stays English).
 [dialog.format]
@@ -989,6 +1018,7 @@ page.display = "Display"
 page.playback = "Playback"
 page.output = "Output"
 page.dsp = "DSP"
+page.vst3 = "VST3"
 page.library = "Library"
 page.lyrics = "Lyrics"
 page.album_art = "Album Art"
@@ -1914,6 +1944,27 @@ place_row = "Playlist rows"
 place_tree = "Library tree"
 place_playback = "Playback menu"
 file = "Settings file:"
+
+# Preferences › DSP › VST3 (Faz 38).
+[prefs.vst3]
+intro = "VST3 effect plug-ins are loaded only when you scan or use them. A plug-in that crashes Lorem is blocked at the next start."
+folders = "Plug-in folders"
+common = "{path} (common folder)"
+none = "None"
+blocked = "Blocked plug-ins ({n})"
+crashed_load = "Crashed while loading"
+crashed_process = "Crashed while processing"
+found = "Found effects ({n})"
+none_found = "No effects found yet. Scan now looks for them."
+system = "Also scan the common VST3 folder"
+add = "Add folder…"
+remove = "Remove"
+scan = "Scan now"
+unblock = "Re-enable"
+scanning = "Scanning for plug-ins…"
+scanned = "Last scan: {loaded} read, {cached} from the cache, {failed} failed, {skipped} blocked."
+problems = "Plug-in files that could not be read: {n}."
+pick_title = "Choose a VST3 plug-in folder"
 
 # Filter panel of the custom layout (Faz 32b): cascading value lists.
 [filter]

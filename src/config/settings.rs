@@ -537,8 +537,9 @@ pub struct DspSettings {
     #[serde(serialize_with = "ser_f32")]
     pub crossfeed_feed_db: f32,
     /// The effects in processing order (Faz 33): `equalizer`, `parametric_eq`,
-    /// `crossfeed`, `convolver`. A name this version does not know is kept (and
-    /// reported once at load) so that a newer version's effects survive.
+    /// `crossfeed`, `convolver` and VST3 plugins as `vst3:<class id>` (Faz 38). A
+    /// name this version does not know is kept (and reported once at load) so that
+    /// a newer version's effects survive.
     pub chain: Vec<String>,
     /// Convolver switched on.
     pub convolver_enabled: bool,
@@ -553,6 +554,12 @@ pub struct DspSettings {
     pub convolver_mix: u32,
     /// Align each output channel's direct path to the earliest one.
     pub convolver_align: bool,
+    /// Folders scanned for VST3 plugins besides the common one (Faz 38).
+    pub vst3_folders: Vec<String>,
+    /// Also scan `%COMMONPROGRAMFILES%\VST3` (where installers put plugins).
+    pub vst3_system_folder: bool,
+    /// The plugin stages of the chain that are switched off (`vst3:<class id>`).
+    pub vst3_off: Vec<String>,
     /// Named chains (DSP Manager): saved as `[[dsp.chain_presets]]` tables.
     pub chain_presets: Vec<ChainPreset>,
 }
@@ -595,6 +602,9 @@ impl Default for DspSettings {
             convolver_gain_db: 0.0,
             convolver_mix: 100,
             convolver_align: false,
+            vst3_folders: Vec::new(),
+            vst3_system_folder: true,
+            vst3_off: Vec::new(),
             chain_presets: Vec::new(),
         }
     }
@@ -636,23 +646,27 @@ impl DspSettings {
     }
 
     /// A stage that changes the samples is on and in the chain: the equalizer, the
-    /// parametric equalizer (unless flat), the crossfeed or the convolver (with an
-    /// impulse response). The bit-perfect verdict counts any of them as
-    /// "equalizer is on" (§8.1).
+    /// parametric equalizer (unless flat), the crossfeed, the convolver (with an
+    /// impulse response) or a VST3 plugin (Faz 38). The bit-perfect verdict counts
+    /// any of them as "equalizer is on" (§8.1).
     pub fn shapes_sound(&self) -> bool {
-        let chain = self.effects();
-        Effect::ALL.into_iter().any(|e| {
-            chain.contains(&e)
-                && match e {
-                    Effect::ParametricEq => !self.peq().is_flat(),
-                    Effect::Convolver => {
-                        self.convolver_enabled
-                            && !self.convolver_file.trim().is_empty()
-                            && self.convolver_mix > 0
-                    }
-                    _ => self.is_enabled(e),
-                }
+        self.effects().into_iter().any(|e| match e {
+            Effect::ParametricEq => !self.peq().is_flat(),
+            Effect::Convolver => {
+                self.convolver_enabled
+                    && !self.convolver_file.trim().is_empty()
+                    && self.convolver_mix > 0
+            }
+            _ => self.is_enabled(e),
         })
+    }
+
+    /// The VST3 plugins of the chain, in order.
+    pub fn plugins(&self) -> Vec<crate::audio::vst3::Tuid> {
+        self.effects()
+            .into_iter()
+            .filter_map(Effect::plugin)
+            .collect()
     }
 
     /// The known effects of `chain`, in order, each once.
@@ -666,18 +680,18 @@ impl DspSettings {
     }
 
     /// Takes `effects` as the chain; names this version does not know stay after
-    /// them.
+    /// them. A plugin that left the chain loses its switch (it comes back on).
     pub fn set_effects(&mut self, effects: &[Effect]) {
         let unknown = self
             .chain
             .iter()
             .filter(|k| Effect::from_key(k).is_none())
             .cloned();
-        self.chain = chain::members(effects)
-            .iter()
-            .map(|e| e.key().to_owned())
-            .chain(unknown)
-            .collect();
+        let members = chain::members(effects);
+        self.chain = members.iter().map(|e| e.key()).chain(unknown).collect();
+        self.vst3_off.retain(|k| {
+            Effect::from_key(k).is_some_and(|e| e.plugin().is_some() && members.contains(&e))
+        });
     }
 
     /// The switch of `e`.
@@ -687,6 +701,13 @@ impl DspSettings {
             Effect::ParametricEq => self.peq_enabled,
             Effect::Crossfeed => self.crossfeed_enabled,
             Effect::Convolver => self.convolver_enabled,
+            Effect::Vst3(_) => {
+                let key = e.key();
+                !self
+                    .vst3_off
+                    .iter()
+                    .any(|k| k.trim().eq_ignore_ascii_case(&key))
+            }
         }
     }
 
@@ -701,6 +722,14 @@ impl DspSettings {
             Effect::ParametricEq => self.peq_enabled = on,
             Effect::Crossfeed => self.crossfeed_enabled = on,
             Effect::Convolver => self.convolver_enabled = on,
+            Effect::Vst3(_) => {
+                let key = e.key();
+                self.vst3_off
+                    .retain(|k| !k.trim().eq_ignore_ascii_case(&key));
+                if !on {
+                    self.vst3_off.push(key);
+                }
+            }
         }
     }
 
@@ -744,13 +773,15 @@ impl DspSettings {
         if name.is_empty() {
             return false;
         }
+        let plugins = self.effects().into_iter().filter(|e| e.plugin().is_some());
         let preset = ChainPreset {
             name: name.to_owned(),
             chain: self.chain.clone(),
             enabled: Effect::ALL
                 .into_iter()
+                .chain(plugins)
                 .filter(|e| self.is_enabled(*e))
-                .map(|e| e.key().to_owned())
+                .map(Effect::key)
                 .collect(),
         };
         match self
@@ -771,8 +802,11 @@ impl DspSettings {
             return false;
         };
         self.chain = p.chain;
-        for e in Effect::ALL {
-            self.set_enabled(e, p.enabled.iter().any(|k| k == e.key()));
+        self.vst3_off.clear();
+        let plugins = self.effects().into_iter().filter(|e| e.plugin().is_some());
+        for e in Effect::ALL.into_iter().chain(plugins) {
+            let key = e.key();
+            self.set_enabled(e, p.enabled.iter().any(|k| k.eq_ignore_ascii_case(&key)));
         }
         true
     }
@@ -1832,9 +1866,9 @@ client_id = ""
         assert_eq!(r.needs_write, !BEYOND_README.is_empty());
     }
 
-    /// Keys added after README §17.1 by the user-requested phases (Faz 19–36):
+    /// Keys added after README §17.1 by the user-requested phases (Faz 19–38):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 26] = [
+    const BEYOND_README: [(&str, &str); 29] = [
         // Faz 36: the window title, status bar, tray and mini player formats.
         (
             "year_album | folder\n",
@@ -1889,6 +1923,10 @@ client_id = ""
         ("convolver_gain_db = 0.0\n", "convolver_mix = 100\n"),
         ("convolver_mix = 100\n", "convolver_align = false\n"),
         ("convolver_align = false\n", "chain_presets = []\n"),
+        // Faz 38: VST3 plugins.
+        ("convolver_align = false\n", "vst3_folders = []\n"),
+        ("vst3_folders = []\n", "vst3_system_folder = true\n"),
+        ("vst3_system_folder = true\n", "vst3_off = []\n"),
         // Faz 30: the plugin lists, empty by default (only the header).
         ("playback.playpause\"]\n", "\n[plugins]\n"),
         // Faz 32: the visualization panels' refresh rate.
@@ -2373,6 +2411,9 @@ client_id = ""
                 convolver_gain_db: -4.5,
                 convolver_mix: 65,
                 convolver_align: true,
+                vst3_folders: vec![r"D:\Eklentiler\VST3".to_owned()],
+                vst3_system_folder: false,
+                vst3_off: vec!["vst3:0123456789ABCDEF0011223344556677".into()],
                 chain_presets: vec![
                     ChainPreset {
                         name: "Oda".to_owned(),

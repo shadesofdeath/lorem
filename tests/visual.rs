@@ -229,9 +229,9 @@ fn pixels_dialogs() {
     let p = render(&o);
     assert_eq!((p.0, p.1.len()), (720, 720 * 520), "720×520 client");
     assert_eq!(at(&p, 2, 2), 0xF3F4F6);
-    // Library is the seventh page (rows of 20 from y 13; Display › Formatting
-    // is listed under Display since Faz 36).
-    assert_eq!(at(&p, 100, 13 + 6 * 20 + 10), 0xD6EAE7, "selected page");
+    // Library is the eighth page (rows of 20 from y 13; Display › Formatting
+    // is listed under Display since Faz 36, DSP › VST3 under DSP since Faz 38).
+    assert_eq!(at(&p, 100, 13 + 7 * 20 + 10), 0xD6EAE7, "selected page");
     assert_eq!(at(&p, 100, 22), 0xFFFFFF, "General not selected");
     assert_eq!(at(&p, 300, 48), 0xD6EAE7, "selected folder");
     assert_eq!(at(&p, 600, 70), 0xFFFFFF, "list surface");

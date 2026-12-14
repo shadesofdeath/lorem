@@ -6,10 +6,14 @@
 //!   Remove also switches the effect off; Configure… opens the effect's own
 //!   window (Equalizer, Parametric EQ — which holds the crossfeed too) or, for the
 //!   convolver, moves the focus to its settings below.
-//! * **Available effects** (right): the kinds not in the chain; Add puts the
-//!   selected one at the end of the chain, switched on.
+//! * **Available effects** (right): the kinds not in the chain, then the scanned
+//!   VST3 plugins (Faz 38) with their vendor; Add puts the selected one at the end
+//!   of the chain, switched on.
 //! * A note says what stays fixed around the chain (ReplayGain and channel
-//!   mapping first; speed, resampling, fades and volume last).
+//!   mapping first; speed, resampling, fades and volume last); for a selected
+//!   plugin it says its vendor and latency (reported, not compensated) or why it
+//!   does not run. A plugin row shows its state on the right. Configure… opens a
+//!   plugin's own editor (or the generic parameter window).
 //! * **Convolver**: the impulse response file (Browse… · Clear), what was read
 //!   from it (channels, length, rate; or why it cannot be used), Normalize to 0 dB
 //!   peak gain, Align channel delays, Trim (−24…+12 dB, 0.5 dB steps) and Mix
@@ -28,6 +32,7 @@ use crate::audio::dsp::chain::Effect;
 use crate::audio::dsp::convolver::{
     ImpulseResponse, IrError, MAX_GAIN_DB, MAX_SECONDS, MIN_GAIN_DB,
 };
+use crate::audio::vst3::{Bypass, Status, Tuid};
 use crate::config::settings::{ChainPreset, DspSettings};
 use crate::geom::{px, Rect};
 use crate::i18n::{self, format, text_in, Lang};
@@ -127,12 +132,61 @@ fn effect_label_in(lang: Lang, e: Effect) -> &'static str {
         Effect::ParametricEq => "dsp_manager.parametric_eq",
         Effect::Crossfeed => "dsp_manager.crossfeed",
         Effect::Convolver => "dsp_manager.convolver",
+        Effect::Vst3(_) => "dsp_manager.vst3_plugin",
     };
     text_in(lang, key)
 }
 
 fn index(e: Effect) -> usize {
     Effect::ALL.iter().position(|a| *a == e).unwrap_or(0)
+}
+
+/// A VST3 plugin the window knows: scanned, or in the chain (Faz 38).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginEntry {
+    pub id: Tuid,
+    pub name: String,
+    pub vendor: String,
+    /// Offered under Available (scanned and not blacklisted).
+    pub addable: bool,
+    pub status: Status,
+}
+
+/// The short state at the right of a plugin's row.
+fn status_short_in(lang: Lang, st: &Status) -> &'static str {
+    let key = match st {
+        Status::Idle | Status::Ready { .. } => "dsp_manager.vst3_tag",
+        Status::Loading => "dsp_manager.vst3_loading",
+        Status::Bypassed(_) => "dsp_manager.vst3_bypassed",
+        Status::Failed(_) => "dsp_manager.vst3_failed",
+        Status::Blocked => "dsp_manager.vst3_blocked",
+        Status::Missing => "dsp_manager.vst3_missing",
+    };
+    text_in(lang, key)
+}
+
+/// The note line for a selected plugin.
+fn plugin_note_in(lang: Lang, p: &PluginEntry) -> String {
+    let tx = |k| text_in(lang, k);
+    let vendor = if p.vendor.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{} \u{00B7} ", p.vendor.trim())
+    };
+    let line = match &p.status {
+        Status::Ready { latency: 0 } => tx("dsp_manager.vst3_no_latency").to_string(),
+        Status::Ready { latency } => format(tx("dsp_manager.vst3_latency"), &[("n", latency)]),
+        Status::Idle => tx("dsp_manager.vst3_idle").to_string(),
+        Status::Loading => tx("dsp_manager.vst3_loading_note").to_string(),
+        Status::Bypassed(Bypass::Layout(n)) => {
+            format(tx("dsp_manager.vst3_bypass_layout"), &[("n", n)])
+        }
+        Status::Bypassed(Bypass::Sample64) => tx("dsp_manager.vst3_bypass_64").to_string(),
+        Status::Failed(reason) => format(tx("dsp_manager.vst3_failed_note"), &[("reason", reason)]),
+        Status::Blocked => tx("dsp_manager.vst3_blocked_note").to_string(),
+        Status::Missing => tx("dsp_manager.vst3_missing_note").to_string(),
+    };
+    format!("{vendor}{line}")
 }
 
 /// What the window edits: the chain, the effects' switches, the convolver and
@@ -150,11 +204,18 @@ pub struct DspState {
     pub mix: u32,
     pub align: bool,
     pub presets: Vec<ChainPreset>,
+    /// The plugin stages switched off (`dsp.vst3_off`).
+    pub vst3_off: Vec<String>,
+    /// The scanned plugins and those of the chain (not settings: the application
+    /// fills them in from the plugin host).
+    pub plugins: Vec<PluginEntry>,
 }
 
 impl DspState {
     pub fn from_settings(d: &DspSettings) -> DspState {
         DspState {
+            vst3_off: d.vst3_off.clone(),
+            plugins: Vec::new(),
             chain: d.chain.clone(),
             enabled: Effect::ALL.map(|e| d.is_enabled(e)),
             file: d.convolver_file.clone(),
@@ -178,6 +239,7 @@ impl DspState {
         d.convolver_mix = self.mix;
         d.convolver_align = self.align;
         d.chain_presets = self.presets.clone();
+        d.vst3_off = self.vst3_off.clone();
     }
 
     /// Runs `f` on the settings form of the state; takes its result when `f`
@@ -187,7 +249,9 @@ impl DspState {
         self.apply_to(&mut d);
         let changed = f(&mut d);
         if changed {
+            let plugins = std::mem::take(&mut self.plugins);
             *self = DspState::from_settings(&d);
+            self.plugins = plugins;
         }
         changed
     }
@@ -203,17 +267,42 @@ impl DspState {
         self.settings().effects()
     }
 
-    /// The kinds not in the chain.
+    /// The kinds not in the chain, then the scanned plugins not in it.
     pub fn available(&self) -> Vec<Effect> {
         let active = self.active();
+        let plugins = self
+            .plugins
+            .iter()
+            .filter(|p| p.addable)
+            .map(|p| Effect::Vst3(p.id));
         Effect::ALL
             .into_iter()
+            .chain(plugins)
             .filter(|e| !active.contains(e))
             .collect()
     }
 
     pub fn is_enabled(&self, e: Effect) -> bool {
-        self.enabled[index(e)]
+        match e {
+            Effect::Vst3(_) => {
+                let key = e.key();
+                !self.vst3_off.iter().any(|k| k.eq_ignore_ascii_case(&key))
+            }
+            _ => self.enabled[index(e)],
+        }
+    }
+
+    fn set_switch(&mut self, e: Effect, on: bool) {
+        match e {
+            Effect::Vst3(_) => {
+                let key = e.key();
+                self.vst3_off.retain(|k| !k.eq_ignore_ascii_case(&key));
+                if !on {
+                    self.vst3_off.push(key);
+                }
+            }
+            _ => self.enabled[index(e)] = on,
+        }
     }
 
     /// Switches the `i`th active effect on or off.
@@ -221,8 +310,51 @@ impl DspState {
         let Some(e) = self.active().get(i).copied() else {
             return false;
         };
-        self.enabled[index(e)] = !self.enabled[index(e)];
+        self.set_switch(e, !self.is_enabled(e));
         true
+    }
+
+    /// Configure… works for `e` (a plugin that is blocked, missing or failed has
+    /// no editor to open).
+    pub fn can_configure(&self, e: Effect) -> bool {
+        match e.plugin() {
+            None => true,
+            Some(id) => self.plugin(id).is_some_and(|p| {
+                !matches!(
+                    p.status,
+                    Status::Blocked | Status::Missing | Status::Failed(_)
+                )
+            }),
+        }
+    }
+
+    /// The note line: what stays fixed around the chain, or the selected
+    /// plugin's vendor and latency (or why it does not run).
+    fn note_in(&self, lang: Lang, selected: Option<Effect>) -> String {
+        match selected
+            .and_then(Effect::plugin)
+            .and_then(|id| self.plugin(id))
+        {
+            Some(p) => plugin_note_in(lang, p),
+            None => text_in(lang, "dsp_manager.note").to_string(),
+        }
+    }
+
+    /// What the window knows of plugin `id`.
+    pub fn plugin(&self, id: Tuid) -> Option<&PluginEntry> {
+        self.plugins.iter().find(|p| p.id == id)
+    }
+
+    /// The name of `e` in the lists (a plugin's own name).
+    pub fn label(&self, e: Effect) -> String {
+        self.label_in(i18n::lang(), e)
+    }
+
+    fn label_in(&self, lang: Lang, e: Effect) -> String {
+        match e.plugin().and_then(|id| self.plugin(id)) {
+            Some(p) if !p.name.trim().is_empty() => p.name.trim().to_string(),
+            _ => effect_label_in(lang, e).to_string(),
+        }
     }
 
     /// Moves the `i`th active effect one place up or down; its new place.
@@ -249,7 +381,10 @@ impl DspState {
         let e = a.remove(i);
         self.edit(|d| {
             d.set_effects(&a);
-            d.set_enabled(e, false);
+            // A plugin's switch goes with it (`set_effects`).
+            if e.plugin().is_none() {
+                d.set_enabled(e, false);
+            }
             true
         });
         Some(e)
@@ -755,7 +890,9 @@ impl DspManager {
         off[UP] = sel.is_none_or(|i| i == 0);
         off[DOWN] = sel.is_none_or(|i| i + 1 >= n);
         off[REMOVE] = sel.is_none();
-        off[CONFIGURE] = sel.is_none();
+        off[CONFIGURE] = !sel
+            .and_then(|i| self.s.active().get(i).copied())
+            .is_some_and(|e| self.s.can_configure(e));
         off[ADD] = self.available.selected.is_none() || self.available.len == 0;
         off[CLEAR] = self.s.file.trim().is_empty();
         off[SAVE] = self.naming && valid_name(&self.name_text()).is_none();
@@ -1561,29 +1698,48 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
     title(l.available_title, t!("dsp_manager.available"));
     let active = p.s.active();
     let check_pad = px(6, s);
-    p.active.draw_rows(&cx, p.active_focus, |i, r, main_c, _| {
-        let Some(e) = active.get(i).copied() else {
-            return;
-        };
-        let look = CheckLook {
-            checked: p.s.is_enabled(e),
-            ..CheckLook::default()
-        };
-        let row = Rect::new(r.x + check_pad, r.y, px(CHECK_BOX, s), r.h);
-        controls::draw_checkbox(&cx, row, "", look);
-        let tx = r.x + px(ROW_CHECK, s);
-        cx.text(
-            effect_label(e),
-            Rect::new(tx, r.y, (r.right() - tx - check_pad).max(0), r.h),
-            main_c,
-        );
-    });
+    let lang = i18n::lang();
+    p.active
+        .draw_rows(&cx, p.active_focus, |i, r, main_c, second_c| {
+            let Some(e) = active.get(i).copied() else {
+                return;
+            };
+            let look = CheckLook {
+                checked: p.s.is_enabled(e),
+                ..CheckLook::default()
+            };
+            let row = Rect::new(r.x + check_pad, r.y, px(CHECK_BOX, s), r.h);
+            controls::draw_checkbox(&cx, row, "", look);
+            let tx = r.x + px(ROW_CHECK, s);
+            let mut right = r.right() - check_pad;
+            // A plugin's state at the right.
+            if let Some(pl) = e.plugin().and_then(|id| p.s.plugin(id)) {
+                let state = status_short_in(lang, &pl.status);
+                let w = cx.measure(state, W_REGULAR);
+                let x = (right - w).max(tx);
+                cx.text_right(state, Rect::new(x, r.y, right - x, r.h), second_c);
+                right = x - px(8, s);
+            }
+            cx.text(
+                &p.s.label(e),
+                Rect::new(tx, r.y, (right - tx).max(0), r.h),
+                main_c,
+            );
+        });
     let available = p.s.available();
     p.available.draw(&cx, p.available_focus, |i| {
-        let label = available.get(i).map_or("", |e| effect_label(*e));
-        (label.to_string(), String::new())
+        let Some(e) = available.get(i).copied() else {
+            return (String::new(), String::new());
+        };
+        let vendor = e
+            .plugin()
+            .and_then(|id| p.s.plugin(id))
+            .map(|pl| pl.vendor.trim().to_string())
+            .unwrap_or_default();
+        (p.s.label(e), vendor)
     });
-    cx.text(t!("dsp_manager.note"), l.note, t.text_secondary);
+    let selected = p.active.selected.and_then(|i| active.get(i).copied());
+    cx.text(&p.s.note_in(lang, selected), l.note, t.text_secondary);
     // The convolver.
     title(l.conv_title, t!("dsp_manager.convolver"));
     cx.text(t!("dsp_manager.impulse"), l.file_label, t.text);
@@ -1639,6 +1795,9 @@ pub enum Demo {
     Convolver,
     /// The convolver's file cannot be used.
     Error,
+    /// VST3 plugins (Faz 38): two in the chain (one selected, with its latency),
+    /// one blocked, more available with their vendors (fake data).
+    Plugins,
 }
 
 impl Demo {
@@ -1646,9 +1805,33 @@ impl Demo {
         match variant {
             Some("convolver") => Demo::Convolver,
             Some("error") => Demo::Error,
+            Some("vst3") => Demo::Plugins,
             _ => Demo::Chain,
         }
     }
+}
+
+/// The fake plugins of the snapshots (no real products).
+pub fn demo_plugins() -> Vec<PluginEntry> {
+    let entry = |n: u32, name: &str, vendor: &str, status: Status| PluginEntry {
+        id: Tuid::new(0x4C6F_7265, 0x6D44_656D, 0x6F00_0000, n),
+        name: name.into(),
+        vendor: vendor.into(),
+        addable: !matches!(status, Status::Blocked),
+        status,
+    };
+    vec![
+        entry(
+            1,
+            "Plate Reverb",
+            "Example Audio",
+            Status::Ready { latency: 256 },
+        ),
+        entry(2, "Tape Saturator", "Example Audio", Status::Idle),
+        entry(3, "Glitchy Delay", "Sample Works", Status::Blocked),
+        entry(4, "Stereo Imager", "Sample Works", Status::Idle),
+        entry(5, "Soft Limiter", "Northwind Lab", Status::Idle),
+    ]
 }
 
 fn demo_state(demo: Demo) -> (DspState, IrInfo) {
@@ -1695,8 +1878,22 @@ fn demo_state(demo: Demo) -> (DspState, IrInfo) {
             d.convolver_file = r"D:\Impulses\Hall 5.1.wav".into();
             IrInfo::Failed(IrError::Channels(6))
         }
+        Demo::Plugins => {
+            let p = demo_plugins();
+            d.set_effects(&[
+                Effect::Equalizer,
+                Effect::Vst3(p[0].id),
+                Effect::Crossfeed,
+                Effect::Vst3(p[2].id),
+            ]);
+            IrInfo::None
+        }
     };
-    (DspState::from_settings(&d), ir)
+    let mut s = DspState::from_settings(&d);
+    if demo == Demo::Plugins {
+        s.plugins = demo_plugins();
+    }
+    (s, ir)
 }
 
 /// Snapshot mode (§20.2): the window for `demo` with the keyboard on the Active
@@ -1708,7 +1905,11 @@ pub fn snapshot(gfx: &Gfx, t: &Tokens, scale: f32, demo: Demo) -> SysResult<Bitm
     let mut active = LineList::new(None);
     active.set_rect(l.active, scale);
     active.set_len(s.active().len());
-    active.select(if demo == Demo::Convolver { 1 } else { 0 });
+    active.select(if matches!(demo, Demo::Convolver | Demo::Plugins) {
+        1
+    } else {
+        0
+    });
     let mut available = LineList::new(None);
     available.set_rect(l.available, scale);
     available.set_len(s.available().len());
