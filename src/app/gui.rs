@@ -1693,8 +1693,13 @@ impl Gui {
                     }
                 });
             }
-            Cmd::ShowInExplorer => {
-                if let Some(path) = self.ctl.focused_file() {
+            Cmd::ShowInExplorer | Cmd::GridShowInExplorer => {
+                let path = if cmd == Cmd::GridShowInExplorer {
+                    self.ctl.grid_file()
+                } else {
+                    self.ctl.focused_file()
+                };
+                if let Some(path) = path {
                     window::defer(Box::new(move || {
                         if let Err(e) = shell::show_in_explorer(&path) {
                             log_error!("show in explorer: {e}");

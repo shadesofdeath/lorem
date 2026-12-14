@@ -2317,6 +2317,56 @@ mod tests {
         };
         let db = Db::open(Path::new(&path)).expect("open");
         let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        // The parts: the database walk alone, the facet walk beside it, the build.
+        let t = Instant::now();
+        let mut n = 0;
+        db.album_rows(|_, _| n += 1).expect("walk");
+        eprintln!("album walk: {n} rows in {:.1} ms", ms(t));
+        let t = Instant::now();
+        db.facet_rows(false, |_, _| n += 1).expect("walk");
+        eprintln!("facet walk: in {:.1} ms", ms(t));
+        // The rows in memory, then the build alone.
+        struct Row {
+            id: i64,
+            texts: [String; 4],
+            year: Option<i64>,
+            added: i64,
+        }
+        let mut rows: Vec<Row> = Vec::new();
+        db.album_rows(|id, s| {
+            rows.push(Row {
+                id,
+                texts: [s.artist, s.album_artist, s.album, s.path].map(str::to_string),
+                year: s.year,
+                added: s.added,
+            })
+        })
+        .expect("walk");
+        let t = Instant::now();
+        let mut b = crate::library::albums::Builder::new();
+        for r in &rows {
+            let [artist, album_artist, album, path] = &r.texts;
+            b.push(
+                r.id,
+                &crate::library::albums::AlbumSource {
+                    artist,
+                    album_artist,
+                    album,
+                    year: r.year,
+                    added: r.added,
+                    path,
+                },
+            );
+        }
+        eprintln!("album pushes: {:.1} ms", ms(t));
+        let t = Instant::now();
+        let built = b.finish();
+        eprintln!(
+            "album finish: {:.1} ms ({} albums)",
+            ms(t),
+            built.list.len()
+        );
+        drop((rows, built));
         let mut cache = AlbumCache::default();
         let t = Instant::now();
         let (albums, tracks, reader_bytes, ui_bytes) = {
@@ -2385,6 +2435,107 @@ mod tests {
             "three albums' tracks: {} rows in {:.1} ms",
             rows.len(),
             ms(t)
+        );
+        grid_ui_timings(ix.list.clone());
+    }
+
+    /// The UI thread's part over `list`: View › Album grid in a 1280×769
+    /// window painted into an offscreen bitmap, with covers in view.
+    fn grid_ui_timings(list: Arc<AlbumList>) {
+        use crate::app::commands::Cmd;
+        use crate::app::controller::Controller;
+        use crate::sys::d2d::PixelImage;
+        use crate::sys::window::Mods;
+        use crate::ui::theme::{SystemTheme, ThemeMode};
+        use std::time::Instant;
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let _com = crate::sys::com::ComGuard::mta();
+        let gfx = crate::sys::d2d::Gfx::new().expect("gfx");
+        let u = crate::ui::state::UiState::new(ThemeMode::Light, SystemTheme::default());
+        let mut c = Controller::new(crate::app::model::Model::new(), u);
+        c.library_backed = true;
+        c.layout(&gfx, 1280, 769);
+        c.exec(&gfx, Cmd::AlbumGrid);
+        let q = c.take_effects().grid_query.expect("asked for");
+        let t = Instant::now();
+        c.grid_answer(q.seq, list.clone(), None);
+        eprintln!(
+            "grid: {} albums shown in {:.2} ms (UI thread)",
+            c.u.grid.shown.len(),
+            ms(t)
+        );
+        let fill = |c: &mut Controller| {
+            let px = c.grid_cover_px();
+            let side = px as usize;
+            for w in c.grid_covers_wanted(&|_| false) {
+                let img = PixelImage {
+                    w: px,
+                    h: px,
+                    data: vec![128; side * side * 4],
+                    id: w.key,
+                };
+                c.put_grid_cover(w.key, px, img);
+            }
+        };
+        let t = Instant::now();
+        let wanted = c.grid_covers_wanted(&|_| false).len();
+        eprintln!("covers wanted: {wanted} in {:.2} ms", ms(t));
+        fill(&mut c);
+        let target = gfx.bitmap_target(1280, 769).expect("target");
+        let paint = |c: &Controller| {
+            target
+                .draw(&gfx, |cv| {
+                    crate::ui::paint::paint_main(cv, &c.m, &c.u, &c.f)
+                })
+                .expect("paint");
+        };
+        paint(&c);
+        let t = Instant::now();
+        for _ in 0..20 {
+            paint(&c);
+        }
+        eprintln!(
+            "paint (whole window, covers in view): {:.2} ms",
+            ms(t) / 20.0
+        );
+        let r = c.f.grid.expect("centre");
+        let (x, y) = (r.x + 50, r.y + 100);
+        let t = Instant::now();
+        for _ in 0..50 {
+            c.wheel(&gfx, -120, x, y, Mods::NONE);
+            c.take_effects();
+            fill(&mut c);
+            paint(&c);
+        }
+        eprintln!("wheel a row + covers + paint: {:.2} ms", ms(t) / 50.0);
+        let t = Instant::now();
+        c.key_down(&gfx, 0x23, Mods::NONE, false);
+        eprintln!("End: {:.2} ms (scroll {})", ms(t), c.u.grid.scroll[1]);
+        for (i, name) in [(1, "artist"), (2, "year"), (3, "added"), (0, "album")] {
+            let t = Instant::now();
+            c.exec(&gfx, Cmd::GridSort(i));
+            eprintln!("sort by {name}: {:.2} ms", ms(t));
+        }
+        let t = Instant::now();
+        c.key_down(
+            &gfx,
+            0x41,
+            Mods {
+                ctrl: true,
+                shift: false,
+                alt: false,
+            },
+            false,
+        );
+        eprintln!(
+            "Ctrl+A: {} selected in {:.2} ms",
+            c.u.grid.selected.len(),
+            ms(t)
+        );
+        eprintln!(
+            "covers held: {} ({:.1} MB)",
+            c.u.grid.covers.len(),
+            c.u.grid.covers.bytes() as f64 / 1_048_576.0
         );
     }
 }

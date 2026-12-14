@@ -26,8 +26,6 @@ pub const TIMER_GRID: usize = 12;
 pub const GRID_FILL_MS: u32 = 300;
 /// `A`, for Ctrl+A.
 const VK_A: u32 = 0x41;
-/// Del: used up in the grid (it removes nothing).
-const VK_DELETE: u32 = 0x2E;
 
 /// A request for the library's albums: with `levels` / `search`, the filter
 /// panel's lists and search box, which then narrow the shown albums.
@@ -49,6 +47,23 @@ pub struct CoverWant {
     pub path: String,
     pub artist: String,
     pub album: String,
+}
+
+/// Shortcuts of the playlist's rows, which the centre view leaves alone (the
+/// playlist is hidden under it): Del, Cut, Paste… do nothing there.
+pub(super) fn on_hidden_rows(cmd: Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Cut
+            | Cmd::Copy
+            | Cmd::Paste
+            | Cmd::Remove
+            | Cmd::SelectAll
+            | Cmd::PlayFocused
+            | Cmd::AddToQueue
+            | Cmd::Properties
+            | Cmd::Rate(_)
+    )
 }
 
 /// The track store's albums (no library: the demo and the snapshots), with the
@@ -120,6 +135,8 @@ impl Controller {
     /// scroll offsets stay in range.
     pub(super) fn grid_after_layout(&mut self, gfx: &Gfx) {
         if !self.grid_shown() {
+            // Hidden: its covers are let go (they load again when it shows).
+            self.u.grid.covers.clear();
             return;
         }
         if self.u.grid.stale || self.grid_filter_now() != self.grid_filter {
@@ -520,10 +537,6 @@ impl Controller {
         let Some(r) = self.grid_rects(place) else {
             return false;
         };
-        if vk == VK_DELETE {
-            // The playlist under the grid is not edited from here.
-            return true;
-        }
         let n = self.u.grid.shown.len();
         if vk == VK_RETURN && !mods.any() {
             self.grid_fill(gfx, TreeAction::Play);
@@ -926,9 +939,21 @@ mod tests {
         let q = fx.grid_query.expect("asked for");
         assert!(q.levels.is_empty() && q.search.is_empty());
         assert!(fx.save_state);
-        // Hidden again: a library change only marks it.
+        // Hidden again: a library change only marks it, the covers go.
+        c.put_grid_cover(
+            5,
+            128,
+            PixelImage {
+                w: 1,
+                h: 1,
+                data: vec![0; 4],
+                id: 3,
+            },
+        );
+        assert_eq!(c.u.grid.covers.len(), 1);
         c.exec(&gfx, Cmd::AlbumGrid);
         c.take_effects();
+        assert!(c.u.grid.covers.is_empty());
         c.grid_library_changed(&gfx);
         assert!(c.take_effects().grid_query.is_none());
     }
@@ -1080,7 +1105,8 @@ mod tests {
         assert!(c.m.volume_db < vol || vol <= -100.0);
         // Del removes nothing from the playlist under the grid.
         let items = c.m.active_playlist().map(|p| p.items.len());
-        c.key_down(&gfx, VK_DELETE, Mods::NONE, false);
+        c.key_down(&gfx, 0x2E, Mods::NONE, false);
+        c.key_down(&gfx, 0x58, CTRL, false);
         assert_eq!(c.m.active_playlist().map(|p| p.items.len()), items);
     }
 

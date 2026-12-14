@@ -523,7 +523,8 @@ pub fn title() -> &'static str {
 /// The header's right text: how many albums show (of how many, when the filter
 /// panel narrows them).
 pub fn summary(g: &AlbumGrid) -> String {
-    if !g.loaded {
+    // An empty library says so under the header.
+    if !g.loaded || g.list.is_empty() {
         return String::new();
     }
     match &g.member {

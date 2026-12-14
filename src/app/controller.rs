@@ -2004,6 +2004,10 @@ impl Controller {
             // The character handler appends the space to the search.
             return;
         }
+        if self.u.pane == Pane::List && self.f.grid.is_some() {
+            // The centre view stands in for the hidden playlist.
+            self.focus_grid(crate::ui::widgets::albumgrid::Place::Center);
+        }
         if self.u.pane == Pane::List
             && self.u.focused_button.is_none()
             && !self.u.combo_focused
@@ -2043,8 +2047,17 @@ impl Controller {
             win: false,
         };
         if let Some(cmd) = self.keys.lookup(chord) {
+            if self.grid_center_keys() && grid::on_hidden_rows(cmd) {
+                return;
+            }
             self.exec(gfx, cmd);
         }
+    }
+
+    /// View › Album grid has the keyboard (the playlist is hidden under it).
+    fn grid_center_keys(&self) -> bool {
+        use crate::ui::widgets::albumgrid::Place;
+        self.f.grid.is_some() && self.u.pane == Pane::Grid && self.u.grid.place == Place::Center
     }
 
     pub fn key_up(&mut self, gfx: &Gfx, vk: u32) {
@@ -2117,6 +2130,9 @@ impl Controller {
         }
         if self.u.focused_button.is_some() || self.u.combo_focused {
             return;
+        }
+        if self.u.pane == Pane::List && self.f.grid.is_some() {
+            self.focus_grid(crate::ui::widgets::albumgrid::Place::Center);
         }
         if self.u.pane == Pane::List {
             self.type_to_find(c);

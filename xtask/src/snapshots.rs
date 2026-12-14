@@ -514,6 +514,183 @@ fn volume_drag(c: &mut Controller, g: &Gfx) {
     slider_drag(c, g, r, r.w / 2, r.w / 3);
 }
 
+// ----- Faz 35: the album grid ---------------------------------------------
+
+/// Centre of tile `i`'s cover in the grid at `place`.
+fn grid_tile(
+    c: &Controller,
+    place: lorem::ui::widgets::albumgrid::Place,
+    i: usize,
+) -> Option<(i32, i32)> {
+    use lorem::ui::widgets::albumgrid as gw;
+    let area = c.f.grid_area(place)?;
+    let r = gw::layout(area, c.u.grid.size, c.u.scale);
+    let cr = r.cover_rect(i, c.u.grid.scroll[place.index()]);
+    Some((cr.x + cr.w / 2, cr.y + cr.h / 2))
+}
+
+fn grid_click(
+    c: &mut Controller,
+    g: &Gfx,
+    place: lorem::ui::widgets::albumgrid::Place,
+    i: usize,
+    mods: Mods,
+) {
+    if let Some((x, y)) = grid_tile(c, place, i) {
+        click(c, g, x, y, mods);
+    }
+}
+
+/// The album grid panel down the left (one cover per row), art over the
+/// properties on the right; `left_w` wide.
+fn grid_panel_at(c: &mut Controller, g: &Gfx, left_w: i32) {
+    use lorem::ui::layout_c::{Density, Panel, Spec};
+    c.u.c.left_w = left_w;
+    c.apply_custom_layout(
+        g,
+        Spec {
+            left: [Some(Panel::AlbumGrid), None],
+            right: [Some(Panel::Art), Some(Panel::Properties)],
+            density: Density::Detailed,
+        },
+    );
+    c.take_effects();
+}
+
+fn grid_panel(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::widgets::albumgrid::Place;
+    grid_panel_at(c, g, lorem::ui::layout_c::LEFT_DEFAULT);
+    grid_click(c, g, Place::Panel, 1, Mods::NONE);
+    c.mouse_move(g, 700, 600, Mods::NONE);
+    c.take_effects();
+}
+
+/// The narrowest column (180 px), small tiles.
+fn grid_panel_narrow(c: &mut Controller, g: &Gfx) {
+    grid_panel_at(c, g, lorem::ui::layout_c::COL_MIN);
+    c.exec(g, Cmd::GridSize(0));
+    c.take_effects();
+}
+
+/// The panel in a wide right column: several covers per row.
+fn grid_panel_wide(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::layout_c::{Density, Panel, Spec, COL_MAX};
+    c.u.c.right_w = COL_MAX;
+    c.apply_custom_layout(
+        g,
+        Spec {
+            left: [Some(Panel::Library), None],
+            right: [Some(Panel::AlbumGrid), None],
+            density: Density::Compact,
+        },
+    );
+    c.exec(g, Cmd::GridSize(0));
+    c.take_effects();
+}
+
+/// View › Album grid with two albums selected and the mouse over a third.
+fn grid_center(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::widgets::albumgrid::Place;
+    c.exec(g, Cmd::AlbumGrid);
+    c.take_effects();
+    grid_click(c, g, Place::Center, 1, Mods::NONE);
+    grid_click(c, g, Place::Center, 3, CTRL);
+    if let Some((x, y)) = grid_tile(c, Place::Center, 6) {
+        c.mouse_move(g, x, y, Mods::NONE);
+    }
+    c.take_effects();
+}
+
+/// The centre view as it opens (nothing selected).
+fn grid_center_plain(c: &mut Controller, g: &Gfx) {
+    c.exec(g, Cmd::AlbumGrid);
+    c.mouse_move(g, 640, 758, Mods::NONE);
+    c.take_effects();
+}
+
+/// Small tiles, sorted by year.
+fn grid_small_year(c: &mut Controller, g: &Gfx) {
+    c.exec(g, Cmd::AlbumGrid);
+    c.exec(g, Cmd::GridSize(0));
+    c.exec(g, Cmd::GridSort(2));
+    c.mouse_move(g, 640, 758, Mods::NONE);
+    c.take_effects();
+}
+
+/// The menu of a tile with Sort by open.
+fn grid_menu(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::widgets::albumgrid::Place;
+    c.exec(g, Cmd::AlbumGrid);
+    c.take_effects();
+    let Some((x, y)) = grid_tile(c, Place::Center, 2) else {
+        return;
+    };
+    right_click(c, g, x, y);
+    // "Sort by": the fifth item (Play, separator, Add, Send, Explorer, separator).
+    let item = c.menu.as_ref().and_then(|om| {
+        let level = om.stack.levels.first()?;
+        let k = level
+            .menu
+            .items
+            .iter()
+            .position(|i| matches!(i.action, lorem::ui::menu::Action::Submenu(_)))?;
+        level.layout.items.get(k).copied()
+    });
+    if let Some(r) = item {
+        c.mouse_move(g, r.x + r.w / 2, r.y + r.h / 2, Mods::NONE);
+        c.timer(g, lorem::app::controller::TIMER_MENU);
+    }
+    c.take_effects();
+}
+
+/// A library without tracks.
+fn grid_empty(c: &mut Controller, g: &Gfx) {
+    c.m.store = lorem::library::store::TrackStore::new();
+    // The library tree beside it empty too.
+    let view = c.u.tree.view();
+    c.set_tree_entries(view, &[]);
+    c.exec(g, Cmd::AlbumGrid);
+    c.take_effects();
+}
+
+/// The filter panel narrows the grid: a genre picked.
+fn grid_filtered(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::layout_c::{Density, Panel, Spec};
+    c.apply_custom_layout(
+        g,
+        Spec {
+            left: [Some(Panel::Filter), None],
+            right: [Some(Panel::Art), None],
+            density: Density::Detailed,
+        },
+    );
+    c.exec(g, Cmd::AlbumGrid);
+    c.take_effects();
+    filter_click(c, g, 0, "Jazz", Mods::NONE);
+    c.mouse_move(g, 640, 758, Mods::NONE);
+    c.take_effects();
+}
+
+/// The View menu with Album grid checked (Ctrl+G).
+fn grid_view_menu(c: &mut Controller, g: &Gfx) {
+    c.exec(g, Cmd::AlbumGrid);
+    c.take_effects();
+    let view = lorem::ui::widgets::menubar::index("View").unwrap_or(2);
+    c.open_menubar(g, view, false);
+    c.take_effects();
+}
+
+/// Turkish: the panel and the centre view side by side.
+fn grid_turkish(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::widgets::albumgrid::Place;
+    grid_panel_at(c, g, lorem::ui::layout_c::LEFT_DEFAULT);
+    c.exec(g, Cmd::AlbumGrid);
+    c.take_effects();
+    grid_click(c, g, Place::Center, 0, Mods::NONE);
+    c.mouse_move(g, 640, 758, Mods::NONE);
+    c.take_effects();
+}
+
 /// (file name, matrix entry it starts from, script).
 pub const SCRIPTS: &[(&str, &str, Script)] = &[
     (
@@ -673,6 +850,50 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
         "c-dark-script-filter-composer",
         "c-dark-playing",
         filter_composer,
+    ),
+    ("c-light-script-grid-panel", "c-light-playing", grid_panel),
+    ("c-dark-script-grid-panel", "c-dark-playing", grid_panel),
+    (
+        "c-light-script-grid-panel-180",
+        "c-light-playing",
+        grid_panel_narrow,
+    ),
+    (
+        "c-dark-script-grid-panel-wide",
+        "c-dark-playing",
+        grid_panel_wide,
+    ),
+    ("a-light-script-grid-center", "a-light-playing", grid_center),
+    ("a-dark-script-grid-center", "a-dark-playing", grid_center),
+    (
+        "b-light-script-grid-center",
+        "b-light-playing",
+        grid_center_plain,
+    ),
+    ("c-dark-script-grid-center", "c-dark-playing", grid_center),
+    (
+        "c-dark-script-grid-scale-1.5",
+        "c-dark-scale-1.5",
+        grid_center,
+    ),
+    ("c-light-script-grid-tr", "c-light-tr", grid_turkish),
+    ("a-light-script-grid-menu", "a-light-playing", grid_menu),
+    ("c-dark-script-grid-menu", "c-dark-playing", grid_menu),
+    ("c-light-script-grid-empty", "c-light-empty", grid_empty),
+    (
+        "a-light-script-grid-small-year",
+        "a-light-playing",
+        grid_small_year,
+    ),
+    (
+        "c-light-script-grid-filtered",
+        "c-light-playing",
+        grid_filtered,
+    ),
+    (
+        "a-light-script-grid-view-menu",
+        "a-light-playing",
+        grid_view_menu,
     ),
 ];
 
