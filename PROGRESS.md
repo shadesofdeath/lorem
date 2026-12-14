@@ -358,7 +358,7 @@
 - Tercihler › Eklentiler (yeni sayfa, Klavye kısayolları ile Gelişmiş arasında): tanıtım; özel komutlar / olay kancaları / eklenti süreçleri listesi (programı, menüleri ya da süreç durumu; altında "Hata: …" / "Uyarı: …" sorunları ve sürecin son sorunu); süreç durumları pencere açıkken saniyede bir yenileniyor; altta ayar dosyasının yolu (salt okunur, seçilebilir) ve Veri klasörünü aç.
 - Ekran görüntüleri (`docs/snapshots/faz-30/`, 8 adet, incelendi): Tercihler › Eklentiler light/dark/TR/1,5×, satır menüsü (light, TR dark), Çalma menüsü, ağaç menüsü. Yeni anlık görüntü bayrağı `--plugins`; altın görüntüler değişmedi.
 - Testler: 2022/2022 + 13 yoksayılan (birleştirmeden sonra); Faz 30'a ait yeni (25): `[plugins]` gidiş-dönüş ve anahtar anahtar denetim, yeniden uygulama, menülerde `show_in`/`&`/etkinlik, olay üretimi, istek eşlemesi ve yanıtlar, özel komut çalıştırma (satır, ağaç, Çalma menüsü, plan hatası), Eklentiler sayfası EN/TR ve sığma.
-- Elle doğrulama: canlı pencerede gerçek bir eklenti programı çalıştırılmadı (kural gereği kullanıcı programı başlatılmadı); pencere katmanı derleniyor ve gözden geçirildi, denetleyici/menü/Tercihler/snapshot katmanları testli.
+- Elle doğrulama: faz içinde canlı pencerede eklenti programı çalıştırılmadı (denetleyici/menü/Tercihler/snapshot katmanları testli); Faz 31'de sürüm derlemesinde kendi zararsız PowerShell betiklerimle bir özel komut, bir kanca ve bir eklenti süreci canlı denendi (ayrıntı Faz 31'de).
 - Açık TODO: yok
 
 ## Faz 28 — Toplu etiket düzenleyici penceresi — TAMAMLANDI
@@ -371,4 +371,19 @@
 - Ekran görüntüleri (`docs/snapshots/faz-28/`, 7 adet, incelendi): light, dark, hatalar, MusicBrainz (dark ve TR), TR, 1,5 ölçek.
 - Testler: 2040/2040 + 13 yoksayılan (birleştirmeden sonra); 18 yeni (işlem listesi, motor işlemlerine çeviri, önizleme satırları ve özet EN+TR, hata/not/MusicBrainz metinleri, anahtar varlığı, `[bulk_tags]` gidiş-dönüş, Uygula/Geri al/başarısız yazma, MockHttp ile arama → alma → eşleştirme → öneri, iki dilde yerleşim).
 - Yerelleştirme: 1506 anahtar (EN ve TR aynı; bütün birleştirmelerden sonra).
+- Açık TODO: yok
+
+## Faz 31 — Genel test ve yayın — TAMAMLANDI
+- Kapsam: kullanıcının 14 Aralık isteği: bütün işler bitince genel bir testten geçirip hataları düzeltmek, ardından herkese açık bir GitHub deposu (sade, İngilizce README) açıp sürümü yayınlamak.
+- Birleştirmeler: bütün ajan dalları main'de (son üçü: istatistik penceresi, eklentiler, toplu etiket düzenleyici); worktree'ler kaldırıldı, 25 `worktree-agent-*` dalı silinmedi.
+- Gerçek pencerede genel test (sürüm derlemesi, sessiz çıkış, geçici LOREM_HOME, çevrimdışı ayarlar, 46 gerçek FLAC): 12 pencere (Parametrik EQ, Ekolayzer, Tercihler, Sağlık merkezi, Dosyaları düzenle, Düzeni özelleştir, Mini oynatıcı, Dönüştür, Özellikler, Kütüphane araması, Dinleme istatistikleri, Toplu etiket düzenleyici) açılıp kapandı; sanatçı radyosu ve akıllı çalma listesi komutları çalıştı; çıkış kodu 0.
+- Uçtan uca dinleme geçmişi: `config.toml`'a yazılan klasör eklenip tarandı (46 parça, 8 ms); dinlemeler ve atlamalar istatistik penceresinde göründü, yeniden açılışta korundu; çıkışta yarım dinleme yazıldı.
+- Eklentiler canlı (kendi zararsız PowerShell betiklerimle): `track_started` kancası her parça başında doğru sanatçı ve başlıkla çalıştı; satır menüsünün sonundaki özel komut seçili parçanın yoluyla başladı; eklenti süreci `hello`'yu, olayları (`track_started`, `state`, `playlist_changed`, `library_updated`, `track_skipped`) ve kapanışta `bye`'ı aldı, düzgün çıktı; `get_state` ve `status` istekleri yanıtlandı (durum çubuğunda "logger: hello from plugin"), bilinmeyen istek hata yanıtı aldı.
+- Bulunan ve düzeltilen hata: `config.toml` `[library] folders` okunmuyordu (ayrıntı DECISIONS `[Faz 31]`); 3 yeni test.
+- Snapshot matrisi: 308 görüntü üretildi; yeni menüler ve pencereler incelendi; altın görüntüler değişmedi.
+- Ölçümler (son sürüm derlemesi, yazılım render, README §19): T0 7,2 MB (≤ 15), T1 11,5 (≤ 22), T2 16,5 (≤ 45); açılış sıcak 33 ms (≤ 150), soğuk 179 ms (≤ 400); çalarken CPU %0,10 (görünür ≤ 1, küçültülmüş ≤ 0,5).
+- Paketler (`cargo xtask package`, `dist/`, Inno Setup 0 uyarı): exe x64 14.171.648 bayt, x86 12.606.976, ARM64 11.983.360; zip'ler 6,0–6,6 MB, kurulumlar 6,4–7,0 MB; `SHA256SUMS.txt` doğrulandı, zip'ler sağlam.
+- Rakamlar: yayından önce 89 commit; `src/` altında ~202 bin, testler ve xtask'ta ~36,5 bin satır Rust; 2040 test, 0 hata, 13 bilinçli yoksayılan; clippy ve fmt temiz; yerelleştirme 1506 anahtar (EN ve TR aynı).
+- Yayın: GitHub'da herkese açık `shadesofdeath/lorem` deposu (İngilizce tanıtım `.github/README.md`'de, ekran görüntüleri `docs/screenshots/`'ta) ve `v0.1.0` sürümü (6 paket, `RELEASE_NOTES.md`, `SHA256SUMS.txt`); yalnız `main` gönderildi; gönderimden önce commit e-postası GitHub'ın noreply adresine yeniden yazıldı (ayrıntı DECISIONS).
+- Bu makinede hâlâ doğrulanamayanlar: kurulum programları çalıştırılmadı; gerçek ağ (AutoEQ indirmeleri, MusicBrainz eşleştirmesi, sanatçı radyosunun Last.fm önerileri ve önceki fazların servisleri) yalnız sahte HTTP yanıtlarıyla test edildi; gerçek ses çıkışı (kullanıcı isteğiyle hiç ses çalınmadı), gerçek bir DAC'ta DoP ve ARM64 exe'nin çalıştırılması denenmedi.
 - Açık TODO: yok

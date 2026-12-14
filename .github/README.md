@@ -14,7 +14,7 @@ Written in Rust on plain Win32 and Direct2D. Compact, plain and fast, with no we
 
 ## Why Lorem
 
-- **Native and light.** One executable of about 12 MB, nothing else to install. It opens in under 0.2 s and idles at about 7 MB of private memory with software rendering (GPU rendering adds the graphics driver's own memory).
+- **Native and light.** One executable of about 14 MB, nothing else to install. It opens in under 0.2 s and idles at about 7 MB of private memory with software rendering (GPU rendering adds the graphics driver's own memory).
 - **Built for big libraries.** A 150,000-track library stays smooth, from search and the library tree to scrolling a playlist.
 - **Plain by design.** No blur, shadows, gradients or animations. Square corners. Light and Dark themes follow Windows.
 - **Serious about sound.** Gapless playback, WASAPI exclusive (bit-perfect) output, ReplayGain, DSD over PCM and a parametric EQ with headphone profiles.
