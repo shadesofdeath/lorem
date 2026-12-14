@@ -111,7 +111,8 @@ fn read_entry(
         t.added = added;
         t
     };
-    if format::is_url(&e.location) {
+    // Streams and audio CD tracks (Faz 39) are what the playlist says.
+    if format::is_url(&e.location) || crate::cd::uri::is_cdda(&e.location) {
         return vec![stub()];
     }
     let path = Path::new(&e.location);
@@ -176,7 +177,7 @@ pub fn load_now(paths: &[PathBuf], mode: AddMode) -> Loaded {
             continue;
         }
         let text = p.to_string_lossy();
-        if format::is_url(&text) {
+        if format::is_url(&text) || crate::cd::uri::is_cdda(&text) {
             read_files(&mut files, added, &mut tracks, &mut errors);
             let e = Entry {
                 location: text.into_owned(),
@@ -225,7 +226,7 @@ fn read_files(
 pub fn refresh_now(paths: &[String]) -> Loaded {
     let tracks = paths
         .iter()
-        .filter(|p| !format::is_url(p))
+        .filter(|p| !format::is_url(p) && !crate::cd::uri::is_cdda(p))
         .flat_map(|p| cue::refresh(Path::new(p)))
         .collect();
     Loaded {
@@ -236,11 +237,14 @@ pub fn refresh_now(paths: &[String]) -> Loaded {
     }
 }
 
-/// Ids of `tracks` whose local file no longer exists (streams are never dead).
+/// Ids of `tracks` whose local file no longer exists (streams and audio CD
+/// tracks are never dead).
 pub fn dead_now(tracks: &[(u32, String)]) -> Vec<u32> {
     tracks
         .iter()
-        .filter(|(_, p)| !format::is_url(p) && !Path::new(p).exists())
+        .filter(|(_, p)| {
+            !format::is_url(p) && !crate::cd::uri::is_cdda(p) && !Path::new(p).exists()
+        })
         .map(|(id, _)| *id)
         .collect()
 }

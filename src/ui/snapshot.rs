@@ -86,6 +86,9 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
     if o.chapters {
         m.chapters = demo_chapters(&m);
     }
+    if o.cd {
+        demo_cd(&mut m, &mut u);
+    }
     u.prepare(&m);
     let (w, h) = o.size;
     let mut f = compute_frame(gfx, &m, &u, w, h);
@@ -113,6 +116,42 @@ pub fn build_state(gfx: &Gfx, o: &SnapshotOpts) -> (Model, UiState) {
         demo_lyrics(&m, &mut u, view);
     }
     (m, u)
+}
+
+/// `--cd` (Faz 39): drive `D:` holds the demo disc (a mock drive, named
+/// from the canned MusicBrainz answer), whose second track plays in the
+/// active "Audio CD" playlist.
+pub fn demo_cd(m: &mut Model, u: &mut UiState) {
+    use crate::app::model::NowPlaying;
+    u.cd_drives = vec!['D'];
+    let rip = crate::app::dialogs::rip::demo_model("setup");
+    let Some(session) = &rip.session else {
+        return;
+    };
+    let ids: Vec<u32> = session
+        .toc
+        .audio_tracks()
+        .map(|t| m.store.upsert(rip.meta.track_info(session, t.number)))
+        .collect();
+    let mut p = crate::playlist::model::Playlist::new(crate::t!("playlist.audio_cd"));
+    p.items = ids.clone();
+    p.focus = Some(1);
+    p.set_selected(1, true);
+    m.playlists.push(p);
+    m.active = m.playlists.len() - 1;
+    if m.status != PlayStatus::Stopped {
+        if let Some(info) = ids.get(1).and_then(|&id| m.store.get(id)).cloned() {
+            m.now = Some(NowPlaying {
+                playlist: Some(m.active),
+                item: Some(1),
+                track: ids[1],
+                duration_ms: info.duration_ms,
+                info,
+                position_ms: 6_400,
+                stream_title: None,
+            });
+        }
+    }
 }
 
 /// Chapter marks for the playing demo track (`--chapters`, Faz 24): six
@@ -629,6 +668,9 @@ fn render_dialog(
             "genre IS jazz AND rating GREATER",
             "year desc",
         ),
+        // Faz 39: the Rip audio CD window and the release chooser.
+        "rip" => crate::app::dialogs::rip::demo_snapshot(gfx, &u.t, u.scale, page),
+        "cd-release" => crate::app::dialogs::cd_release::demo_snapshot(gfx, &u.t, u.scale),
         "convert" => {
             // The demo playlist's first twelve tracks (the window's selection).
             let tracks: Vec<crate::library::track::TrackInfo> = m
@@ -2065,6 +2107,56 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-restore-nolibrary-150",
         "--theme dark --scale 1.5 --dialog restore:nolibrary",
+    ),
+    // Faz 39: audio CDs (a mock drive with the demo disc).
+    ("dialog-rip-light", "--theme light --dialog rip"),
+    ("dialog-rip-dark", "--theme dark --dialog rip"),
+    ("dialog-rip-tr-light", "--theme light --lang tr --dialog rip"),
+    ("dialog-rip-150", "--theme dark --scale 1.5 --dialog rip"),
+    ("dialog-rip-reading-light", "--theme light --dialog rip:reading"),
+    ("dialog-rip-failed-dark", "--theme dark --dialog rip:failed"),
+    ("dialog-rip-blank-light", "--theme light --dialog rip:blank"),
+    ("dialog-rip-running-light", "--theme light --dialog rip:running"),
+    ("dialog-rip-running-dark", "--theme dark --dialog rip:running"),
+    ("dialog-rip-done-dark", "--theme dark --dialog rip:done"),
+    (
+        "dialog-rip-done-tr-light",
+        "--theme light --lang tr --dialog rip:done",
+    ),
+    ("dialog-rip-errors-light", "--theme light --dialog rip:errors"),
+    (
+        "dialog-rip-errors-tr-dark",
+        "--theme dark --lang tr --dialog rip:errors",
+    ),
+    (
+        "dialog-rip-errors-150",
+        "--theme light --scale 1.5 --dialog rip:errors",
+    ),
+    ("dialog-cd-release-light", "--theme light --dialog cd-release"),
+    ("dialog-cd-release-dark", "--theme dark --dialog cd-release"),
+    (
+        "dialog-cd-release-tr-150",
+        "--theme light --lang tr --scale 1.5 --dialog cd-release",
+    ),
+    (
+        "a-light-cd-playlist",
+        "--layout a --theme light --state playing --cd",
+    ),
+    (
+        "b-dark-cd-playlist",
+        "--layout b --theme dark --state playing --cd",
+    ),
+    (
+        "a-light-menu-playback-cd",
+        "--layout a --theme light --state playing --cd --menu menubar:Playback",
+    ),
+    (
+        "a-dark-menu-library-cd-tr",
+        "--layout a --theme dark --lang tr --cd --menu menubar:Library",
+    ),
+    (
+        "a-light-menu-playback-nocd",
+        "--layout a --theme light --state playing --menu menubar:Playback",
     ),
     // Faz 12: radio browser.
     ("dialog-radio-light", "--theme light --dialog radio"),

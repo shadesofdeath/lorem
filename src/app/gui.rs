@@ -46,6 +46,7 @@ use super::player::Player;
 use super::presence::Presence;
 use super::radio::{RadioEvent, RadioService, APP_RADIO};
 use super::rgscan::{RgEvent, RgScan, ScanFile, APP_RGSCAN};
+use super::ripper::APP_CD;
 use super::scrobbler::APP_SCROBBLE;
 use super::shell_media::{ShellMedia, APP_SMTC};
 use super::tagger::{TagEvent, Tagger, APP_TAGS};
@@ -80,6 +81,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 mod backup;
+mod cd;
 mod desktop;
 mod language;
 mod plugins;
@@ -115,6 +117,8 @@ enum DialogResult {
     LibraryFolder(PathBuf),
     /// Convert › Browse…: the output folder.
     ConvertFolder(PathBuf),
+    /// Rip audio CD › Browse… (Faz 39): the destination folder.
+    RipFolder(PathBuf),
     /// Organize files › Browse…: the destination folder.
     OrganizeFolder(PathBuf),
     /// Parametric EQ › Import…: the file's name and its bytes, or why it could
@@ -442,6 +446,8 @@ pub struct Gui {
     integrations: scrobble::Integrations,
     /// Preferences OK / Apply and the `config.toml` watch (§17).
     prefs_glue: prefs_glue::PrefsGlue,
+    /// Audio CDs: drives, disc reads, the Rip window (Faz 39).
+    cd: cd::CdGlue,
     /// Custom commands, hooks and plugin processes (Faz 30).
     plugins: plugins::Plugins,
     /// The VST3 plugin host (Faz 38; normal runs only) and the generic
@@ -512,6 +518,9 @@ enum DialogKind {
     AboutLicenses,
     /// A VST3 plugin's generic parameter window (Faz 38).
     Vst3Params,
+    /// Rip audio CD (Faz 39) and its release chooser.
+    Rip,
+    CdRelease,
 }
 
 impl Gui {
@@ -542,7 +551,7 @@ impl Gui {
             .now
             .as_ref()
             .filter(|_| self.ctl.u.waveform_seekbar && m.status != PlayStatus::Stopped)
-            .filter(|n| !n.info.is_stream() && !n.info.path.is_empty())
+            .filter(|n| !n.info.is_stream() && !n.info.is_cdda() && !n.info.path.is_empty())
             .map(|n| (n.track, n.info.path.clone(), n.info.start_ms, n.info.end_ms));
         if want == self.wave_want {
             return;
@@ -1700,6 +1709,12 @@ impl Gui {
         if let Some(w) = self.convert_dlg.as_mut() {
             w.retheme(&env);
         }
+        if let Some(w) = self.cd.rip.as_mut() {
+            w.retheme(&env);
+        }
+        if let Some(w) = self.cd.chooser.as_mut() {
+            w.retheme(&env);
+        }
         if let Some(w) = self.health_dlg.as_mut() {
             w.retheme(&env);
         }
@@ -2176,6 +2191,8 @@ impl Gui {
             }
             Cmd::Properties => self.open_properties(),
             Cmd::Convert => self.open_convert(),
+            Cmd::PlayCd(i) => self.play_cd(i),
+            Cmd::RipCd(i) => self.rip_cd(i),
             Cmd::HealthCenter => self.open_health(),
             Cmd::AnalyzeBpmKey => self.start_bpm_scan(),
             Cmd::ListeningStats => self.open_stats(),
@@ -2530,7 +2547,7 @@ impl Gui {
             .ctl
             .tag_selection()
             .iter()
-            .filter(|t| !t.is_stream())
+            .filter(|t| !t.is_stream() && !t.is_cdda())
             .map(|t| (**t).clone())
             .collect();
         if tracks.is_empty() {
@@ -2773,6 +2790,7 @@ impl Gui {
                         w.set_folder(&dir);
                     }
                 }
+                DialogResult::RipFolder(dir) => self.rip_folder(&dir),
                 DialogResult::OrganizeFolder(dir) => {
                     if let Some(w) = self.organize_dlg.as_mut() {
                         w.set_folder(&dir);
@@ -3973,6 +3991,10 @@ impl Gui {
             Some(DialogKind::Layout)
         } else if self.convert_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Convert)
+        } else if self.cd.rip.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Rip)
+        } else if self.cd.chooser.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::CdRelease)
         } else if self.health_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Health)
         } else if self.analysis_dlg.as_ref().is_some_and(|w| w.win() == id) {
@@ -4146,6 +4168,9 @@ impl Gui {
                 DialogKind::Layout => self.layout_dlg = None,
                 // Dropping the window stops a running conversion.
                 DialogKind::Convert => self.convert_dlg = None,
+                // Dropping the window stops a running rip.
+                DialogKind::Rip => self.cd.rip = None,
+                DialogKind::CdRelease => self.cd.chooser = None,
                 // Dropping the window stops a running file check.
                 DialogKind::Health => self.health_dlg = None,
                 // Closing the results discards them and stops the analysis.
@@ -4248,6 +4273,16 @@ impl Gui {
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Convert => self
                 .convert_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Rip => self
+                .cd
+                .rip
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::CdRelease => self
+                .cd
+                .chooser
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Health => self
@@ -4417,6 +4452,10 @@ impl Gui {
                     ))
                 }));
             }
+            a @ (Action::RipBrowse
+            | Action::RipStart(_)
+            | Action::CdReleases
+            | Action::CdRelease { .. }) => self.cd_action(from, a),
             Action::ConvertSettings(settings) => {
                 self.ctl.converter = settings;
                 self.save_state();
@@ -5116,6 +5155,10 @@ impl Gui {
                 }
                 Some(0)
             }
+            Event::App { msg: APP_CD, .. } => {
+                self.cd_events();
+                Some(0)
+            }
             Event::App {
                 msg: APP_CONVERT, ..
             } => {
@@ -5357,6 +5400,10 @@ impl Gui {
                 }
                 None
             }
+            Event::VolumeChange(change) => {
+                self.cd_volume_change(change);
+                None
+            }
             Event::SettingChange(s) => {
                 if s == "ImmersiveColorSet" || s.is_empty() {
                     self.apply_theme();
@@ -5395,6 +5442,8 @@ impl Gui {
                     self.column_dlg.as_ref().map(|w| w.win()),
                     self.layout_dlg.as_ref().map(|w| w.win()),
                     self.convert_dlg.as_ref().map(|w| w.win()),
+                    self.cd.windows()[1],
+                    self.cd.windows()[0],
                     self.peq_dlg.as_ref().map(|w| w.win()),
                     self.dsp_dlg.as_ref().map(|w| w.win()),
                     self.vinyl_dlg.as_ref().map(|w| w.win()),
@@ -5554,6 +5603,9 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
             }
         })
     };
+    // Audio CD drives (Faz 39): opened only when a disc is played or ripped.
+    let cd_access = Arc::new(cd::access());
+    cd_access.set_offsets(settings.cd.offsets());
     if !args.fixture_demo {
         // ASIO drivers parent their dialogs to the main window (Faz 34).
         crate::audio::asio::set_owner(main.raw());
@@ -5561,6 +5613,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
             Ok(mut e) => {
                 use crate::audio::engine::Backend;
                 e.set_dsd_output(super::controller::dsd_output(settings.output.dsd_output));
+                e.set_cd_access(Arc::clone(&cd_access));
                 ctl.player = Player::new(Some(Box::new(e)));
             }
             Err(e) => log_error!("audio engine: {e}"),
@@ -5682,8 +5735,10 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         plugins: Default::default(),
         vst3: None,
         vst3_params: None,
+        cd: cd::CdGlue::new(cd_access, Some(main.poster())),
     };
     gui.ctl.lyrics_enabled = true;
+    gui.refresh_cd_drives();
     // VST3 plugins (Faz 38): normal runs only; nothing is loaded at start-up.
     if saving {
         gui.start_vst3(paths.data.join("vst3"));

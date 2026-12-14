@@ -348,6 +348,13 @@ fn playback(e: &MenuEnv) -> Menu {
             ]),
         ),
         Item::sub(tx("menu.playback.ab_loop"), ab_menu(e)),
+        // Faz 39: last, so the items above keep their places.
+        Item::sep(),
+        cd_item(
+            e,
+            ("menu.playback.play_cd", "menu.playback.play_cd_menu"),
+            Cmd::PlayCd,
+        ),
     ])
 }
 
@@ -615,7 +622,36 @@ fn library(e: &MenuEnv) -> Menu {
         Item::sub(tx("menu.replaygain.title"), rg_menu(e, sel)),
         Item::sub(tx("menu.tagging.title"), tagging_menu(e, sel)),
         Item::sub(tx("menu.lyrics.title"), lyrics_menu(e, sel || playing)),
+        // Faz 39: last, so the items above keep their places.
+        Item::sep(),
+        cd_item(
+            e,
+            ("menu.library.rip_cd", "menu.library.rip_cd_menu"),
+            Cmd::RipCd,
+        ),
     ])
+}
+
+/// Playback › Play audio CD and Library › Rip audio CD… (Faz 39): one item
+/// naming the drive (`keys.0`, with `{drive}`), a submenu of drives when there
+/// are several and a disabled item without a drive (both `keys.1`).
+fn cd_item(e: &MenuEnv, keys: (&'static str, &'static str), cmd: fn(u8) -> Cmd) -> Item {
+    match e.u.cd_drives.as_slice() {
+        [] => e.item(tx(keys.1), cmd(0)).enabled(false),
+        [one] => {
+            let label = crate::i18n::format(tx(keys.0), &[("drive", &format!("{one}:"))]);
+            e.item(&label, cmd(0))
+        }
+        many => Item::sub(
+            tx(keys.1),
+            Menu::new(
+                many.iter()
+                    .enumerate()
+                    .map(|(i, d)| e.item(&format!("&{d}:"), cmd(i as u8)))
+                    .collect(),
+            ),
+        ),
+    }
 }
 
 /// Library › Smart playlists (Faz 24): each item adds its autoplaylist.
@@ -1238,6 +1274,76 @@ mod tests {
         for cmd in [Cmd::AbSetA, Cmd::AbSetB, Cmd::AbClear] {
             assert_eq!(state(&ab, cmd), (false, false), "{cmd:?} while stopped");
         }
+    }
+
+    /// Playback › Play audio CD and Library › Rip audio CD… (Faz 39):
+    /// disabled without a drive, naming the only one, a submenu for several.
+    #[test]
+    fn cd_items_follow_the_drives() {
+        let m = Model::demo(PlayStatus::Stopped);
+        let keys = KeyMap::defaults();
+        let find = |menu: &Menu, cmd: fn(u8) -> Cmd| -> Item {
+            menu.items
+                .iter()
+                .find(|i| match &i.action {
+                    Action::Cmd(c) => *c == cmd(0),
+                    Action::Submenu(sub) => sub
+                        .items
+                        .first()
+                        .is_some_and(|f| f.action == Action::Cmd(cmd(0))),
+                    _ => false,
+                })
+                .cloned()
+                .expect("cd item")
+        };
+        let menus = |drives: &[char], lang: Lang| {
+            let mut u = UiState::new(ThemeMode::Light, SystemTheme::default());
+            u.cd_drives = drives.to_vec();
+            let e = MenuEnv {
+                m: &m,
+                u: &u,
+                keys: &keys,
+                always_on_top: false,
+                exclusive: false,
+                crossfeed: false,
+                devices: &[],
+                device: None,
+                asio: &[],
+                asio_device: None,
+                can_undo: false,
+                can_redo: false,
+                lyrics_visible: false,
+                sleep_left_ms: None,
+                quick_tags: &[],
+            };
+            in_lang(lang, || {
+                let playback = menubar(3, &e);
+                let library = menubar(4, &e);
+                for (name, menu) in [("playback", &playback), ("library", &library)] {
+                    check_unique(menu, lang, name);
+                }
+                (find(&playback, Cmd::PlayCd), find(&library, Cmd::RipCd))
+            })
+        };
+        let (play, rip) = menus(&[], Lang::En);
+        assert_eq!(play.label, "Pla&y audio CD");
+        assert!(!play.enabled && !rip.enabled);
+        assert_eq!(rip.label, "R&ip audio CD\u{2026}");
+        let (play, rip) = menus(&['D'], Lang::En);
+        assert_eq!(play.label, "Pla&y audio CD (D:)");
+        assert!(play.enabled && rip.enabled);
+        assert_eq!(rip.action, Action::Cmd(Cmd::RipCd(0)));
+        let (play, _) = menus(&['D'], Lang::Tr);
+        assert_eq!(play.label, "Ses &CD'si \u{00E7}al (D:)");
+        let (play, rip) = menus(&['D', 'F'], Lang::En);
+        let Action::Submenu(sub) = &play.action else {
+            panic!("drive submenu");
+        };
+        let labels: Vec<&str> = sub.items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["&D:", "&F:"]);
+        assert_eq!(sub.items[1].action, Action::Cmd(Cmd::PlayCd(1)));
+        assert!(matches!(rip.action, Action::Submenu(_)));
+        menus(&['D', 'F'], Lang::Tr);
     }
 
     /// The menus as the tests see them: everything enabled or not, a device

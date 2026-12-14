@@ -317,6 +317,9 @@ struct Shared {
     pending: Arc<Pending>,
     /// Opens radio streams; WinHTTP unless [`Engine::set_stream_opener`] chose another.
     opener: Mutex<Option<Arc<dyn StreamOpener>>>,
+    /// Audio CD drives (Faz 39): `cdda://` tracks play only when set
+    /// ([`Engine::set_cd_access`]).
+    cd: Mutex<Option<Arc<crate::cd::access::CdAccess>>>,
     /// [`DsdOutput::Dop`] chosen (set by the decode thread, in command order).
     dsd_dop: AtomicBool,
     /// The configured output tries exclusive mode (DoP needs it).
@@ -571,6 +574,7 @@ impl Engine {
             notify,
             pending: Arc::default(),
             opener: Mutex::new(None),
+            cd: Mutex::new(None),
             dsd_dop: AtomicBool::new(false),
             exclusive_kind: AtomicBool::new(kind.is_exclusive()),
             fixed_layout: AtomicBool::new(kind.fixed_layout()),
@@ -635,6 +639,11 @@ impl Engine {
     /// WinHTTP).
     pub fn set_stream_opener(&mut self, opener: Arc<dyn StreamOpener>) {
         *lock(&self.shared.opener) = Some(opener);
+    }
+
+    /// Plays `cdda://` tracks from `access`'s drives (Faz 39; a mock in tests).
+    pub fn set_cd_access(&mut self, access: Arc<crate::cd::access::CdAccess>) {
+        *lock(&self.shared.cd) = Some(access);
     }
 }
 
@@ -766,6 +775,9 @@ fn open_source(
             dsd: None,
         });
     }
+    if let Some(p) = src.path.to_str().filter(|p| crate::cd::uri::is_cdda(p)) {
+        return open_cd(shared, p, start_ms);
+    }
     let dsd = dop::probe(&src.path).map(|p| shared.dsd_plan(p));
     let mut dec: Box<dyn Decoder> = match dsd {
         Some(plan) if plan.dop => Box::new(DopDecoder::open(&src.path)?),
@@ -773,6 +785,26 @@ fn open_source(
     };
     let frame = if start_ms > 0 { dec.seek(start_ms)? } else { 0 };
     Ok(Prepared { dec, frame, dsd })
+}
+
+/// An audio CD track (Faz 39): read ahead on a thread of its own; a wait for
+/// the drive gives up when a command is pending.
+fn open_cd(shared: &Shared, location: &str, start_ms: u64) -> Result<Prepared, DecodeError> {
+    let access = lock(&shared.cd)
+        .clone()
+        .ok_or_else(|| DecodeError::new(crate::t!("cd.error.unavailable")))?;
+    let uri = crate::cd::uri::parse(location)
+        .ok_or_else(|| DecodeError::new(crate::t!("cd.error.location")))?;
+    let mut dec = access
+        .open_track(&uri)
+        .map_err(|e| DecodeError::new(e.to_string()))?;
+    dec.set_cancel(while_idle(&shared.pending));
+    let frame = if start_ms > 0 { dec.seek(start_ms)? } else { 0 };
+    Ok(Prepared {
+        dec: Box::new(dec),
+        frame,
+        dsd: None,
+    })
 }
 
 fn prefetch_main(jobs: Receiver<Job>, back: Sender<Cmd>, shared: Arc<Shared>) {

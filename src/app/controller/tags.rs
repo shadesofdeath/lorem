@@ -11,10 +11,10 @@ use std::sync::Arc;
 /// English; the message shown is in the interface language (`tags.queued`).
 pub const QUEUED: &str = "Tag update queued (file in use)";
 
-/// Tracks whose tags live in their own file: not streams and not regions of a
-/// CUE image (whose metadata comes from the cue sheet).
+/// Tracks whose tags live in their own file: not streams, not audio CD tracks
+/// and not regions of a CUE image (whose metadata comes from the cue sheet).
 pub fn taggable(t: &TrackInfo) -> bool {
-    !t.is_stream() && t.subsong == 0 && t.start_ms == 0 && t.end_ms.is_none()
+    !t.is_stream() && !t.is_cdda() && t.subsong == 0 && t.start_ms == 0 && t.end_ms.is_none()
 }
 
 /// `Cannot write tags: <file> (<reason>)`, with the number of other failures

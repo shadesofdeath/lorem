@@ -31,6 +31,7 @@ use crate::ui::theme::ThemeMode;
 use crate::ui::widgets::{listview, menubar, props};
 
 mod artist_radio;
+mod cd;
 mod chapters;
 mod edit;
 mod external;

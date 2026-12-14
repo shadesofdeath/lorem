@@ -51,6 +51,9 @@ pub struct SnapshotOpts {
     /// `--external-tags`: the first demo track has tags stored in the
     /// library (Faz 47).
     pub external_tags: bool,
+    /// `--cd`: a CD drive (`D:`) with the demo disc, which plays in the
+    /// "Audio CD" playlist (Faz 39).
+    pub cd: bool,
     /// `--custom lt,lb,rt,rb[,density]`: the custom layout's panels by place
     /// (`-` for none; Faz 32's visualization snapshots).
     pub custom: Option<crate::ui::layout_c::Spec>,
@@ -87,6 +90,7 @@ impl Default for SnapshotOpts {
             plugins: false,
             quick_tags: false,
             external_tags: false,
+            cd: false,
             custom: None,
         }
     }
@@ -329,6 +333,9 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Args {
             }
             "--plugins" => {
                 snap.get_or_insert_with(SnapshotOpts::default).plugins = true;
+            }
+            "--cd" => {
+                snap.get_or_insert_with(SnapshotOpts::default).cd = true;
             }
             "--alt" => {
                 snap.get_or_insert_with(SnapshotOpts::default).alt = true;

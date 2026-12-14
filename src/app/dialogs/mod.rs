@@ -18,6 +18,7 @@ pub mod about;
 pub mod analysis;
 pub mod autoplaylist;
 pub mod bulk_tags;
+pub mod cd_release;
 pub mod column;
 pub mod convert;
 pub mod dsp_manager;
@@ -41,6 +42,7 @@ pub mod properties;
 pub mod radio;
 pub mod restoration;
 pub mod restore;
+pub mod rip;
 pub mod search;
 pub mod speed;
 pub mod stats;
@@ -90,6 +92,21 @@ pub enum Action {
     ConvertSettings(crate::transcode::convert::Settings),
     /// Convert › Open folder: show the output folder in Explorer.
     OpenFolder(std::path::PathBuf),
+    /// Rip audio CD › Browse… (Faz 39): the folder picker for
+    /// `RipDialog::set_folder`.
+    RipBrowse,
+    /// Rip audio CD › Rip: keep the choices in `[cd]`, then
+    /// `RipDialog::begin`.
+    RipStart(Box<rip::RipChoices>),
+    /// Rip audio CD › Other release…: the release chooser.
+    CdReleases,
+    /// Choose a release › Use release: release `index` names the disc in
+    /// `letter` (read for `purpose`).
+    CdRelease {
+        purpose: crate::app::ripper::Purpose,
+        letter: char,
+        index: usize,
+    },
     /// Organize files › Browse…: the folder picker for
     /// `OrganizeDialog::set_folder` (Faz 22).
     OrganizeBrowse,

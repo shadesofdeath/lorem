@@ -143,6 +143,8 @@ impl Gui {
                         a.set_cache_limit(u64::from(self.settings.art.cache_mb) * 1024 * 1024);
                     }
                 }
+                // The read offsets of the CD drives (Faz 39).
+                Reapply::Cd => self.cd_settings_changed(),
                 Reapply::Scrobbler => self.integrations_reloaded(),
                 Reapply::Discord => {
                     if let Some(p) = &mut self.presence {

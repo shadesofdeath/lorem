@@ -1126,7 +1126,7 @@ impl Controller {
             .filter(|&f| p.is_selected(f))
             .or_else(|| p.first_selected())?;
         let t = self.m.store.get(*p.items.get(i)?)?;
-        (!t.is_stream()).then(|| std::path::PathBuf::from(&t.path))
+        (!t.is_stream() && !t.is_cdda()).then(|| std::path::PathBuf::from(&t.path))
     }
 
     /// Exports playlist `id` (File › Save playlist…, tab › Save as…): M3U8 or M3U

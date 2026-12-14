@@ -154,6 +154,9 @@ pub struct UiState {
     pub vis: crate::ui::vis::VisState,
     /// The album grid panel and centre view (Faz 35).
     pub grid: super::widgets::albumgrid::AlbumGrid,
+    /// The CD drives' letters (Faz 39): Playback › Play audio CD and Library ›
+    /// Rip audio CD….
+    pub cd_drives: Vec<char>,
 }
 
 /// Cover thumbnails kept for layout B group headers.
@@ -213,6 +216,7 @@ impl UiState {
             filter: Default::default(),
             vis: crate::ui::vis::VisState::default(),
             grid: super::widgets::albumgrid::AlbumGrid::new(),
+            cd_drives: Vec::new(),
         }
     }
 

@@ -69,6 +69,12 @@ impl TrackInfo {
             || lower(8).as_deref() == Some(b"https://".as_slice())
     }
 
+    /// An audio CD track (`cdda://D:/3`, Faz 39): played from the drive, never a
+    /// file on disk.
+    pub fn is_cdda(&self) -> bool {
+        crate::cd::uri::is_cdda(&self.path)
+    }
+
     /// `path#subsong` — key of the stats table.
     pub fn key(&self) -> String {
         format!("{}#{}", self.path, self.subsong)
