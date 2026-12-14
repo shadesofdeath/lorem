@@ -2,6 +2,7 @@
 
 pub mod db;
 pub mod facets;
+pub mod musickey;
 pub mod naming;
 pub mod organize;
 pub mod query;

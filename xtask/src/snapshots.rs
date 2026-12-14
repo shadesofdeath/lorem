@@ -160,6 +160,41 @@ fn more_columns(c: &mut Controller, g: &Gfx) {
     c.mouse_move(g, 700, 700, Mods::NONE);
 }
 
+/// Faz 44: the demo tracks with tempo and key, BPM and Key columns shown.
+fn bpm_key_columns(c: &mut Controller, g: &Gfx) {
+    use lorem::ui::widgets::listview::Col;
+    const BPMS: [f32; 6] = [128.0, 92.4, 174.0, 120.0, 86.1, 140.0];
+    const KEYS: [&str; 6] = ["Am", "C", "F#m", "Eb", "", "G"];
+    let ids: Vec<u32> =
+        c.m.active_playlist()
+            .map(|p| p.items.clone())
+            .unwrap_or_default();
+    for (i, id) in ids.into_iter().enumerate() {
+        let Some(t) = c.m.store.get(id) else {
+            continue;
+        };
+        let mut t = lorem::library::track::TrackInfo::clone(t);
+        if i % 7 != 6 {
+            t.bpm = Some(BPMS[i % 6]);
+            t.key = KEYS[(i + i / 6) % 6].into();
+        }
+        c.m.store.upsert(t);
+    }
+    c.u.invalidate_lists();
+    for col in [Col::Bpm, Col::Key] {
+        if let Some(k) = Col::OPTIONAL.iter().position(|&o| o == col) {
+            c.exec(g, Cmd::ToggleColumn(k as u8));
+        }
+    }
+    c.mouse_move(g, 700, 700, Mods::NONE);
+}
+
+/// Faz 44: the header menu with BPM and Key checked.
+fn bpm_key_header_menu(c: &mut Controller, g: &Gfx) {
+    bpm_key_columns(c, g);
+    right_click(c, g, 500, 88);
+}
+
 /// Phase 5: the header menu after showing Date (checked).
 fn header_menu(c: &mut Controller, g: &Gfx) {
     use lorem::ui::widgets::listview::Col;
@@ -550,6 +585,24 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
     ("a-light-script-columns", "a-light-playing", more_columns),
     ("a-dark-script-columns", "a-dark-playing", more_columns),
     ("a-light-script-header-menu", "a-light-playing", header_menu),
+    // Faz 44: the BPM and Key columns.
+    ("faz44-columns-light", "a-light-playing", bpm_key_columns),
+    ("faz44-columns-dark", "a-dark-playing", bpm_key_columns),
+    (
+        "faz44-columns-tr-dark",
+        "faz44-base-tr-dark",
+        bpm_key_columns,
+    ),
+    (
+        "faz44-columns-scale-1.5-light",
+        "faz44-base-scale-1.5-light",
+        bpm_key_columns,
+    ),
+    (
+        "faz44-columns-header-menu-light",
+        "a-light-playing",
+        bpm_key_header_menu,
+    ),
     (
         "a-light-script-custom-column",
         "a-light-playing",

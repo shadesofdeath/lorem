@@ -335,6 +335,8 @@ pub struct DisplaySettings {
     pub tree_view: TreeView,
     /// Visualization panels' redraws per second (Faz 32).
     pub vis_refresh_hz: VisRefresh,
+    /// Notation of musical keys (Faz 44).
+    pub key_notation: KeyNotation,
 }
 
 impl Default for DisplaySettings {
@@ -346,6 +348,7 @@ impl Default for DisplaySettings {
             lyrics_align: LyricsAlign::Left,
             tree_view: TreeView::ArtistAlbum,
             vis_refresh_hz: VisRefresh::Hz30,
+            key_notation: KeyNotation::Standard,
         }
     }
 }
@@ -572,6 +575,19 @@ impl DspSettings {
     /// any of them as "equalizer is on" (§8.1).
     pub fn shapes_sound(&self) -> bool {
         self.eq_enabled || !self.peq().is_flat() || self.crossfeed_enabled
+    }
+}
+
+config_enum! {
+    /// `display.key_notation` (Faz 44): how musical keys are shown and written.
+    pub enum KeyNotation {
+        /// `A minor` (tags: `Am`).
+        #[default]
+        Standard = "standard",
+        /// `8A`.
+        Camelot = "camelot",
+        /// `1m`.
+        OpenKey = "openkey",
     }
 }
 
@@ -1486,9 +1502,9 @@ client_id = ""
         assert_eq!(r.needs_write, !BEYOND_README.is_empty());
     }
 
-    /// Keys added after README §17.1 by the user-requested phases (Faz 19–34):
+    /// Keys added after README §17.1 by the user-requested phases (Faz 19–44):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 12] = [
+    const BEYOND_README: [(&str, &str); 13] = [
         ("buffer_ms = 100\n", "dsd_output = \"pcm\"\n"),
         // Faz 34: ASIO output channels.
         ("dsd_output = \"pcm\"\n", "asio_channel_offset = 0\n"),
@@ -1511,6 +1527,8 @@ client_id = ""
             "tree_view = \"artist_album\"   # artist_album | genre_artist_album | year_album | folder\n",
             "vis_refresh_hz = 30\n",
         ),
+        // Faz 44: the notation of musical keys.
+        ("vis_refresh_hz = 30\n", "key_notation = \"standard\"\n"),
     ];
 
     /// The README schema with the later keys in place.
@@ -1521,6 +1539,31 @@ client_id = ""
             s = s.replacen(after, &format!("{after}{line}"), 1);
         }
         s
+    }
+
+    /// Faz 44: `display.key_notation` takes `standard`, `camelot` or `openkey`.
+    #[test]
+    fn key_notation_is_read_and_checked() {
+        let r = from_text("[display]\nkey_notation = \"camelot\"\n");
+        assert_eq!(r.settings.display.key_notation, KeyNotation::Camelot);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let r = from_text("[display]\nkey_notation = \"openkey\"\n");
+        assert_eq!(r.settings.display.key_notation, KeyNotation::OpenKey);
+        for bad in ["\"open key\"", "\"wheel\"", "1", "true"] {
+            let r = from_text(&format!("[display]\nkey_notation = {bad}\n"));
+            assert_eq!(
+                r.settings.display.key_notation,
+                KeyNotation::Standard,
+                "{bad}"
+            );
+            assert!(
+                texts(&r).iter().any(|w| w.contains("display.key_notation")),
+                "{bad}: {:?}",
+                texts(&r)
+            );
+        }
+        let text = toml::to_string(&Settings::default()).expect("serialize");
+        assert!(text.contains("key_notation = \"standard\""), "{text}");
     }
 
     /// Faz 32: `display.vis_refresh_hz` takes 30 or 60; anything else is an
@@ -1760,6 +1803,7 @@ client_id = ""
                 lyrics_align: LyricsAlign::Center,
                 tree_view: TreeView::GenreArtistAlbum,
                 vis_refresh_hz: VisRefresh::Hz60,
+                key_notation: KeyNotation::Camelot,
             },
             playback: PlaybackSettings {
                 order: PlaybackOrder::RepeatTrack,

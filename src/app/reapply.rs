@@ -42,6 +42,8 @@ pub enum Reapply {
     TreeView,
     /// `display.vis_refresh_hz`: the visualization panels' timer (Faz 32).
     VisRefresh,
+    /// `display.key_notation`: musical keys are shown in the new notation (Faz 44).
+    KeyNotation,
     /// `playback.order`.
     Order,
     /// `playback.volume_db`.
@@ -106,6 +108,7 @@ pub fn reapply(old: &Settings, new: &Settings) -> Vec<Reapply> {
         ),
         (d.tree_view != e.tree_view, Reapply::TreeView),
         (d.vis_refresh_hz != e.vis_refresh_hz, Reapply::VisRefresh),
+        (d.key_notation != e.key_notation, Reapply::KeyNotation),
         (p.order != q.order, Reapply::Order),
         (p.volume_db != q.volume_db, Reapply::Volume),
         (p.speed != q.speed, Reapply::Speed),
@@ -207,8 +210,8 @@ mod tests {
     use super::*;
     use crate::audio::dsp::peq::{Band, BandKind};
     use crate::config::settings::{
-        Language, Layout, LyricsAlign, LyricsFont, PlaybackOrder, Render, ReplayGainMode, Theme,
-        TreeView, VisRefresh,
+        KeyNotation, Language, Layout, LyricsAlign, LyricsFont, PlaybackOrder, Render,
+        ReplayGainMode, Theme, TreeView, VisRefresh,
     };
     use crate::config::state::{LogLevel, ResumeStatus};
 
@@ -281,6 +284,11 @@ mod tests {
             "display.vis_refresh_hz",
             |s| s.display.vis_refresh_hz = VisRefresh::Hz60,
             &[Reapply::VisRefresh],
+        ),
+        (
+            "display.key_notation",
+            |s| s.display.key_notation = KeyNotation::Camelot,
+            &[Reapply::KeyNotation],
         ),
         (
             "playback.order",

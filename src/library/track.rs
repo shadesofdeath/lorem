@@ -16,6 +16,11 @@ pub struct TrackInfo {
     /// version 5 on).
     pub composer: String,
     pub comment: String,
+    /// Tempo from the `BPM` tag (Faz 44); the analysis gives 0.1 BPM steps.
+    pub bpm: Option<f32>,
+    /// Musical key (`INITIALKEY` / `TKEY`, Faz 44): the standard short form (`Am`)
+    /// of a value that is a key, else the tag's text.
+    pub key: String,
     pub track_no: u32,
     pub track_total: u32,
     pub disc_no: u32,
@@ -159,8 +164,23 @@ impl TrackInfo {
             "rating" => n(self.rating as u32),
             "playcount" => Some(self.play_count.to_string()),
             "skipcount" => Some(self.skip_count.to_string()),
+            // Faz 44: rounded unless asked otherwise; keys in the chosen notation.
+            "bpm" => self
+                .bpm
+                .map(|b| crate::audio::bpmkey::format_bpm(f64::from(b))),
+            "bpm_exact" => self
+                .bpm
+                .map(|b| crate::audio::bpmkey::format_bpm_exact(f64::from(b))),
+            "key" | "initialkey" => s(&self.key).map(|k| crate::library::musickey::shown(&k)),
+            "key_camelot" => crate::library::musickey::Key::parse(&self.key).map(|k| k.camelot()),
+            "key_openkey" => crate::library::musickey::Key::parse(&self.key).map(|k| k.open_key()),
             _ => None,
         }
+    }
+
+    /// The tempo as shown (whole BPM), for comparisons.
+    pub fn bpm_shown(&self) -> Option<i64> {
+        self.bpm.map(|b| f64::from(b).round() as i64)
     }
 }
 
@@ -195,6 +215,8 @@ pub enum FieldId {
     Rating,
     PlayCount,
     SkipCount,
+    Bpm,
+    Key,
     /// Any other name, compared through [`TrackInfo::field`] itself.
     Other(String),
 }
@@ -227,6 +249,8 @@ impl FieldId {
             "rating" => FieldId::Rating,
             "playcount" => FieldId::PlayCount,
             "skipcount" => FieldId::SkipCount,
+            "bpm" => FieldId::Bpm,
+            "key" | "initialkey" => FieldId::Key,
             other => FieldId::Other(other.to_string()),
         }
     }
@@ -260,6 +284,8 @@ impl FieldId {
             FieldId::Rating => a.rating == b.rating,
             FieldId::PlayCount => a.play_count == b.play_count,
             FieldId::SkipCount => a.skip_count == b.skip_count,
+            FieldId::Bpm => a.bpm_shown() == b.bpm_shown(),
+            FieldId::Key => a.key == b.key,
             FieldId::Other(name) => a.field(name) == b.field(name),
         }
     }
@@ -328,6 +354,8 @@ mod tests {
             "rating",
             "playcount",
             "composer",
+            "bpm",
+            "key",
             "",
         ];
         let base = TrackInfo {
@@ -384,6 +412,16 @@ mod tests {
                 ..base.clone()
             },
             TrackInfo {
+                bpm: Some(127.6),
+                key: "Am".into(),
+                ..base.clone()
+            },
+            TrackInfo {
+                bpm: Some(128.4),
+                key: "8A?".into(),
+                ..base.clone()
+            },
+            TrackInfo {
                 duration_ms: 62_000,
                 ..base.clone()
             },
@@ -423,9 +461,16 @@ mod tests {
         assert_eq!(FieldId::of("composer"), FieldId::Composer);
         assert_eq!(FieldId::of("conductor"), FieldId::Other("conductor".into()));
         assert_eq!(
-            variants[12].field("composer").as_deref(),
+            variants[14].field("composer").as_deref(),
             Some("Bach; Handel")
         );
         assert_eq!(base.field("composer"), None);
+        assert_eq!(variants[8].field("bpm").as_deref(), Some("128"));
+        assert_eq!(variants[8].field("bpm_exact").as_deref(), Some("127.6"));
+        assert_eq!(variants[8].field("key_camelot").as_deref(), Some("8A"));
+        assert_eq!(variants[8].field("key_openkey").as_deref(), Some("1m"));
+        assert_eq!(variants[9].field("key").as_deref(), Some("8A?"));
+        assert_eq!(variants[9].field("key_camelot"), None);
+        assert_eq!(base.field("bpm"), None);
     }
 }

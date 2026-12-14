@@ -137,6 +137,7 @@ fn trim_zeros(digits: &[u8]) -> &[u8] {
 ///   `path` orders folder by folder);
 /// - numbers, 0 = empty: `duration`, `disc`, `bitrate`, `samplerate`,
 ///   `rating`, `last_played`; `playcount` (0 is a count, not empty);
+/// - `bpm` (tenths) and `key` (around the Camelot wheel, other text after);
 /// - `tracknumber`: disc, then track (a missing disc counts as disc 1;
 ///   empty without a track number);
 /// - `mark` is always empty; other keys use [`TrackInfo::field`] as text.
@@ -165,6 +166,15 @@ pub fn sort_value(t: &TrackInfo, key: &str) -> SortValue {
         "rating" => SortValue::nonzero(u64::from(t.rating)),
         "last_played" => SortValue::nonzero(u64::try_from(t.last_played).unwrap_or(0)),
         "playcount" => SortValue::Number(u64::from(t.play_count)),
+        // Faz 44: tempo in tenths; keys around the Camelot wheel (other text after).
+        "bpm" => t.bpm.map_or(SortValue::Empty, |b| {
+            SortValue::nonzero((f64::from(b) * 10.0).round() as u64)
+        }),
+        "key" => match crate::library::musickey::Key::parse(&t.key) {
+            Some(k) => SortValue::Number(u64::from(k.order())),
+            None if t.key.is_empty() => SortValue::Empty,
+            None => SortValue::text(&t.key),
+        },
         "mark" => SortValue::Empty,
         other => t
             .field(other)

@@ -38,7 +38,8 @@
 //!            | field "DURING" "LAST" n ("DAY" | "DAYS" | "WEEK" | "WEEKS")
 //! field     := artist | album artist | album | title | genre | composer | date
 //!            | year | tracknumber | codec | bitrate | samplerate | rating
-//!            | playcount | last played | added | path | filename | comment
+//!            | playcount | skipcount | last played | added | path | filename
+//!            | comment | bpm | key
 //! value     := plain word | "quoted text" | number
 //! word      := plain word | "quoted phrase"
 //! ```
@@ -211,7 +212,7 @@ impl std::error::Error for QueryError {}
 
 /// The field names of the grammar in their canonical spelling; [`order_by`]
 /// accepts these plus `"random"`.
-pub const FIELD_NAMES: [&str; 20] = [
+pub const FIELD_NAMES: [&str; 22] = [
     "artist",
     "album artist",
     "album",
@@ -232,6 +233,8 @@ pub const FIELD_NAMES: [&str; 20] = [
     "path",
     "filename",
     "comment",
+    "bpm",
+    "key",
 ];
 
 /// Compiles `query` into a `WHERE` expression; `now_unix` anchors
@@ -416,6 +419,10 @@ enum Field {
     Path,
     FileName,
     Comment,
+    /// Faz 44: the tempo, compared as shown (whole BPM).
+    Bpm,
+    /// Faz 44: the musical key; values in any notation (`A minor`, `8A`, `1m`).
+    Key,
 }
 
 /// How a field compares.
@@ -432,7 +439,7 @@ enum Kind {
 }
 
 impl Field {
-    const ALL: [Field; 20] = [
+    const ALL: [Field; 22] = [
         Field::Artist,
         Field::AlbumArtist,
         Field::Album,
@@ -453,6 +460,8 @@ impl Field {
         Field::Path,
         Field::FileName,
         Field::Comment,
+        Field::Bpm,
+        Field::Key,
     ];
 
     fn name(self) -> &'static str {
@@ -477,6 +486,8 @@ impl Field {
             Field::Path => "path",
             Field::FileName => "filename",
             Field::Comment => "comment",
+            Field::Bpm => "bpm",
+            Field::Key => "key",
         }
     }
 
@@ -495,7 +506,8 @@ impl Field {
             | Field::SampleRate
             | Field::Rating
             | Field::PlayCount
-            | Field::SkipCount => Kind::Number,
+            | Field::SkipCount
+            | Field::Bpm => Kind::Number,
             Field::LastPlayed | Field::Added => Kind::Time,
             Field::Artist
             | Field::AlbumArtist
@@ -506,7 +518,8 @@ impl Field {
             | Field::Codec
             | Field::Path
             | Field::FileName
-            | Field::Comment => Kind::Text,
+            | Field::Comment
+            | Field::Key => Kind::Text,
         }
     }
 
@@ -534,6 +547,8 @@ impl Field {
             Field::Path => "t.path",
             Field::FileName => "lfilename(t.path)",
             Field::Comment => "t.comment",
+            Field::Bpm => "ROUND(t.bpm)",
+            Field::Key => "t.initial_key",
         }
     }
 
@@ -1058,6 +1073,17 @@ impl<'a> Parser<'a> {
 
 /// Converts the value of `field cmp value` for the field's kind.
 fn compare_test(field: Field, cmp: Cmp, value: &Token) -> Result<Test, QueryError> {
+    if field == Field::Key && matches!(cmp, Cmp::Is | Cmp::Has) {
+        // Keys are stored in the standard short form (`Am`): a value in another
+        // notation matches the same key.
+        if let Some(key) = crate::library::musickey::Key::parse(&value.raw) {
+            let short = fold(&key.short());
+            return Ok(match cmp {
+                Cmp::Has => Test::Has(short),
+                _ => Test::Is(SqlValue::Text(short)),
+            });
+        }
+    }
     match field.kind() {
         Kind::Text | Kind::Date => {
             // Dates order by their raw text ("2015-03-01" > "2015"); the rest fold.
@@ -1586,7 +1612,7 @@ mod tests {
           track_no INTEGER, track_total INTEGER, disc_no INTEGER, disc_total INTEGER, comment TEXT,
           rg_track_gain REAL, rg_track_peak REAL, rg_album_gain REAL, rg_album_peak REAL,
           has_art INTEGER, has_lyrics INTEGER, in_library INTEGER NOT NULL DEFAULT 0, missing INTEGER NOT NULL DEFAULT 0,
-          composer TEXT, UNIQUE(path, subsong));
+          composer TEXT, bpm REAL, initial_key TEXT, UNIQUE(path, subsong));
         CREATE TABLE track_values(track_id INTEGER, field TEXT, value TEXT);
         CREATE TABLE stats(key TEXT PRIMARY KEY, play_count INTEGER, first_played INTEGER, last_played INTEGER, rating INTEGER, skip_count INTEGER NOT NULL DEFAULT 0);
         CREATE VIRTUAL TABLE tracks_fts USING fts5(title, artist, album_artist, album, genre, content='tracks', content_rowid='id');
@@ -2088,6 +2114,42 @@ mod tests {
     }
 
     const NONE: [i64; 0] = [];
+
+    /// Faz 44: tempo compares as shown (whole BPM); keys match in any notation.
+    #[test]
+    fn tempo_and_key_fields() {
+        let conn = sample_db();
+        for (id, bpm, key) in [
+            (1, Some(127.6), Some("Am")),
+            (2, Some(128.4), Some("C")),
+            (3, Some(90.0), Some("F#m")),
+            (4, None, Some("Dorian")),
+        ] {
+            conn.execute(
+                "UPDATE tracks SET bpm = ?2, initial_key = ?3 WHERE id = ?1",
+                params![id, bpm, key],
+            )
+            .expect("update");
+        }
+        assert_eq!(ids(&conn, "bpm IS 128"), [1, 2]);
+        assert_eq!(ids(&conn, "bpm GREATER 120"), [1, 2]);
+        assert_eq!(ids(&conn, "bpm LESS 100"), [3]);
+        assert_eq!(ids(&conn, "bpm PRESENT"), [1, 2, 3]);
+        assert_eq!(ids(&conn, "bpm MISSING").len(), 27);
+        assert_eq!(ids(&conn, "key IS \"A minor\""), [1]);
+        assert_eq!(ids(&conn, "key IS 8A"), [1]);
+        assert_eq!(ids(&conn, "key IS 1m"), [1]);
+        assert_eq!(ids(&conn, "key IS am"), [1]);
+        assert_eq!(ids(&conn, "key IS 8B"), [2]);
+        assert_eq!(ids(&conn, "key IS \"F# minor\""), [3]);
+        assert_eq!(ids(&conn, "key IS 11A"), [3]);
+        assert_eq!(ids(&conn, "key IS dorian"), [4]);
+        assert_eq!(ids(&conn, "key HAS m"), [1, 3]);
+        assert_eq!(ids(&conn, "key PRESENT"), [1, 2, 3, 4]);
+        assert_eq!(ids(&conn, "bpm GREATER 120 AND key IS 8A"), [1]);
+        assert!(order_by("bpm", true).is_some());
+        assert!(order_by("key", false).is_some());
+    }
 
     // -----------------------------------------------------------------------
     // Building blocks

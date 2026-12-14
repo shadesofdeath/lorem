@@ -93,6 +93,19 @@ pub fn rows(tracks: &[&TrackInfo]) -> Vec<PropRow> {
     for (name, f) in fields {
         out.push(PropRow::Field(name, same_or_multiple(tracks, f)));
     }
+    // Faz 44: tempo and key, only when a track has them.
+    if tracks.iter().any(|t| t.bpm.is_some()) {
+        out.push(PropRow::Field(
+            t!("list.col_bpm"),
+            same_or_multiple(tracks, |t| t.field("bpm").unwrap_or_default()),
+        ));
+    }
+    if tracks.iter().any(|t| !t.key.is_empty()) {
+        out.push(PropRow::Field(
+            t!("list.col_key"),
+            same_or_multiple(tracks, |t| t.field("key").unwrap_or_default()),
+        ));
+    }
     out.push(PropRow::Group(t!("props.location")));
     out.push(PropRow::Field(
         t!("props.file_name"),

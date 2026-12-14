@@ -507,7 +507,7 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// `--dialog library-search | new-autoplaylist | custom-column | customize-layout |
 /// convert[:opus|running|done] | organize[:rename|nofolder|running|done|undone] |
 /// stats[:week|year|last-year|all|time|albums|tracks|genres|skipped|hover|empty|quiet|reading|min] |
-/// bulk-tags[:errors|musicbrainz] | preferences[:Page[:variant]] |
+/// bulk-tags[:errors|musicbrainz] | bpm-key[:running] | preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | mini-player[:width] | equalizer[:Save] |
 /// parametric-eq[:profile|search] | speed | add-location | radio |
@@ -615,6 +615,21 @@ fn render_dialog(
                 })
                 .unwrap_or_default();
             crate::app::dialogs::bulk_tags::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
+        }
+        "bpm-key" => {
+            // The demo playlist's tracks (the window's selection), Faz 44.
+            let tracks: Vec<crate::library::track::TrackInfo> = m
+                .active_playlist()
+                .map(|p| {
+                    p.items
+                        .iter()
+                        .filter_map(|&id| m.store.get(id))
+                        .take(14)
+                        .map(|t| crate::library::track::TrackInfo::clone(t))
+                        .collect()
+                })
+                .unwrap_or_default();
+            crate::app::dialogs::analysis::demo_snapshot(gfx, &u.t, u.scale, &tracks, page)
         }
         "health" => {
             // The whole demo library (the window reads every track).
@@ -1306,6 +1321,47 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-customize-layout-dark",
         "--theme dark --dialog customize-layout",
+    ),
+    // Faz 44: BPM and key analysis results, the Tagging menu, the Display page's
+    // notation and the BPM / Key columns (script `faz44-columns-*`).
+    ("faz44-bpm-key-light", "--theme light --dialog bpm-key"),
+    (
+        "faz44-base-tr-dark",
+        "--layout a --theme dark --lang tr --state playing",
+    ),
+    (
+        "faz44-base-scale-1.5-light",
+        "--layout a --theme light --state playing --scale 1.5 --size 1920x1154",
+    ),
+    ("faz44-bpm-key-dark", "--theme dark --dialog bpm-key"),
+    (
+        "faz44-bpm-key-running-light",
+        "--theme light --dialog bpm-key:running",
+    ),
+    (
+        "faz44-bpm-key-running-tr-dark",
+        "--theme dark --lang tr --dialog bpm-key:running",
+    ),
+    ("faz44-bpm-key-tr-light", "--theme light --lang tr --dialog bpm-key"),
+    (
+        "faz44-bpm-key-scale-1.5-dark",
+        "--theme dark --scale 1.5 --dialog bpm-key",
+    ),
+    (
+        "faz44-menu-tagging-light",
+        "--layout a --theme light --state playing --select 3,4 --menu menubar:Library --hover 240,246",
+    ),
+    (
+        "faz44-menu-tagging-tr-dark",
+        "--layout a --theme dark --lang tr --state playing --select 3,4 --menu menubar:Library --hover 240,246",
+    ),
+    (
+        "faz44-preferences-display-light",
+        "--theme light --dialog preferences:Display",
+    ),
+    (
+        "faz44-preferences-display-tr-dark",
+        "--theme dark --lang tr --dialog preferences:Display",
     ),
     ("dialog-health-light", "--theme light --dialog health"),
     ("dialog-health-dark", "--theme dark --dialog health"),

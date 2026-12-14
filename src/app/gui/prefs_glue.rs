@@ -155,6 +155,12 @@ impl Gui {
                 Reapply::Language => self.apply_language(),
                 // Hooks, plugin processes and the menus' custom commands.
                 Reapply::Plugins => self.plugins_reloaded(old),
+                // The controller repaints the lists; the analysis results too.
+                Reapply::KeyNotation => {
+                    if let Some(w) = &self.analysis_dlg {
+                        w.win().invalidate();
+                    }
+                }
                 // The controller took these.
                 Reapply::Theme
                 | Reapply::Layout

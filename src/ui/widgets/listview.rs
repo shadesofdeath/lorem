@@ -32,6 +32,10 @@ pub enum Col {
     LastPlayed,
     FileName,
     Path,
+    /// Tempo, rounded (Faz 44).
+    Bpm,
+    /// Musical key in the chosen notation (Faz 44).
+    Key,
     /// A user-defined column (Faz 19), by id: its name, template and alignment
     /// come from [`CustomColumns`].
     Custom(u32),
@@ -39,7 +43,7 @@ pub enum Col {
 
 impl Col {
     /// Optional columns offered in the header context menu (§15 "Sütunlar").
-    pub const OPTIONAL: [Col; 12] = [
+    pub const OPTIONAL: [Col; 14] = [
         Col::AlbumArtist,
         Col::Date,
         Col::Genre,
@@ -52,6 +56,8 @@ impl Col {
         Col::LastPlayed,
         Col::FileName,
         Col::Path,
+        Col::Bpm,
+        Col::Key,
     ];
 
     /// Header text in the current language (`#` is the same everywhere).
@@ -75,6 +81,8 @@ impl Col {
             Col::LastPlayed => crate::t!("list.col_last_played"),
             Col::FileName => crate::t!("list.col_file_name"),
             Col::Path => crate::t!("list.col_path"),
+            Col::Bpm => crate::t!("list.col_bpm"),
+            Col::Key => crate::t!("list.col_key"),
             // Named by the user: see [`col_label`].
             Col::Custom(_) => "",
         }
@@ -102,6 +110,8 @@ impl Col {
             Col::LastPlayed => "last_played",
             Col::FileName => "filename",
             Col::Path => "path",
+            Col::Bpm => "bpm",
+            Col::Key => "key",
             Col::Custom(id) => return Cow::Owned(columns::key_of(id)),
         })
     }
@@ -131,9 +141,12 @@ impl Col {
 
     pub fn align(self) -> Align {
         match self {
-            Col::Number | Col::Duration | Col::Bitrate | Col::SampleRate | Col::PlayCount => {
-                Align::Right
-            }
+            Col::Number
+            | Col::Duration
+            | Col::Bitrate
+            | Col::SampleRate
+            | Col::PlayCount
+            | Col::Bpm => Align::Right,
             Col::Mark => Align::Center,
             _ => Align::Left,
         }
@@ -151,6 +164,7 @@ impl Col {
                 | Col::Disc
                 | Col::LastPlayed
                 | Col::Date
+                | Col::Bpm
         )
     }
 
@@ -165,6 +179,8 @@ impl Col {
             Col::Disc => 40,
             Col::Rating => 80,
             Col::PlayCount | Col::Bitrate | Col::Codec => 64,
+            Col::Bpm => 48,
+            Col::Key => 90,
             Col::SampleRate => 80,
             Col::Date => 64,
             Col::LastPlayed => 120,
@@ -485,6 +501,18 @@ pub fn cell_str<'a>(col: Col, t: &'a TrackInfo, buf: &'a mut String) -> &'a str 
         }
         Col::FileName => t.file_name(),
         Col::Path => &t.path,
+        Col::Bpm => {
+            if let Some(b) = t.bpm_shown() {
+                let _ = write!(buf, "{b}");
+            }
+            buf.as_str()
+        }
+        Col::Key => {
+            if !t.key.is_empty() {
+                buf.push_str(&crate::library::musickey::shown(&t.key));
+            }
+            buf.as_str()
+        }
         // Needs the definitions: see [`cell_text_with`].
         Col::Custom(_) => "",
     }

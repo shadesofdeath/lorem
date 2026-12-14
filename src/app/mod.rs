@@ -4,6 +4,7 @@ pub mod args;
 pub mod artist_radio;
 pub mod artwork;
 pub mod autoeq;
+pub mod bpmscan;
 pub mod bulk_mb;
 pub mod commands;
 pub mod config_watch;

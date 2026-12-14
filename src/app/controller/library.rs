@@ -277,7 +277,7 @@ impl Controller {
     }
 
     /// The Properties panel (Layout A) shows rating and play count.
-    fn dirty_props(&mut self) {
+    pub(super) fn dirty_props(&mut self) {
         if let Some(r) = self.f.props() {
             self.dirty(r);
         }
