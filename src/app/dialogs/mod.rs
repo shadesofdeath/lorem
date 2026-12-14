@@ -36,6 +36,7 @@ pub mod prefs_integrations;
 pub mod prefs_pages;
 pub mod prefs_plugins;
 pub mod prefs_shortcuts;
+pub mod prefs_vst3;
 pub mod properties;
 pub mod radio;
 pub mod restoration;
@@ -43,6 +44,7 @@ pub mod restore;
 pub mod search;
 pub mod speed;
 pub mod stats;
+pub mod vst3_params;
 
 /// What a dialog asks the application to do.
 #[derive(Debug)]
@@ -206,6 +208,13 @@ pub enum Action {
     /// DSP Manager › Browse…: pick an impulse response file (answered with
     /// `DspManager::file_chosen`).
     ConvolverBrowse,
+    /// The generic parameter window of a VST3 plugin (Faz 38): a parameter's
+    /// new normalized value.
+    Vst3Param {
+        id: crate::audio::vst3::Tuid,
+        param: u32,
+        value: f64,
+    },
 }
 
 /// What the Preferences window edits and keeps with OK / Apply (§17.2): the
@@ -276,6 +285,14 @@ pub enum PrefsCmd {
     QuickRemove,
     QuickUp,
     QuickDown,
+    /// DSP › VST3 (Faz 38): these act at once on `[dsp] vst3_*` and the plugin
+    /// host. Add folder… (a folder picker), Remove the `n`th folder, the common
+    /// folder's checkbox, Scan now, Re-enable a blacklist entry (by key).
+    Vst3AddFolder,
+    Vst3RemoveFolder(usize),
+    Vst3SystemFolder(bool),
+    Vst3Scan,
+    Vst3Unblock(String),
 }
 
 /// The Radio browser's left list (§14.2).

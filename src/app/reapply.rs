@@ -607,6 +607,21 @@ mod tests {
             &[Reapply::Dsp, Reapply::Equalizer],
         ),
         (
+            "dsp.vst3_folders",
+            |s| s.dsp.vst3_folders = vec![r"D:\VST3".into()],
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.vst3_system_folder",
+            |s| s.dsp.vst3_system_folder = false,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.vst3_off",
+            |s| s.dsp.vst3_off = vec!["vst3:0123456789ABCDEF0011223344556677".into()],
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
             "library.folders",
             |s| s.library.folders = vec![r"D:\Music".into()],
             &[],

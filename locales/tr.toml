@@ -703,6 +703,35 @@ browse_title = "Dürtü yanıtı seçin"
 browse_filter = "Dürtü yanıtları"
 # The status bar when the file cannot be used and the window is closed.
 status_error = "Konvolüsyon kullanılmıyor: {reason}."
+# VST3 plug-ins in the chain (Faz 38): the short state on the row and the note.
+vst3_plugin = "VST3 eklentisi"
+vst3_tag = "VST3"
+vst3_loading = "Yükleniyor…"
+vst3_bypassed = "Atlanıyor"
+vst3_failed = "Başarısız"
+vst3_blocked = "Engellendi"
+vst3_missing = "Bulunamadı"
+vst3_no_latency = "Hazır, gecikme yok."
+vst3_latency = "Gecikme: {n} örnek, dengelenmiyor."
+vst3_idle = "Çalma başlayınca yüklenir."
+vst3_loading_note = "Eklenti yükleniyor…"
+vst3_bypass_layout = "Atlanıyor: eklenti {n} kanal kabul etmiyor."
+vst3_bypass_64 = "Atlanıyor: eklenti yalnızca 64 bit ses işliyor."
+vst3_failed_note = "Kullanılmıyor: {reason}."
+vst3_blocked_note = "Engellendi: Lorem'i çökertti. Tercihler › VST3'ten yeniden etkinleştirin."
+vst3_missing_note = "Bulunamadı. Tercihler › VST3'ten eklentileri tarayın."
+
+# VST3 plug-ins (Faz 38): status bar messages.
+[vst3]
+blocked_at_start = "Bir çökmeden sonra engellendi: {name}. Tercihler › VST3'ten yeniden etkinleştirebilirsiniz."
+failed = "{name} DSP zincirinden çıkarıldı: {reason}."
+scanned = "Eklenti taraması bitti: {found} efekt bulundu, {failed} dosya başarısız."
+
+# A VST3 plug-in's generic parameter window (Faz 38).
+[vst3_params]
+title = "{name} — Parametreler"
+note = "Bu eklentinin kendi düzenleyicisi yok. Değişiklikler hemen duyulur."
+none = "Eklentinin ayarlanacak parametresi yok."
 
 # Vinyl restoration window (Faz 48; DSP Manager › Configure… on click or hum removal).
 [dialog.restoration]
@@ -1047,6 +1076,7 @@ page.display = "Görüntü"
 page.playback = "Çalma"
 page.output = "Çıkış"
 page.dsp = "DSP"
+page.vst3 = "VST3"
 page.library = "Kitaplık"
 page.tagging = "Etiketleme"
 page.lyrics = "Şarkı sözleri"
@@ -2036,6 +2066,27 @@ place_row = "Çalma listesi satırları"
 place_tree = "Kitaplık ağacı"
 place_playback = "Çalma menüsü"
 file = "Ayar dosyası:"
+
+# Preferences › DSP › VST3 (Faz 38).
+[prefs.vst3]
+intro = "VST3 efekt eklentileri yalnızca tarama yaptığınızda ya da kullandığınızda yüklenir. Lorem'i çökerten eklenti sonraki açılışta engellenir."
+folders = "Eklenti klasörleri"
+common = "{path} (ortak klasör)"
+none = "Yok"
+blocked = "Engellenen eklentiler ({n})"
+crashed_load = "Yüklenirken çöktü"
+crashed_process = "İşlerken çöktü"
+found = "Bulunan efektler ({n})"
+none_found = "Henüz efekt bulunmadı. Şimdi tara ile aranır."
+system = "Ortak VST3 klasörünü de tara"
+add = "Klasör ekle…"
+remove = "Kaldır"
+scan = "Şimdi tara"
+unblock = "Yeniden etkinleştir"
+scanning = "Eklentiler taranıyor…"
+scanned = "Son tarama: {loaded} okundu, {cached} önbellekten, {failed} başarısız, {skipped} engelli."
+problems = "Okunamayan eklenti dosyaları: {n}."
+pick_title = "VST3 eklenti klasörü seçin"
 
 # Filter panel of the custom layout (Faz 32b): cascading value lists.
 [filter]

@@ -7,7 +7,8 @@
 //! Keyboard Shortcuts (§17.2, [`super::prefs_shortcuts`]) and Plugins
 //! (Faz 30, [`super::prefs_plugins`]) are components of their own; Display
 //! has a page of its own for the format strings (Formatting, Faz 36), listed
-//! under it. Click a page or press Ctrl+Tab to switch.
+//! under it, and DSP one for VST3 plugins (Faz 38, [`super::prefs_vst3`]).
+//! Click a page or press Ctrl+Tab to switch.
 //!
 //! The window keeps a working copy of [`PrefsValues`] and the copy last saved
 //! or sent by the application ([`PrefsWindow::set_values`]); Apply is enabled
@@ -27,6 +28,7 @@ use super::prefs_integrations::{self as integ, IntegrationsPage, Item};
 use super::prefs_pages as pages;
 use super::prefs_plugins::{self as plugins_page, PluginItem, PluginsPage};
 use super::prefs_shortcuts::{KeyItem, ShortcutsPage};
+use super::prefs_vst3::{Vst3Data, Vst3Item, Vst3Page};
 use super::{Action, Buttons, DialogMenu, DialogWin, Env, PrefsCmd, PrefsValues};
 use crate::app::commands::{Chord, Cmd};
 use crate::geom::{px, Rect};
@@ -66,13 +68,14 @@ const VK_RWIN: u32 = 0x5C;
 
 /// The pages in README order (§17.2), by their English names (the names
 /// `--dialog preferences:<page>` takes; shown translated, [`page_title`]).
-pub const PAGES: [&str; 15] = [
+pub const PAGES: [&str; 16] = [
     "General",
     "Display",
     "Formatting",
     "Playback",
     "Output",
     "DSP",
+    "VST3",
     "Library",
     "Tagging",
     "Lyrics",
@@ -84,13 +87,14 @@ pub const PAGES: [&str; 15] = [
     "Advanced",
 ];
 /// Locale keys of the page names, in the order of [`PAGES`].
-const PAGE_KEYS: [&str; 15] = [
+const PAGE_KEYS: [&str; 16] = [
     "prefs.page.general",
     "prefs.page.display",
     "format_strings.page",
     "prefs.page.playback",
     "prefs.page.output",
     "prefs.page.dsp",
+    "prefs.page.vst3",
     "prefs.page.library",
     "prefs.page.tagging",
     "prefs.page.lyrics",
@@ -114,25 +118,27 @@ pub const FORMATTING: usize = 2;
 pub const PLAYBACK: usize = 3;
 pub const OUTPUT: usize = 4;
 pub const DSP: usize = 5;
-pub const LIBRARY: usize = 6;
+/// DSP › VST3 (Faz 38, `prefs_vst3`): listed under DSP, indented.
+pub const VST3: usize = 6;
+pub const LIBRARY: usize = 7;
 /// The quick tag presets (Faz 45).
-pub const TAGGING: usize = 7;
-pub const LYRICS: usize = 8;
-pub const ALBUM_ART: usize = 9;
-pub const RADIO: usize = 10;
-pub const INTEGRATIONS: usize = 11;
+pub const TAGGING: usize = 8;
+pub const LYRICS: usize = 9;
+pub const ALBUM_ART: usize = 10;
+pub const RADIO: usize = 11;
+pub const INTEGRATIONS: usize = 12;
 /// A component of its own (`prefs_shortcuts`), plugged in like Integrations.
-pub const SHORTCUTS: usize = 12;
+pub const SHORTCUTS: usize = 13;
 /// What `[plugins]` holds (Faz 30, `prefs_plugins`): shown, not edited.
-pub const PLUGINS: usize = 13;
-pub const ADVANCED: usize = 14;
+pub const PLUGINS: usize = 14;
+pub const ADVANCED: usize = 15;
 
 /// Indent of a page listed under another one in the page list (96 DPI).
 pub const SUBPAGE_INDENT: i32 = 12;
 
 /// The page list indents page `page` by this much (96 DPI).
 fn page_indent(page: usize) -> i32 {
-    if page == FORMATTING {
+    if page == FORMATTING || page == VST3 {
         SUBPAGE_INDENT
     } else {
         0
@@ -200,6 +206,8 @@ enum Focus {
     Keys(KeyItem),
     /// A control of the Plugins page.
     Plugins(PluginItem),
+    /// A control of the VST3 page.
+    Vst3(Vst3Item),
     /// A control of the settings page shown.
     Form(Target),
 }
@@ -228,6 +236,8 @@ pub struct PrefsWindow {
     keys: ShortcutsPage,
     /// The Plugins page.
     plugins: PluginsPage,
+    /// The VST3 page.
+    vst3: Vst3Page,
     /// The settings pages, by page index (`None` for the other pages).
     forms: Vec<Option<FormPage>>,
     /// Working and saved copy of the settings pages' values.
@@ -290,6 +300,7 @@ impl PrefsWindow {
             integ,
             keys: ShortcutsPage::new(),
             plugins,
+            vst3: Vst3Page::new(),
             forms,
             work,
             info: AppInfo::default(),
@@ -342,6 +353,7 @@ impl PrefsWindow {
         self.d.win.set_title(t!("prefs.title"));
         self.integ.relabel();
         self.plugins.relabel();
+        self.vst3.relabel();
         let lang = i18n::lang();
         for f in self.forms.iter_mut().flatten() {
             f.relabel(lang);
@@ -491,6 +503,27 @@ impl PrefsWindow {
         self.plugins.set_path(path);
     }
 
+    /// VST3 page: the folders, the blacklist and what the scans found.
+    pub fn set_vst3(&mut self, data: Vst3Data) {
+        self.vst3.set_data(data);
+        if let Focus::Vst3(item) = self.focus {
+            if !self.vst3.focus_order().contains(&item) {
+                self.focus = Focus::Vst3(Vst3Item::List);
+            }
+        }
+        if self.page == VST3 {
+            self.d.win.invalidate();
+        }
+    }
+
+    /// VST3 page: what pressing `item` asks the application.
+    fn vst3_press(&mut self, item: Vst3Item, out: &mut Vec<Action>) {
+        if let Some(c) = self.vst3.press(item) {
+            out.push(Action::Prefs(c));
+        }
+        self.d.win.invalidate();
+    }
+
     /// Integrations page: the saved settings and the services' status.
     pub fn set_integrations(&mut self, values: integ::Values, status: integ::Status) {
         self.integ.set(values, status);
@@ -555,6 +588,7 @@ impl PrefsWindow {
             ),
             SHORTCUTS => Focus::Keys(KeyItem::List),
             PLUGINS => Focus::Plugins(PluginItem::List),
+            VST3 => Focus::Vst3(Vst3Item::List),
             _ => self
                 .form(page)
                 .and_then(|f| f.focus_order(&self.work.values).first().copied())
@@ -660,6 +694,7 @@ impl PrefsWindow {
         self.integ.layout(env.gfx, self.l.content, s);
         self.keys.layout(env.gfx, self.l.content, s);
         self.plugins.layout(env.gfx, self.l.content, s);
+        self.vst3.layout(env.gfx, self.l.content, s);
         let measure = |t: &str, w: u16| env.gfx.measure(t, font(s, w)).ceil() as i32;
         for f in self.forms.iter_mut().flatten() {
             f.layout(&measure, self.l.content, s);
@@ -732,6 +767,7 @@ impl PrefsWindow {
             INTEGRATIONS => order.extend(self.integ.focus_order().into_iter().map(Focus::Integ)),
             SHORTCUTS => order.extend(self.keys.focus_order().into_iter().map(Focus::Keys)),
             PLUGINS => order.extend(self.plugins.focus_order().into_iter().map(Focus::Plugins)),
+            VST3 => order.extend(self.vst3.focus_order().into_iter().map(Focus::Vst3)),
             LIBRARY => {
                 order.push(Focus::Folders);
                 for i in 0..self.folder_buttons.labels.len() {
@@ -1005,6 +1041,10 @@ impl PrefsWindow {
                     self.d.win.invalidate();
                     return Some(0);
                 }
+                if self.focus == Focus::Vst3(Vst3Item::List) && self.vst3.key(vk) {
+                    self.d.win.invalidate();
+                    return Some(0);
+                }
                 match vk {
                     VK_ESCAPE => out.push(Action::Close),
                     VK_TAB if mods.ctrl => self.cycle_page(mods.shift),
@@ -1018,6 +1058,7 @@ impl PrefsWindow {
                         Focus::Integ(item @ (Item::Account | Item::Validate)) => {
                             self.integ_press(item, out)
                         }
+                        Focus::Vst3(item @ Vst3Item::Button(_)) => self.vst3_press(item, out),
                         Focus::Form(t) if self.form(self.page).is_some_and(|f| f.is_button(t)) => {
                             self.form_press(env, t, out)
                         }
@@ -1035,6 +1076,7 @@ impl PrefsWindow {
                         Focus::Plugins(PluginItem::OpenFolder) => {
                             out.push(Action::Prefs(super::PrefsCmd::OpenDataFolder))
                         }
+                        Focus::Vst3(item) => self.vst3_press(item, out),
                         Focus::Folders | Focus::Keys(_) | Focus::Plugins(_) => {}
                     },
                     VK_UP | VK_DOWN if self.focus == Focus::Folders && !self.folders.is_empty() => {
@@ -1086,6 +1128,7 @@ impl PrefsWindow {
                     INTEGRATIONS => dirty |= self.integ.hover_at(x, y),
                     SHORTCUTS => dirty |= self.keys.hover_at(x, y),
                     PLUGINS => dirty |= self.plugins.hover_at(x, y),
+                    VST3 => dirty |= self.vst3.hover_at(x, y),
                     LIBRARY => {
                         dirty |= self.folder_buttons.hover_at(x, y);
                         let wh = self.l.watch.contains(x, y);
@@ -1120,6 +1163,7 @@ impl PrefsWindow {
                 self.integ.leave();
                 self.keys.leave();
                 self.plugins.leave();
+                self.vst3.leave();
                 for f in self.forms.iter_mut().flatten() {
                     f.leave();
                 }
@@ -1171,6 +1215,16 @@ impl PrefsWindow {
                         keep_focus = item == PluginItem::Path;
                         if capture {
                             self.d.win.set_capture();
+                        }
+                    }
+                } else if self.page == VST3 {
+                    if let Some((item, capture, cmd)) = self.vst3.mouse_down(x, y) {
+                        self.focus = Focus::Vst3(item);
+                        if capture {
+                            self.d.win.set_capture();
+                        }
+                        if let Some(c) = cmd {
+                            out.push(Action::Prefs(c));
                         }
                     }
                 } else if self.page == LIBRARY {
@@ -1236,6 +1290,11 @@ impl PrefsWindow {
                             out.push(Action::Prefs(super::PrefsCmd::OpenDataFolder));
                         }
                     }
+                    VST3 => {
+                        if let Some(c) = self.vst3.mouse_up(x, y) {
+                            out.push(Action::Prefs(c));
+                        }
+                    }
                     LIBRARY => {
                         if let Some(i) = self.folder_buttons.release(x, y) {
                             self.folder_press(i, out);
@@ -1256,6 +1315,13 @@ impl PrefsWindow {
                 let lines = window::wheel_scroll_lines().clamp(1, 20) as i32;
                 self.keys.wheel(delta, lines);
                 self.keys.hover_at(x, y);
+                self.d.win.invalidate();
+                Some(0)
+            }
+            Event::Wheel { delta, x, y, .. } if self.page == VST3 => {
+                self.vst3
+                    .wheel(delta, window::wheel_scroll_lines().clamp(1, 20));
+                self.vst3.hover_at(x, y);
                 self.d.win.invalidate();
                 Some(0)
             }
@@ -1286,6 +1352,7 @@ impl PrefsWindow {
                 self.integ.cancel_press();
                 self.keys.cancel_press();
                 self.plugins.cancel_press();
+                self.vst3.cancel_press();
                 for f in self.forms.iter_mut().flatten() {
                     f.cancel();
                 }
@@ -1335,6 +1402,7 @@ impl PrefsWindow {
             integ,
             keys,
             plugins,
+            vst3,
             forms,
             work,
             info,
@@ -1357,6 +1425,7 @@ impl PrefsWindow {
             integ,
             keys,
             plugins,
+            vst3,
             form: forms.get(*page).and_then(Option::as_ref),
             values: &work.values,
             info,
@@ -1450,6 +1519,7 @@ struct Paint<'a> {
     integ: &'a IntegrationsPage,
     keys: &'a ShortcutsPage,
     plugins: &'a PluginsPage,
+    vst3: &'a Vst3Page,
     /// The settings page shown, if it is one.
     form: Option<&'a FormPage>,
     values: &'a PrefsValues,
@@ -1528,6 +1598,13 @@ fn paint(c: &Canvas, t: &Tokens, p: &Paint) {
                 _ => None,
             };
             p.plugins.paint(&cx, focus, p.cues, p.has_focus, p.texts);
+        }
+        VST3 => {
+            let focus = match p.focus {
+                Focus::Vst3(item) => Some(item),
+                _ => None,
+            };
+            p.vst3.paint(&cx, focus, p.cues, p.has_focus);
         }
         _ => {
             if let Some(f) = p.form {
@@ -1670,6 +1747,13 @@ pub fn snapshot(
         plugins.set_path(crate::app::plugins::DEMO_CONFIG_PATH);
         plugins.layout(gfx, l.content, scale);
     }
+    let mut vst3 = Vst3Page::new();
+    if index == VST3 {
+        vst3.set_data(super::prefs_vst3::demo_data());
+        vst3.layout(gfx, l.content, scale);
+        // The blacklisted plugin selected: Re-enable is on.
+        vst3.select(4);
+    }
     let variant = variant.trim().to_ascii_lowercase();
     let asio = index == OUTPUT && variant.starts_with("asio");
     let (mut values, info) = if asio {
@@ -1720,6 +1804,7 @@ pub fn snapshot(
         INTEGRATIONS => Focus::Integ(Item::LastFm),
         SHORTCUTS => Focus::Keys(KeyItem::List),
         PLUGINS => Focus::Plugins(PluginItem::List),
+        VST3 => Focus::Vst3(Vst3Item::List),
         LIBRARY => Focus::Folders,
         _ => form
             .as_ref()
@@ -1742,6 +1827,7 @@ pub fn snapshot(
         integ: &integ,
         keys: &keys,
         plugins: &plugins,
+        vst3: &vst3,
         form: form.as_ref(),
         values: &values,
         info: &info,
@@ -1951,7 +2037,7 @@ mod tests {
         // Every page but Library, Integrations, Keyboard Shortcuts and
         // Plugins is a form.
         for (p, name) in PAGES.iter().enumerate() {
-            let special = matches!(p, LIBRARY | INTEGRATIONS | SHORTCUTS | PLUGINS);
+            let special = matches!(p, LIBRARY | INTEGRATIONS | SHORTCUTS | PLUGINS | VST3);
             assert_eq!(form_rows(p).is_none(), special, "{name}");
         }
     }

@@ -15,7 +15,7 @@ use super::dialogs::autoplaylist::AutoplaylistDialog;
 use super::dialogs::bulk_tags::BulkTagsDialog;
 use super::dialogs::column::CustomColumnDialog;
 use super::dialogs::convert::ConvertDialog;
-use super::dialogs::dsp_manager::{DspManager, DspState, IrInfo};
+use super::dialogs::dsp_manager::{DspManager, IrInfo};
 use super::dialogs::equalizer::{EqState, EqualizerDialog};
 use super::dialogs::format::{self as format_dlg, FormatDialog};
 use super::dialogs::health::HealthDialog;
@@ -86,6 +86,7 @@ mod plugins;
 mod prefs_glue;
 mod scrobble;
 mod shortcuts;
+mod vst3;
 
 /// `WM_APP` messages from background threads.
 pub const APP_AUDIO: u32 = 1;
@@ -141,6 +142,8 @@ enum DialogResult {
     Prefs(prefs_glue::PrefsDone),
     /// A step of File › Backup… or Restore… (Faz 37).
     Backup(backup::BackupDone),
+    /// The VST3 plugin host's news (Faz 38).
+    Vst3(crate::audio::vst3::HostEvent),
     /// DSP Manager › Browse…: the convolver's impulse response file (Faz 33).
     ConvolverFile(PathBuf),
     /// Impulse response read number `seq` (of `path`) finished.
@@ -441,6 +444,10 @@ pub struct Gui {
     prefs_glue: prefs_glue::PrefsGlue,
     /// Custom commands, hooks and plugin processes (Faz 30).
     plugins: plugins::Plugins,
+    /// The VST3 plugin host (Faz 38; normal runs only) and the generic
+    /// parameter window of a plugin without an editor.
+    vst3: Option<crate::audio::vst3::Host>,
+    vst3_params: Option<dlg::vst3_params::Vst3Params>,
 }
 
 /// Which dialog window an event belongs to.
@@ -503,6 +510,8 @@ enum DialogKind {
     About,
     /// About's Third-party licenses window.
     AboutLicenses,
+    /// A VST3 plugin's generic parameter window (Faz 38).
+    Vst3Params,
 }
 
 impl Gui {
@@ -1541,6 +1550,7 @@ impl Gui {
             declick: d.declick(),
             dehum: d.dehum(),
             chain: d.effects(),
+            plugins: self.plugin_refs(),
             speed: self.ctl.m.speed,
             fade_ms: self.settings.playback.fade_ms,
         };
@@ -1549,9 +1559,13 @@ impl Gui {
     }
 
     /// The DSP settings change the sound (Preferences › Output, bit-perfect line):
-    /// the convolver only with an impulse response it can use (Faz 33).
+    /// the convolver only with an impulse response it can use (Faz 33), a VST3
+    /// plugin when it can run (Faz 38).
     fn dsp_shapes_sound(&self) -> bool {
-        let d = &self.settings.dsp;
+        let mut d = self.settings.dsp.clone();
+        for id in self.idle_plugins() {
+            d.set_enabled(Effect::Vst3(id), false);
+        }
         if !d.shapes_sound() {
             return false;
         }
@@ -1655,9 +1669,10 @@ impl Gui {
             w.set_state(RestorationState::from_settings(d));
         }
         let info = self.ir_info();
+        let state = self.dsp_state();
         if let Some(w) = self.dsp_dlg.as_mut() {
             if not_from(w.win()) {
-                w.set_state(DspState::from_settings(&self.settings.dsp));
+                w.set_state(state);
             }
             w.set_ir(info);
         }
@@ -1745,6 +1760,10 @@ impl Gui {
         if let Some(w) = self.about.as_mut() {
             w.retheme(&env);
         }
+        if let Some(w) = self.vst3_params.as_mut() {
+            w.retheme(&env);
+        }
+        self.retheme_vst3();
         if let Some(w) = &self.lyrics_win {
             w.retheme(&self.ctl.u.t);
         }
@@ -2143,6 +2162,7 @@ impl Gui {
                     self.init_prefs_integrations();
                     self.init_prefs_shortcuts();
                     self.refresh_plugin_page();
+                    self.refresh_vst3_page();
                     if let Some(lib) = &self.library {
                         lib.request_folders();
                         lib.request_counts();
@@ -2802,6 +2822,7 @@ impl Gui {
                 DialogResult::Failed(text) => self.ctl.message(text),
                 DialogResult::Prefs(r) => self.prefs_done(r),
                 DialogResult::Backup(d) => self.backup_done(d),
+                DialogResult::Vst3(e) => self.vst3_event(e),
             }
         }
     }
@@ -3258,7 +3279,7 @@ impl Gui {
             t: &self.ctl.u.t,
             software: self.software,
         };
-        let state = DspState::from_settings(&self.settings.dsp);
+        let state = self.dsp_state();
         let info = self.ir_info();
         self.dsp_dlg = DspManager::open(self.main, &env, state, info);
         self.apply();
@@ -4014,6 +4035,8 @@ impl Gui {
             Some(DialogKind::VinylPopup)
         } else if self.speed_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Speed)
+        } else if self.vst3_params.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::Vst3Params)
         } else if self.location_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Location)
         } else if self.restore_dlg.as_ref().is_some_and(|w| w.win() == id) {
@@ -4182,6 +4205,7 @@ impl Gui {
                     self.save_settings();
                 }
                 DialogKind::Speed => self.speed_dlg = None,
+                DialogKind::Vst3Params => self.vst3_params_closed(),
                 DialogKind::Location => self.location_dlg = None,
                 DialogKind::Restore => self.restore_dlg = None,
                 DialogKind::Radio => self.radio = None,
@@ -4288,6 +4312,10 @@ impl Gui {
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Speed => self
                 .speed_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::Vst3Params => self
+                .vst3_params
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Location => self
@@ -4625,7 +4653,10 @@ impl Gui {
                 Effect::ParametricEq | Effect::Crossfeed => self.open_parametric_eq(),
                 // Its settings are in the DSP Manager itself.
                 Effect::Convolver => {}
+                // The plugin's editor, or the generic parameter window (Faz 38).
+                Effect::Vst3(id) => self.configure_plugin(id),
             },
+            Action::Vst3Param { id, param, value } => self.set_plugin_param(id, param, value),
             Action::ConvolverBrowse => {
                 let tx = self.dialog_tx.clone();
                 let main = self.main;
@@ -5355,6 +5386,9 @@ impl Gui {
                     self.ctl.bulk_ops = w.ops().to_vec();
                 }
                 self.save_all();
+                // Plugin editors are owned by the main window across threads:
+                // the host thread closes them first.
+                self.close_vst3_editors();
                 let dialogs = [
                     self.search.as_ref().map(|w| w.win()),
                     self.auto_dlg.as_ref().map(|w| w.win()),
@@ -5380,6 +5414,7 @@ impl Gui {
                     self.lyrics_search.as_ref().map(|w| w.win()),
                     self.lyrics_editor.as_ref().map(|w| w.win()),
                     self.radio.as_ref().map(|w| w.win()),
+                    self.vst3_params.as_ref().map(|w| w.win()),
                 ];
                 for w in dialogs.into_iter().flatten() {
                     w.destroy();
@@ -5403,6 +5438,9 @@ impl Gui {
                 self.end_integrations();
                 // Plugin processes are asked to stop (up to 2 s, then killed).
                 self.end_plugins();
+                // The engine gives its VST3 instances back, then the host saves
+                // the plugins' states and unloads them (Faz 38).
+                self.end_vst3();
                 // Stops the library threads (and the folder watcher).
                 self.library = None;
                 self.drop_target = None;
@@ -5642,8 +5680,14 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         integrations: Default::default(),
         prefs_glue: Default::default(),
         plugins: Default::default(),
+        vst3: None,
+        vst3_params: None,
     };
     gui.ctl.lyrics_enabled = true;
+    // VST3 plugins (Faz 38): normal runs only; nothing is loaded at start-up.
+    if saving {
+        gui.start_vst3(paths.data.join("vst3"));
+    }
     gui.push_dsp();
     gui.watch_devices();
     if saving {

@@ -559,8 +559,8 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// replaygain[:albums|running|truepeak] | preferences[:Page[:variant]] |
 /// properties[:Details|loudness] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | mini-player[:width] | equalizer[:Save] |
-/// parametric-eq[:profile|search] | dsp-manager[:convolver|error|restoration] |
-/// restoration[:hum|off|manual] | speed |
+/// parametric-eq[:profile|search] | dsp-manager[:convolver|error|restoration|vst3] |
+/// restoration[:hum|off|manual] | vst3-params | speed |
 /// add-location | radio | restore[:nolibrary] | about[:licenses]`: the dialog's
 /// client area at its default size
 /// (`lyrics`: layout A's Lyrics window; `mini-player`: the mini player, `:width`
@@ -569,9 +569,10 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// `parametric-eq:search`: AutoEQ results, both from canned data;
 /// `dsp-manager:convolver`: an impulse response loaded, `dsp-manager:error`: one
 /// the convolver cannot use, `dsp-manager:restoration`: click and hum removal in
-/// the chain; `restoration`: the Vinyl restoration window (`:hum` the keyboard in
-/// its hum section, `:off` both effects off, `:manual` 60 Hz and ten harmonics);
-/// `radio`: Top
+/// the chain; `dsp-manager:vst3`: fake VST3 plugins listed and in the chain;
+/// `restoration`: the Vinyl restoration window (`:hum` the keyboard in its hum
+/// section, `:off` both effects off, `:manual` 60 Hz and ten harmonics);
+/// `vst3-params`: a plugin's generic parameter window; `radio`: Top
 /// clicks with the demo stations; `preferences`:
 /// General unless a page is named, e.g. `preferences:Playback`,
 /// `preferences:album-art`, `preferences:keyboard-shortcuts:capture` or
@@ -843,7 +844,10 @@ fn render_dialog(
         "dsp-manager" => {
             use crate::app::dialogs::dsp_manager::{self, Demo};
             let page = page.trim().to_ascii_lowercase();
-            if !matches!(page.as_str(), "" | "convolver" | "error" | "restoration") {
+            if !matches!(
+                page.as_str(),
+                "" | "convolver" | "error" | "restoration" | "vst3"
+            ) {
                 return Err(SysError::msg(format!("unknown dsp-manager page {page:?}")));
             }
             let demo = Demo::parse((!page.is_empty()).then_some(page.as_str()));
@@ -858,6 +862,7 @@ fn render_dialog(
             let demo = Demo::parse((!page.is_empty()).then_some(page.as_str()));
             restoration::snapshot(gfx, &u.t, u.scale, demo)
         }
+        "vst3-params" => crate::app::dialogs::vst3_params::snapshot(gfx, &u.t, u.scale),
         "speed" => crate::app::dialogs::speed::snapshot(gfx, &u.t, u.scale, 125),
         "add-location" => crate::app::dialogs::location::snapshot(
             gfx,
@@ -1989,6 +1994,50 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "dialog-restoration-manual-dark",
         "--theme dark --dialog restoration:manual",
+    ),
+    // Faz 38: VST3 plugins (fake data): in the DSP Manager, the generic
+    // parameter window and Preferences › DSP › VST3 with a blacklisted plugin.
+    (
+        "dialog-dsp-manager-vst3-light",
+        "--theme light --dialog dsp-manager:vst3",
+    ),
+    (
+        "dialog-dsp-manager-vst3-dark",
+        "--theme dark --dialog dsp-manager:vst3",
+    ),
+    (
+        "dialog-dsp-manager-vst3-tr-light",
+        "--theme light --lang tr --dialog dsp-manager:vst3",
+    ),
+    (
+        "dialog-dsp-manager-vst3-scale-1.5",
+        "--theme dark --scale 1.5 --dialog dsp-manager:vst3",
+    ),
+    ("dialog-vst3-params-light", "--theme light --dialog vst3-params"),
+    ("dialog-vst3-params-dark", "--theme dark --dialog vst3-params"),
+    (
+        "dialog-vst3-params-tr-light",
+        "--theme light --lang tr --dialog vst3-params",
+    ),
+    (
+        "dialog-vst3-params-scale-1.5",
+        "--theme light --scale 1.5 --dialog vst3-params",
+    ),
+    (
+        "dialog-preferences-vst3-light",
+        "--theme light --dialog preferences:VST3",
+    ),
+    (
+        "dialog-preferences-vst3-dark",
+        "--theme dark --dialog preferences:VST3",
+    ),
+    (
+        "dialog-preferences-vst3-tr-light",
+        "--theme light --lang tr --dialog preferences:VST3",
+    ),
+    (
+        "dialog-preferences-vst3-scale-1.5",
+        "--theme dark --scale 1.5 --dialog preferences:VST3",
     ),
     // Faz 11: playback speed (Speed › Custom…).
     ("dialog-speed-light", "--theme light --dialog speed"),

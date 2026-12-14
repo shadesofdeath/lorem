@@ -21,12 +21,13 @@
 //! * Fader and volume stay last, on the audio thread.
 //!
 //! The chain holds the effects that can be ordered: click removal and hum removal
-//! (Faz 48), the graphic equalizer, the parametric equalizer, the crossfeed and the
-//! convolver; a later kind (VST3) is one more [`Effect`] with its own key.
-//! [`DEFAULT_CHAIN`] is the order of the fixed chain before Faz 33, and each stage
-//! follows the same rules as then (the equalizer is present while it changes the
-//! signal, the parametric equalizer and the crossfeed fade in and out and are
-//! dropped once silent), so the default chain gives the same samples bit for bit.
+//! (Faz 48), the graphic equalizer, the parametric equalizer, the crossfeed, the
+//! convolver and VST3 plugins (Faz 38, key `vst3:<class id>`, see
+//! [`crate::audio::vst3`]). [`DEFAULT_CHAIN`] is the order of the fixed chain before
+//! Faz 33, and each stage follows the same rules as then (the equalizer is present
+//! while it changes the signal, the parametric equalizer and the crossfeed fade in
+//! and out and are dropped once silent), so the default chain gives the same samples
+//! bit for bit.
 //!
 //! A change of order (or an effect leaving the chain) crossfades from the old chain
 //! to the new one over [`SWITCH_MS`]: the old stages keep running on a copy of the
@@ -38,6 +39,12 @@
 //! way (switching on, the old chain plays alone until the new one's delayed output
 //! begins). The engine skips the initial delay of a run and flushes its tail at the
 //! end.
+//!
+//! A VST3 plugin fades itself in when its instance arrives (the host prepares it on
+//! its own thread) and out when it is switched off or leaves the chain, so adding
+//! or removing one needs no crossfade of the whole chain. A reorder of the stages
+//! that run crossfades as above; a plugin instance cannot run in both chains, so
+//! the old chain's copy runs without the plugins during those [`SWITCH_MS`].
 
 use super::convolver::{ConvolverSettings, ConvolverStage, Kernel};
 use super::crossfeed::Crossfeed;
@@ -46,7 +53,9 @@ use super::dehum::{DeHum, DehumSettings};
 use super::eq::Equalizer;
 use super::peq::{smoothstep, ParametricEq};
 use crate::audio::engine::Dsp;
+use crate::audio::vst3::{self, stage, Tuid, Vst3Stage};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// An effect the user can place in the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -63,11 +72,13 @@ pub enum Effect {
     Crossfeed,
     /// Impulse-response convolution (Faz 33).
     Convolver,
+    /// A VST3 effect plugin (Faz 38), by class id.
+    Vst3(Tuid),
 }
 
 impl Effect {
-    /// Every kind, in the order a missing one is put back into a chain (restoration
-    /// first: it repairs the recording before anything shapes it).
+    /// The built-in effects, in the order a missing one is put back into a chain
+    /// (restoration first: it repairs the recording before anything shapes it).
     pub const ALL: [Effect; 6] = [
         Effect::DeClick,
         Effect::DeHum,
@@ -77,20 +88,38 @@ impl Effect {
         Effect::Convolver,
     ];
 
-    /// The name in `config.toml` (`[dsp] chain`).
-    pub fn key(self) -> &'static str {
+    /// The name in `config.toml` (`[dsp] chain`): `vst3:<class id in hex>` for a
+    /// plugin.
+    pub fn key(self) -> String {
         match self {
-            Effect::DeClick => "declick",
-            Effect::DeHum => "dehum",
-            Effect::Equalizer => "equalizer",
-            Effect::ParametricEq => "parametric_eq",
-            Effect::Crossfeed => "crossfeed",
-            Effect::Convolver => "convolver",
+            Effect::DeClick => "declick".into(),
+            Effect::DeHum => "dehum".into(),
+            Effect::Equalizer => "equalizer".into(),
+            Effect::ParametricEq => "parametric_eq".into(),
+            Effect::Crossfeed => "crossfeed".into(),
+            Effect::Convolver => "convolver".into(),
+            Effect::Vst3(id) => vst3::class_key(&id),
         }
     }
 
     pub fn from_key(key: &str) -> Option<Effect> {
+        let prefix = key
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("vst3:"));
+        if let Some(hex) = key.get(5..).filter(|_| prefix) {
+            return Tuid::from_hex(hex)
+                .filter(|id| !id.is_zero())
+                .map(Effect::Vst3);
+        }
         Effect::ALL.into_iter().find(|e| e.key() == key)
+    }
+
+    /// The plugin's class id, for a VST3 stage.
+    pub fn plugin(self) -> Option<Tuid> {
+        match self {
+            Effect::Vst3(id) => Some(id),
+            _ => None,
+        }
     }
 }
 
@@ -134,7 +163,7 @@ pub const SWITCH_MS: u32 = 30;
 const PIECE: usize = 1024;
 
 /// The effects' processing state (each present only while it is needed).
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Stages {
     declick: Option<Box<Declicker>>,
     dehum: Option<Box<DeHum>>,
@@ -142,9 +171,28 @@ struct Stages {
     peq: Option<Box<ParametricEq>>,
     crossfeed: Option<Crossfeed>,
     conv: Option<Box<ConvolverStage>>,
+    /// The plugin stages of the chain, and those leaving it (fading out).
+    vst: Vec<Vst3Stage>,
 }
 
 impl Stages {
+    /// A copy of the built-in stages (a plugin instance cannot be copied).
+    fn fork(&self) -> Stages {
+        Stages {
+            declick: self.declick.clone(),
+            dehum: self.dehum.clone(),
+            eq: self.eq.clone(),
+            peq: self.peq.clone(),
+            crossfeed: self.crossfeed.clone(),
+            conv: self.conv.clone(),
+            vst: Vec::new(),
+        }
+    }
+
+    fn plugin(&self, id: Tuid) -> Option<&Vst3Stage> {
+        self.vst.iter().find(|s| s.id == id && !s.is_leaving())
+    }
+
     fn present(&self, e: Effect) -> bool {
         match e {
             Effect::DeClick => self.declick.is_some(),
@@ -153,6 +201,7 @@ impl Stages {
             Effect::ParametricEq => self.peq.is_some(),
             Effect::Crossfeed => self.crossfeed.is_some(),
             Effect::Convolver => self.conv.is_some(),
+            Effect::Vst3(id) => self.plugin(id).is_some_and(Vst3Stage::is_present),
         }
     }
 
@@ -164,6 +213,12 @@ impl Stages {
             Effect::ParametricEq => self.peq = None,
             Effect::Crossfeed => self.crossfeed = None,
             Effect::Convolver => self.conv = None,
+            // Fades out first.
+            Effect::Vst3(id) => {
+                for s in self.vst.iter_mut().filter(|s| s.id == id) {
+                    s.leave();
+                }
+            }
         }
     }
 
@@ -200,7 +255,16 @@ impl Stages {
                         c.process(data);
                     }
                 }
+                Effect::Vst3(id) => {
+                    if let Some(s) = self.vst.iter_mut().find(|s| s.id == *id && !s.is_leaving()) {
+                        s.process(data);
+                    }
+                }
             }
+        }
+        // Plugins leaving the chain fade out at its end.
+        for s in self.vst.iter_mut().filter(|s| s.is_leaving()) {
+            s.process(data);
         }
     }
 
@@ -223,6 +287,9 @@ impl Stages {
         if let Some(c) = self.conv.as_mut() {
             c.reset();
         }
+        for s in &mut self.vst {
+            s.reset();
+        }
     }
 
     /// Drops the stages that faded out (hum removal, parametric equalizer,
@@ -243,12 +310,17 @@ impl Stages {
         if self.conv.as_ref().is_some_and(|c| c.is_idle()) {
             self.conv = None;
         }
+        // Plugin stages lease and give back instances; one that left is dropped
+        // once it faded out.
+        for s in &mut self.vst {
+            s.maintain();
+        }
+        self.vst.retain(|s| !s.is_leaving() || s.is_leased());
     }
 }
 
 /// The chain before an order change, fading out: alone for `delay` frames, then
 /// crossfading over `total`.
-#[derive(Clone)]
 struct Switch {
     order: Vec<Effect>,
     stages: Stages,
@@ -304,7 +376,30 @@ impl Chain {
         if let Some(x) = c.stages.conv.as_mut() {
             x.reset();
         }
+        // Plugins whose instance is ready start wet.
+        c.start_plugins(Duration::ZERO);
         c
+    }
+
+    /// The start of a run: plugin stages whose instance is ready, or gets ready
+    /// within `wait` (for all of them), start at the plugin's output.
+    pub fn start_plugins(&mut self, wait: Duration) {
+        stage::start_all(self.stages.vst.iter_mut(), wait);
+    }
+
+    /// A plugin stage that is on waits for its instance.
+    pub fn wants_plugins(&self) -> bool {
+        self.stages.vst.iter().any(Vst3Stage::wants_lease)
+    }
+
+    /// The plugins' latency in frames (reported, not compensated: Faz 38).
+    pub fn plugin_latency(&self) -> u32 {
+        self.stages
+            .vst
+            .iter()
+            .filter(|s| s.is_present())
+            .map(Vst3Stage::latency)
+            .sum()
     }
 
     /// A chain without effects (DoP: payload bits pass untouched).
@@ -382,6 +477,31 @@ impl Chain {
             };
             c.configure(&off, None);
         }
+        // Plugin stages: one per plugin of the chain that the settings name.
+        for e in order.iter() {
+            let Effect::Vst3(id) = *e else {
+                continue;
+            };
+            let Some(p) = dsp.plugins.iter().find(|p| p.id == id) else {
+                continue;
+            };
+            if let Some(st) = s.vst.iter_mut().find(|x| x.id == id && !x.is_leaving()) {
+                if Arc::ptr_eq(st.slot(), &p.slot) {
+                    st.set_on(p.on);
+                    continue;
+                }
+                st.leave();
+            }
+            s.vst
+                .push(Vst3Stage::new(Arc::clone(&p.slot), rate, ch, p.on));
+        }
+        for st in s.vst.iter_mut().filter(|x| !x.is_leaving()) {
+            let named =
+                order.contains(&Effect::Vst3(st.id)) && dsp.plugins.iter().any(|p| p.id == st.id);
+            if !named {
+                st.leave();
+            }
+        }
     }
 
     /// Click removal follows the settings: its settings change in place, switching
@@ -421,7 +541,7 @@ impl Chain {
         let total = (u64::from(self.rate) * u64::from(SWITCH_MS) / 1000).max(1) as u32;
         Switch {
             order: self.order.clone(),
-            stages: self.stages.clone(),
+            stages: self.stages.fork(),
             pos: 0,
             delay: 0,
             total,
@@ -430,13 +550,20 @@ impl Chain {
     }
 
     /// Takes the order `members`, crossfading when the stages that change the
-    /// signal come in another sequence.
+    /// signal come in another sequence (a plugin coming or leaving fades itself).
     fn reorder(&mut self, dsp: &Dsp, members: Vec<Effect>) {
+        let leaving: Vec<Effect> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|e| e.plugin().is_some() && !members.contains(e))
+            .collect();
         let before: Vec<Effect> = self
             .order
             .iter()
             .copied()
             .filter(|e| self.stages.present(*e))
+            .filter(|e| e.plugin().is_none() || members.contains(e))
             .collect();
         let s = &self.stages;
         let after: Vec<Effect> = members
@@ -451,6 +578,7 @@ impl Chain {
                     (dsp.crossfeed_active() && self.channels == 2) || s.crossfeed.is_some()
                 }
                 Effect::Convolver => dsp.convolver.is_active() || s.conv.is_some(),
+                Effect::Vst3(_) => s.present(*e),
             })
             .collect();
         if before != after && !before.is_empty() {
@@ -460,6 +588,9 @@ impl Chain {
             if !members.contains(&e) {
                 self.stages.drop(e);
             }
+        }
+        for e in leaving {
+            self.stages.drop(e);
         }
         self.order = members;
         self.pending = false;
@@ -518,7 +649,9 @@ impl Chain {
 
     /// A stage changes the samples (or a crossfade runs).
     pub fn processed(&self) -> bool {
-        self.old.is_some() || self.order.iter().any(|e| self.stages.present(*e))
+        self.old.is_some()
+            || self.order.iter().any(|e| self.stages.present(*e))
+            || self.stages.vst.iter().any(Vst3Stage::is_present)
     }
 
     /// The convolver's kernel in use.
@@ -658,9 +791,20 @@ mod tests {
     #[test]
     fn keys_round_trip_and_the_default_is_the_old_order() {
         for e in Effect::ALL {
-            assert_eq!(Effect::from_key(e.key()), Some(e));
+            assert_eq!(Effect::from_key(&e.key()), Some(e));
         }
         assert_eq!(Effect::from_key("vst3:foo"), None);
+        // A VST3 plugin: its class id in hex (Faz 38), any case; never zero.
+        let id = Tuid::new(0x0123_4567, 0x89AB_CDEF, 0x0011_2233, 0x4455_6677);
+        let e = Effect::Vst3(id);
+        assert_eq!(e.key(), "vst3:0123456789ABCDEF0011223344556677");
+        assert_eq!(Effect::from_key(&e.key()), Some(e));
+        assert_eq!(
+            Effect::from_key("VST3:0123456789abcdef0011223344556677"),
+            Some(e)
+        );
+        assert_eq!(Effect::from_key(&format!("vst3:{}", "0".repeat(32))), None);
+        assert_eq!(e.plugin(), Some(id));
         assert_eq!(Dsp::default().chain, DEFAULT_CHAIN);
         let dup = [Effect::Crossfeed, Effect::Equalizer, Effect::Crossfeed];
         assert_eq!(members(&dup), [Effect::Crossfeed, Effect::Equalizer]);

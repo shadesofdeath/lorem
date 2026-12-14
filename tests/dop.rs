@@ -230,6 +230,7 @@ fn dop_reaches_the_device_bit_perfect_whatever_the_dsp() {
             Effect::Equalizer,
             Effect::ParametricEq,
         ],
+        plugins: Vec::new(),
         speed: 1.5,
         fade_ms: 150,
     });

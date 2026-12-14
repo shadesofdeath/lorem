@@ -42,6 +42,8 @@ pub(super) enum PrefsDone {
     Status(String),
     /// Advanced › Reset all settings, confirmed.
     Reset,
+    /// DSP › VST3 › Add folder…: the chosen folder (Faz 38).
+    Vst3Folder(PathBuf),
 }
 
 impl Gui {
@@ -121,7 +123,10 @@ impl Gui {
                 }
                 Reapply::Dsp => self.push_dsp(),
                 // Also the DSP Manager (Faz 33).
-                Reapply::Equalizer => self.sync_dsp_windows(None),
+                Reapply::Equalizer => {
+                    self.sync_dsp_windows(None);
+                    self.refresh_vst3_page();
+                }
                 Reapply::Output => {
                     self.sync_output_env();
                     self.ctl.set_dsd_output(self.settings.output.dsd_output);
@@ -270,6 +275,11 @@ impl Gui {
             }
             // The window resets the box itself.
             PrefsCmd::ResetFormat(_) => {}
+            PrefsCmd::Vst3AddFolder
+            | PrefsCmd::Vst3RemoveFolder(_)
+            | PrefsCmd::Vst3SystemFolder(_)
+            | PrefsCmd::Vst3Scan
+            | PrefsCmd::Vst3Unblock(_) => self.vst3_command(c),
         }
         self.apply();
     }
@@ -284,6 +294,7 @@ impl Gui {
             }
             PrefsDone::Status(text) => self.ctl.message(text),
             PrefsDone::Reset => self.reset_all_settings(),
+            PrefsDone::Vst3Folder(dir) => self.vst3_folder_added(dir),
         }
     }
 
@@ -401,7 +412,7 @@ impl Gui {
     /// Runs a modal dialog owned by the Preferences window (the main window
     /// when it is closed) from a deferred task; its answer comes back through
     /// `APP_DIALOG`.
-    fn prefs_dialog(&self, f: impl FnOnce(WindowId) -> Option<PrefsDone> + 'static) {
+    pub(super) fn prefs_dialog(&self, f: impl FnOnce(WindowId) -> Option<PrefsDone> + 'static) {
         let owner = self.prefs.as_ref().map_or(self.main, |p| p.win());
         let main = self.main;
         let tx = self.dialog_tx.clone();

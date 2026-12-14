@@ -14,4 +14,5 @@ pub mod replaygain;
 pub mod ring;
 pub mod tap;
 pub mod tempo;
+pub mod vst3;
 pub mod waveform;
