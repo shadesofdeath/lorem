@@ -79,6 +79,8 @@ Get the latest version from [Releases](https://github.com/shadesofdeath/lorem/re
 
 Builds are provided for **x64**, **x86** and **ARM64**. Lorem needs Windows 10 version 1809 or later, or Windows 11, and nothing else.
 
+The executables are not code-signed, so Windows SmartScreen may warn the first time you run one: choose **More info**, then **Run anyway**.
+
 ## Building from source
 
 You need the Rust stable toolchain for MSVC and the Visual Studio 2022 Build Tools (the MSVC compiler and the Windows SDK).

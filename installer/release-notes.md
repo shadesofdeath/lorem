@@ -65,6 +65,9 @@ Windows and an English and Turkish interface.
 
 Requirements: Windows 10 version 1809 or later, or Windows 11. Nothing else to install.
 
+The executables are not code-signed, so Windows SmartScreen may warn the first time you run
+one: choose More info, then Run anyway.
+
 Check the downloads with `SHA256SUMS.txt`: `sha256sum -c SHA256SUMS.txt`, or
 `Get-FileHash <file>` in PowerShell.
 
