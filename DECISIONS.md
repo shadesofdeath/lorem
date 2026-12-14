@@ -956,3 +956,23 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 43] Seekbar çizimi: slider'da A..B bandı iz ile dolgu arasında accent %40 hap, A/B 2 px accent işaretleri izin 3 px üstüne/altına taşar (başparmak altında çizilmez); dalga formunda çubukların arkasında accent %12 bant ve tam yükseklik işaretler — tema belirteçleriyle, döngü yokken çizim aynı (goldenlar değişmedi).
 - [Faz 43] Model'e tek alan (`extras: playmodes::Extras`) eklendi, mantık yeni `playmodes` modülünde saf fonksiyonlar — eşzamanlı birleştirmelerde çatışmayı azaltmak ve test edilebilirlik için.
 - [Faz 43] `Player::seek` artık `&mut Model` alır (döngü dışına seek döngüyü silsin) — kural her seek yolunda tek yerde uygulansın.
+- [Faz 45] Yapılandırma: `[tagging]` bölümü, `[[tagging.quick]]` listesi, en çok 20 girdi; boş liste yazılmaz, varsayılan dosyada yalnız başlık — README şeması aynen kalır, yeni anahtar `BEYOND_README`'de.
+- [Faz 45] Alanı boş ya da geçersiz girdi silinmez, menüde seçilince bildirilir — kısayollar konuma bağlı, girdi düşerse sonrakiler kayardı.
+- [Faz 45] Kipler set/add/toggle/clear; toggle büyük/küçük harf duyarsız ve yalnız seçili her dosyada değerlerin hepsi varsa kaldırır; tek değerli alanda add değiştirir — çoklu seçimde öngörülebilir tek tık davranışı.
+- [Faz 45] `Rating` alanı kitaplık puanını yazar, dosya etiketini değil — uygulamada puan kitaplıkta tutuluyor (Ctrl+1..5 ile aynı yol).
+- [Faz 45] Plan etiket yazıcı iş parçacığında dosyaların güncel değerlerinden yapılır, sonra normal `write_tags` yolu — arayüz iş parçacığı dosya okumaz; erteleme ve hata bildirimi ortak kalır. Geri alma yok (uygulamada toplu düzenleyici dışında etiket geri alma yok).
+- [Faz 45] Kısayollar konuma bağlı (`tags.quick.N`); taşıma bağları taşımaz — kısayol dosyası hazır ayar adına bağlı kalmasın.
+- [Faz 45] Tercihler'de yeni "Etiketleme" sayfası Kitaplık'tan sonra; seçim değeri `UiIndex` (hiç kirli sayılmaz); "Tüm ayarları sıfırla" hazır ayarları korur.
+- [Faz 45] Düzen menüsünde Hızlı etiketler her zaman var (boşsa gri satır + düzenle); satır ve ağaç menüsünde yalnız hazır ayar varken — varsayılan yapılandırma ve altın görüntüler birebir kalsın.
+- [Faz 47] Harici etiketler ayrı `external_tags` tablosunda, `CREATE TABLE IF NOT EXISTS` ile; şema sürümü artmadı — başka dalın v6 göçüyle çakışmasın, sıra bağımsız olsun.
+- [Faz 47] Saklanan parça satırlarına katman uygulanmış olarak yazılır (`upsert_all`), pencerede `TrackStore::upsert` uygular — sorgu, ağaç, filtre paneli, sütunlar ve başlık biçimleri ayrı kod yolu olmadan görür; yeniden tarama otomatik yeniden uygular.
+- [Faz 47] Anahtar yol + alt parça, ayırıcı normalleştirilmiş, büyük/küçük harf duyarsız (SQLite NOCASE, pencerede küçük harf) — CUE parçaları ayrı tutulur, yollar Windows gibi eşleşir.
+- [Faz 47] "Etiketlenemez" sınıfı yalnız kalıcı nedenler: yazılamayan biçim, salt okunur öznitelik, erişim reddi, yazma koruması, salt okunur dosya sistemi; eksik ya da kilitli dosya hata kalır — geçici sorunda kitaplığa sessizce veri yığılmasın.
+- [Faz 47] Yalnız metin alanları saklanır (Set/Remove); resim, şarkı sözü, ReplayGain, istatistik saklanmaz ve bildirilir — katman TrackInfo/Fields alanlarına karşılık gelir.
+- [Faz 47] Dosyaya bir alan başarıyla yazılınca o alanın harici değeri düşer — dosyada daha yeni değer var; dışa aktarma da aynı mekanizmayla temizlenir.
+- [Faz 47] "Sor" kipi Evet/Hayır iletişim kutusu (ertelenmiş görev); "her zaman" seçeneği yok — ayar Tercihler'de; mevcut `dialogs::ask` yolu yeniden kullanıldı.
+- [Faz 47] Özellikler'de yazılamayan biçim, salt okunur dosya ve CUE parçası `never` dışında düzenlenebilir, not satırı hata satırının yerinde — kullanıcı önceden bilir; `read_fields` salt okunur dosyayı yazılamaz sayar.
+- [Faz 47] Toplu etiket düzenleyici CUE parçalarını eskisi gibi almaz; yalnız dosyalarda katman uygulanır ve "kitaplıkta saklandı" notu `library` kipinde gösterilir — toplu düzenleyici dosya tabanlı.
+- [Faz 47] Hızlı etiketin CUE parçalarında planı dosya planından ayrı hesaplanır (toggle iki grup için ayrı karar verir) — CUE parçaları aynı yolu farklı alt parçayla paylaşır, yazıcı planı yol tabanlı.
+- [Faz 47] Satırı olmayan dosyaların (kitaplık dışı çalma listesi dosyaları) harici etiketleri de saklanır; eksik parçalar silinince harici satırlar kalır — küçük veri; "Harici etiketleri temizle" ile silinir.
+- [Faz 47] Komutlar Kitaplık › Etiketleme alt menüsünde (satır menüsünün Etiketleme alt menüsü de); üst seviyeye öğe eklenmedi — altın görüntüler değişmez.
