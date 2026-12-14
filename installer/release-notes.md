@@ -8,24 +8,37 @@ Windows and an English and Turkish interface.
 
 ## Features
 
-- **Two layouts:** Classic and Advanced, switched instantly from View › Layout.
+- **Layouts:** Classic and Advanced, switched instantly from View › Layout, and a Custom layout
+  arranged panel by panel; a waveform seekbar and a mini player that stays on top.
 - **Playback:** gapless, ReplayGain (tags and an EBU R128 scanner), queue, Stop after current,
-  resume where you left off, pause/stop fades, crossfade, resampling, an equalizer window and
-  playback speed.
+  resume where you left off, pause/stop fades, album-aware crossfade, resampling, an equalizer
+  window and playback speed; a sleep timer, chapters, resume points for long tracks, and a smart
+  shuffle that weighs ratings, plays and skips and keeps artists and albums apart.
+- **Sound:** a parametric EQ with AutoEQ headphone profiles (search, load, import and export) and
+  headphone crossfeed.
 - **Output:** WASAPI shared and exclusive (bit-perfect) modes, an output device menu and an
   automatic switch when the device changes.
 - **Formats:** FLAC, MP3, AAC/M4A, ALAC, Ogg Vorbis, Opus, WAV, AIFF, WavPack, APE, DSD
-  (DSF/DFF, played as PCM), CUE sheets and internet radio (HTTP/Icecast).
+  (DSF/DFF, played as PCM or sent to the DAC as DoP), CUE sheets and internet radio
+  (HTTP/Icecast).
 - **Library:** watched folders with live updates, an Artist › Album tree with Genre, Year and
   Folder views, instant search, a query language, autoplaylists, album artists and
-  compilations, multi-value tags, play statistics and 1–5 ratings; smooth with 150,000 tracks.
-- **Tags:** reading, writing, batch editing and tags from file names.
+  compilations, multi-value tags, play and skip counts and 1–5 ratings; smooth with 150,000
+  tracks. Ready-made smart playlists, a listening history with statistics, and a similar-artist
+  radio built from the library (with optional Last.fm suggestions).
+- **Library health center:** duplicates, missing tags, album tag conflicts, track number gaps,
+  missing covers, broken files, lossy sources, checksum errors and dynamic range.
+- **Tags:** reading, writing, a bulk tag editor with live preview (templates, regular
+  expressions, numbering, tags from file names, MusicBrainz matching, undo), and import and
+  export of ratings and play counts stored in tags.
+- **Files:** a converter (FLAC, ALAC, WavPack, APE, WAV, Opus, AAC, MP3, WMA) and a file
+  organizer that moves, copies and renames by pattern, with undo.
 - **Album art:** embedded pictures, images in the folder, MusicBrainz and Cover Art Archive,
   a disk cache, export and embed.
 - **Lyrics:** from tags, `.lrc`/`.txt` files next to the track, then LRCLIB; synced lines with
   auto-scroll and word highlighting, click a line to seek, ±0.5 s offset, save as `.lrc` or
   embed, a search dialog and an editor.
-- **Playlists:** tabs, drag and drop, undo/redo, sorting by column, configurable columns, grouping,
+- **Playlists:** tabs, drag and drop, undo/redo, sorting by column, custom columns, grouping,
   type-to-find, cut/copy/paste, Show in Explorer, removal of dead and duplicate entries,
   M3U/M3U8/PLS.
 - **Internet radio:** a station browser for radio-browser.info.
@@ -34,6 +47,8 @@ Windows and an English and Turkish interface.
   hotkeys.
 - **Services:** Last.fm and ListenBrainz scrobbling, Discord Rich Presence and update
   notifications (nothing is downloaded or installed automatically).
+- **Plugins:** custom commands, event hooks and plugin processes that talk to Lorem over
+  standard input and output.
 - **Settings:** a Preferences window and a TOML config file, customizable keyboard shortcuts and
   a portable mode.
 
