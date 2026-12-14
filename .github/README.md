@@ -8,13 +8,13 @@ Written in Rust on plain Win32 and Direct2D. Compact, plain and fast, with no we
 
 [Download](https://github.com/shadesofdeath/lorem/releases/latest) · [Features](#features) · [Screenshots](#screenshots) · [Build](#building-from-source)
 
-<img src="../docs/screenshots/classic-dark.png" alt="Lorem, Classic layout, dark theme" width="880">
+<img src="../docs/screenshots/advanced-dark.png" alt="Lorem: Advanced layout, dark theme, waveform seekbar and synced lyrics" width="880">
 
 </div>
 
 ## Why Lorem
 
-- **Native and light.** A single executable of about 12 MB. It starts in a blink and idles in a few megabytes of memory.
+- **Native and light.** One executable of about 12 MB, nothing else to install. It opens in under 0.2 s and idles at about 7 MB of private memory with software rendering (GPU rendering adds the graphics driver's own memory).
 - **Built for big libraries.** A 150,000-track library stays smooth, from search and the library tree to scrolling a playlist.
 - **Plain by design.** No blur, shadows, gradients or animations. Square corners. Light and Dark themes follow Windows.
 - **Serious about sound.** Gapless playback, WASAPI exclusive (bit-perfect) output, ReplayGain, DSD over PCM and a parametric EQ with headphone profiles.
@@ -63,12 +63,12 @@ Written in Rust on plain Win32 and Direct2D. Compact, plain and fast, with no we
 
 | | |
 |---|---|
-| <img src="../docs/screenshots/advanced-light.png" alt="Advanced layout, light theme"> | <img src="../docs/screenshots/parametric-eq.png" alt="Parametric EQ with an AutoEQ profile"> |
-| Advanced layout, light theme | Parametric EQ with a headphone profile |
+| <img src="../docs/screenshots/classic-light.png" alt="Classic layout, light theme"> | <img src="../docs/screenshots/parametric-eq.png" alt="Parametric EQ with an AutoEQ profile"> |
+| Classic layout, light theme | Parametric EQ with a headphone profile |
 | <img src="../docs/screenshots/statistics.png" alt="Listening statistics"> | <img src="../docs/screenshots/bulk-tags.png" alt="Bulk tag editor"> |
 | Listening statistics | Bulk tag editor |
-| <img src="../docs/screenshots/lyrics.png" alt="Synced lyrics"> | <img src="../docs/screenshots/mini-player.png" alt="Mini player"> |
-| Synced lyrics | Mini player |
+| <img src="../docs/screenshots/custom-dark.png" alt="Custom layout"> | <img src="../docs/screenshots/mini-player.png" alt="Mini player"> |
+| Custom layout | Mini player |
 
 ## Download
 
