@@ -61,6 +61,12 @@ impl Resampler {
             / u128::from(self.in_rate)) as u64
     }
 
+    /// The filter's delay in output frames: also how far an input sample's
+    /// response reaches past it.
+    pub fn delay(&self) -> usize {
+        self.inner.output_delay()
+    }
+
     /// Input frames fed in this run.
     pub fn in_total(&self) -> u64 {
         self.in_total

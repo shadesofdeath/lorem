@@ -412,12 +412,18 @@ fn resampled(ir: &ImpulseResponse, rate: u32) -> Result<Vec<Vec<f32>>, String> {
     let ch = ir.channels();
     let mut r = Resampler::new(ir.rate, rate, ch)?;
     let frames = ir.frames();
-    let mut interleaved = Vec::with_capacity(frames * ch);
+    // The filter's response to the last samples reaches past them: zeros after
+    // the response let it out whole (cut, it would change the level of an
+    // impulse response whose energy is at its end).
+    let reach = r.delay() as u64 * u64::from(ir.rate) / u64::from(rate) + 2;
+    let padded = frames + reach as usize;
+    let mut interleaved = Vec::with_capacity(padded * ch);
     for i in 0..frames {
         for c in &ir.data {
             interleaved.push(c[i]);
         }
     }
+    interleaved.resize(padded * ch, 0.0);
     let mut out = Vec::new();
     r.process(&interleaved, &mut out);
     r.finish(&mut out);
@@ -427,6 +433,23 @@ fn resampled(ir: &ImpulseResponse, rate: u32) -> Result<Vec<Vec<f32>>, String> {
         for (p, v) in planar.iter_mut().zip(frame) {
             p.push(v * scale);
         }
+    }
+    // Back to the response's own length plus what the filter added that is not
+    // silent (below -120 dB of the peak).
+    let peak = planar
+        .iter()
+        .flat_map(|p| p.iter())
+        .fold(0.0f32, |m, v| m.max(v.abs()));
+    let own = r.out_frames_for(frames as u64) as usize;
+    let floor = peak * 1e-6;
+    let end = planar
+        .iter()
+        .map(|p| p.iter().rposition(|v| v.abs() > floor).map_or(0, |i| i + 1))
+        .max()
+        .unwrap_or(0)
+        .max(own);
+    for p in &mut planar {
+        p.truncate(end);
     }
     Ok(planar)
 }
@@ -1630,6 +1653,22 @@ mod tests {
         assert!((k.frames() as f64 - want_len).abs() < 4.0);
         // A new rate is a new kernel.
         assert_ne!(k.key(), prepare(&ir, 48_000, false).unwrap().key());
+        // A response whose energy is at its very end (a pure delay) keeps its
+        // level: the filter's reach past the last sample is not cut off.
+        let mut d = vec![0.0f32; 481];
+        d[480] = 1.0;
+        let delay = ImpulseResponse::new(PathBuf::new(), 48_000, vec![d.clone()]).unwrap();
+        for rate in [44_100, 96_000, 192_000] {
+            let r = resampled(&delay, rate).unwrap();
+            for f in [0.0, 100.0, 1000.0, 2000.0] {
+                let (before, after) = (response(&d, 48_000, f), response(&r[0], rate, f));
+                let db = 20.0 * (after / before).log10();
+                assert!(db.abs() < 0.05, "{rate} Hz, {f} Hz: {db:.3} dB");
+            }
+            let at = peak_index(&r[0]);
+            let want = 480 * rate as usize / 48_000;
+            assert!(at.abs_diff(want) <= 1, "{rate}: peak at {at}, not {want}");
+        }
     }
 
     #[test]

@@ -1224,6 +1224,18 @@ impl Gui {
         self.ctl.env.crossfeed = d.is_on(Effect::Crossfeed);
     }
 
+    /// The DSP settings change the sound (Preferences › Output, bit-perfect line):
+    /// the convolver only with an impulse response it can use (Faz 33).
+    fn dsp_shapes_sound(&self) -> bool {
+        let d = &self.settings.dsp;
+        if !d.shapes_sound() {
+            return false;
+        }
+        let mut others = d.clone();
+        others.convolver_enabled = false;
+        others.shapes_sound() || self.loaded_ir().is_some()
+    }
+
     /// The impulse response of `dsp.convolver_file`, if it was read.
     fn loaded_ir(&self) -> Option<Arc<ImpulseResponse>> {
         match &self.ir {
@@ -1764,10 +1776,7 @@ impl Gui {
                     };
                     self.prefs = PrefsWindow::open(self.main, &env);
                     let values = self.prefs_values();
-                    let bit_perfect = self
-                        .ctl
-                        .m
-                        .bit_perfect_text(self.settings.dsp.shapes_sound());
+                    let bit_perfect = self.ctl.m.bit_perfect_text(self.dsp_shapes_sound());
                     if let Some(w) = &mut self.prefs {
                         w.set_values(values);
                         w.set_devices(self.devices.clone());
