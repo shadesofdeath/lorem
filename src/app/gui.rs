@@ -190,6 +190,8 @@ fn safe_file_name(name: &str) -> String {
 const ID_RENAME: u16 = 100;
 /// Control id of the layout B library search box.
 const ID_SEARCH: u16 = 101;
+/// Control id of the filter panel's search box (Faz 32c).
+const ID_FILTER_SEARCH: u16 = 102;
 const EN_SETFOCUS: u16 = 0x0100;
 const EN_KILLFOCUS: u16 = 0x0200;
 const EN_CHANGE: u16 = 0x0300;
@@ -267,6 +269,10 @@ pub struct Gui {
     /// (rect, dark theme, font size) or `None` while hidden.
     search_edit: Option<Edit>,
     search_sync: Option<(Rect, bool, i32)>,
+    /// The same for the filter panel's search box (Faz 32c); the sync key also
+    /// holds the cue, which follows the language.
+    filter_edit: Option<Edit>,
+    filter_sync: Option<(Rect, bool, i32, &'static str)>,
     /// OLE drop target of the main window (revoked on destroy).
     drop_target: Option<DropTarget>,
     /// Tray icon, second-instance commands and global hotkeys (§16).
@@ -820,8 +826,10 @@ impl Gui {
     }
 
     /// Shows the search box EDIT over the library panel's search frame (layout B,
-    /// custom layout; created on first use) or hides it without one.
+    /// custom layout; created on first use) or hides it without one. The filter
+    /// panel's search box follows along.
     fn sync_search(&mut self) {
+        self.sync_filter_search();
         let Some(b) = self.ctl.f.library() else {
             if self.search_sync.take().is_some() {
                 if let Some(e) = &self.search_edit {
@@ -871,6 +879,75 @@ impl Gui {
     /// The search box EDIT has the keyboard focus.
     fn search_has_focus(&self) -> bool {
         self.search_edit.as_ref().is_some_and(|e| e.has_focus())
+    }
+
+    /// Shows the filter panel's search box EDIT over its frame (the custom layout
+    /// with the filter panel; created on first use, with the panel's text) or
+    /// hides it without the panel.
+    fn sync_filter_search(&mut self) {
+        let Some(area) = self.ctl.f.filter() else {
+            if self.filter_sync.take().is_some() {
+                if let Some(e) = &self.filter_edit {
+                    let had_focus = e.has_focus();
+                    e.show(false);
+                    if had_focus {
+                        self.main.focus();
+                    }
+                }
+            }
+            return;
+        };
+        let s = self.ctl.u.scale;
+        let b = crate::ui::widgets::facets::search_box(area, s);
+        let rect = crate::ui::widgets::controls::edit_line_rect(b.edit, s);
+        let t = &self.ctl.u.t;
+        let font_px = (crate::ui::draw::BASE_PX * s).round() as i32;
+        let cue = crate::ui::widgets::facets::search_cue();
+        let want = (rect, t.dark, font_px, cue);
+        if self.filter_edit.is_none() {
+            match Edit::create(self.main, ID_FILTER_SEARCH, rect, false, font_px) {
+                Ok(e) => {
+                    e.set_limit(200);
+                    e.set_margins(0, 0);
+                    // Its change notice finds the panel's text already there.
+                    e.set_text(&self.ctl.u.filter.search);
+                    self.filter_edit = Some(e);
+                }
+                Err(e) => {
+                    log_error!("filter search box: {e}");
+                    return;
+                }
+            }
+        }
+        if let Some(e) = &self.filter_edit {
+            self.main
+                .set_child_edit_colors_for(e.id(), t.text, t.search_bg);
+            // The panel's text may have changed while the box was hidden.
+            if e.text() != self.ctl.u.filter.search {
+                e.set_text(&self.ctl.u.filter.search);
+            }
+        }
+        if self.filter_sync == Some(want) {
+            return;
+        }
+        if let Some(e) = self.filter_edit.as_mut() {
+            e.set_font_px(font_px);
+            e.set_dark(t.dark);
+            e.set_cue(cue);
+            e.set_rect(rect);
+            e.show(true);
+        }
+        self.filter_sync = Some(want);
+    }
+
+    /// The filter panel's search box EDIT has the keyboard focus.
+    fn filter_search_has_focus(&self) -> bool {
+        self.filter_edit.as_ref().is_some_and(|e| e.has_focus())
+    }
+
+    /// The window or one of its search boxes has the keyboard focus.
+    fn window_has_focus(&self) -> bool {
+        self.main.has_focus() || self.search_has_focus() || self.filter_search_has_focus()
     }
 
     /// Client origin in screen pixels.
@@ -2261,6 +2338,18 @@ impl Gui {
                 }
             }
         }
+        // The filter panel's box first: giving it up must not take the focus
+        // back from the library's box taking it in the same event.
+        match fx.filter_search_focus {
+            Some(true) => {
+                self.sync_search();
+                if let Some(e) = &self.filter_edit {
+                    e.focus();
+                }
+            }
+            Some(false) if self.filter_search_has_focus() => self.main.focus(),
+            _ => {}
+        }
         match fx.search_focus {
             Some(true) => {
                 self.sync_search();
@@ -2354,7 +2443,7 @@ impl Gui {
                 lib.tree_tracks(seq, pick);
             }
             if let Some(q) = fx.filter_query {
-                lib.facets(q.seq, q.levels, q.tracks);
+                lib.facets(q.seq, q.levels, q.search, q.tracks);
             }
         }
         self.forward_scrobbles(fx.scrobble);
@@ -4081,7 +4170,7 @@ impl Gui {
             // and arrive after it (e.g. a click that focuses the window and opens a
             // menu): act on the focus the window has now, not on the stale message.
             Event::SetFocus | Event::KillFocus => {
-                let focused = self.main.has_focus() || self.search_has_focus();
+                let focused = self.window_has_focus();
                 self.ctl.focus_changed(focused);
                 None
             }
@@ -4330,12 +4419,78 @@ impl Gui {
                     EN_SETFOCUS | EN_KILLFOCUS => {
                         let has = self.search_has_focus();
                         self.ctl.search_focus_changed(has);
-                        self.ctl.focus_changed(has || self.main.has_focus());
+                        let focused = self.window_has_focus();
+                        self.ctl.focus_changed(focused);
                     }
                     _ => {}
                 }
                 self.apply();
                 None
+            }
+            Event::Command {
+                id: ID_FILTER_SEARCH,
+                code,
+                ..
+            } => {
+                match code {
+                    EN_CHANGE => {
+                        let text = self
+                            .filter_edit
+                            .as_ref()
+                            .map(|e| e.text())
+                            .unwrap_or_default();
+                        self.ctl.filter_search_changed(&text);
+                    }
+                    EN_SETFOCUS | EN_KILLFOCUS => {
+                        let has = self.filter_search_has_focus();
+                        self.ctl.filter_search_focus_changed(has);
+                        let focused = self.window_has_focus();
+                        self.ctl.focus_changed(focused);
+                    }
+                    _ => {}
+                }
+                self.apply();
+                None
+            }
+            Event::EditKey { ctl, vk, mods }
+                if self.filter_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
+            {
+                match vk {
+                    // Clears the box (the lists follow at once), or gives an empty
+                    // one's focus to the lists.
+                    VK_ESCAPE if !mods.any() => {
+                        if self.ctl.filter_search_clear(&self.gfx) {
+                            if let Some(e) = &self.filter_edit {
+                                e.set_text("");
+                            }
+                        }
+                        self.apply();
+                        Some(0)
+                    }
+                    VK_RETURN | VK_DOWN if !mods.any() => {
+                        self.ctl.filter_search_commit(&self.gfx);
+                        self.apply();
+                        Some(0)
+                    }
+                    VK_TAB if !mods.ctrl && !mods.alt => {
+                        self.ctl.filter_search_tab(mods.shift);
+                        self.apply();
+                        Some(0)
+                    }
+                    // Alt / F10: the menu bar takes the keyboard (as from the window).
+                    VK_MENU | VK_F10 => {
+                        self.main.focus();
+                        self.ctl.key_down(&self.gfx, vk, mods, false);
+                        self.apply();
+                        Some(0)
+                    }
+                    // Application shortcuts work while typing (Ctrl+P, F2, Alt+Enter…).
+                    _ if self.ctl.edit_shortcut(&self.gfx, vk, mods) => {
+                        self.apply();
+                        Some(0)
+                    }
+                    _ => None,
+                }
             }
             Event::EditKey { ctl, vk, mods }
                 if self.search_edit.as_ref().is_some_and(|e| e.id() == ctl) =>
@@ -4617,6 +4772,8 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         rename_edit: None,
         search_edit: None,
         search_sync: None,
+        filter_edit: None,
+        filter_sync: None,
         drop_target: None,
         desktop: desktop::Desktop::new(main),
         dialog_tx,

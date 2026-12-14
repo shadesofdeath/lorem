@@ -3,8 +3,8 @@
 //! separators) are joined with `; ` (§11 "Çoklu değer" → `track_values`).
 
 use super::fields::{
-    self, FieldMap, ALBUM, ALBUM_ARTIST, ARTIST, COMMENT, DATE, DISC, DISCS, GENRE, TITLE, TRACK,
-    TRACKS,
+    self, FieldMap, ALBUM, ALBUM_ARTIST, ARTIST, COMMENT, COMPOSER, DATE, DISC, DISCS, GENRE,
+    TITLE, TRACK, TRACKS,
 };
 use super::native::{self, Extras};
 use crate::library::track::TrackInfo;
@@ -95,6 +95,7 @@ fn apply_fields(t: &mut TrackInfo, f: &FieldMap) {
     t.album = text(ALBUM);
     t.album_artist = text(ALBUM_ARTIST);
     t.genre = text(GENRE);
+    t.composer = text(COMPOSER);
     t.comment = text(COMMENT);
     t.date = f
         .get(DATE)

@@ -12,6 +12,9 @@ pub struct TrackInfo {
     pub album: String,
     pub date: String,
     pub genre: String,
+    /// Several values joined with `; ` (Faz 32c; the library keeps it from schema
+    /// version 5 on).
+    pub composer: String,
     pub comment: String,
     pub track_no: u32,
     pub track_total: u32,
@@ -138,6 +141,7 @@ impl TrackInfo {
             "album" => s(&self.album),
             "date" | "year" => s(&self.date),
             "genre" => s(&self.genre),
+            "composer" => s(&self.composer),
             "comment" => s(&self.comment),
             "tracknumber" | "track" => n(self.track_no),
             "totaltracks" => n(self.track_total),
@@ -173,6 +177,7 @@ pub enum FieldId {
     Album,
     Date,
     Genre,
+    Composer,
     Comment,
     TrackNo,
     TrackTotal,
@@ -204,6 +209,7 @@ impl FieldId {
             "album" => FieldId::Album,
             "date" | "year" => FieldId::Date,
             "genre" => FieldId::Genre,
+            "composer" => FieldId::Composer,
             "comment" => FieldId::Comment,
             "tracknumber" | "track" => FieldId::TrackNo,
             "totaltracks" => FieldId::TrackTotal,
@@ -235,6 +241,7 @@ impl FieldId {
             FieldId::Album => a.album == b.album,
             FieldId::Date => a.date == b.date,
             FieldId::Genre => a.genre == b.genre,
+            FieldId::Composer => a.composer == b.composer,
             FieldId::Comment => a.comment == b.comment,
             FieldId::TrackNo => a.track_no == b.track_no,
             FieldId::TrackTotal => a.track_total == b.track_total,
@@ -400,6 +407,10 @@ mod tests {
                 comment: String::new(),
                 ..base.clone()
             },
+            TrackInfo {
+                composer: "Bach; Handel".into(),
+                ..base.clone()
+            },
         ];
         for name in names {
             let id = FieldId::of(name);
@@ -409,6 +420,12 @@ mod tests {
                 }
             }
         }
-        assert_eq!(FieldId::of("composer"), FieldId::Other("composer".into()));
+        assert_eq!(FieldId::of("composer"), FieldId::Composer);
+        assert_eq!(FieldId::of("conductor"), FieldId::Other("conductor".into()));
+        assert_eq!(
+            variants[12].field("composer").as_deref(),
+            Some("Bach; Handel")
+        );
+        assert_eq!(base.field("composer"), None);
     }
 }

@@ -224,6 +224,9 @@ fn filter_hit(u: &UiState, area: Rect, x: i32, y: i32) -> Option<Hit> {
         return None;
     }
     let s = u.scale;
+    if facets::search_box(area, s).frame.contains(x, y) {
+        return Some(Hit::FilterSearch);
+    }
     let rects = facets::layout(area, &u.filter, s);
     for (i, (r, list)) in rects.iter().zip(&u.filter.lists).enumerate() {
         if r.header.contains(x, y) {

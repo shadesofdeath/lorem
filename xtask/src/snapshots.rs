@@ -289,9 +289,9 @@ fn filter_row_menu(c: &mut Controller, g: &Gfx) {
     }
 }
 
-/// The panel at its smallest (96 px over the properties, 800×469): the focused
-/// list (the album artists, opened by a click on its header) stays open, the
-/// others fold to their header.
+/// The panel at its smallest (96 px over the properties, 800×469): under the
+/// search box only the focused list shows (the album artists, reached with Tab
+/// from the genres), two whole rows of it.
 fn filter_smallest(c: &mut Controller, g: &Gfx) {
     use lorem::ui::layout_c::{Density, Panel, Spec};
     c.u.c.left_top_h = 1;
@@ -303,11 +303,87 @@ fn filter_smallest(c: &mut Controller, g: &Gfx) {
             density: Density::Detailed,
         },
     );
-    if let Some((x, y)) = filter_header(c, 1) {
+    if let Some((x, y)) = filter_header(c, 0) {
         click(c, g, x, y, Mods::NONE);
     }
-    // Down: the first album artist, scrolled into view.
+    c.key_down(g, 0x09, Mods::NONE, false);
+    // Down twice: the second album artist, scrolled into view by whole rows.
     c.key_down(g, 0x28, Mods::NONE, false);
+    c.key_down(g, 0x28, Mods::NONE, false);
+    c.take_effects();
+}
+
+/// Faz 32c: a click on the search box, then `text` typed and rested on.
+fn filter_type(c: &mut Controller, g: &Gfx, text: &str) {
+    use lorem::ui::widgets::facets;
+    let Some(area) = c.f.filter() else {
+        return;
+    };
+    let b = facets::search_box(area, c.u.scale);
+    let (x, y) = (b.icon.x + 2, b.icon.y + b.icon.h / 2);
+    click(c, g, x, y, Mods::NONE);
+    c.filter_search_changed(text);
+    // Enter fills at once and gives the keyboard to the lists; a click gives it
+    // back to the box.
+    c.filter_search_commit(g);
+    click(c, g, x, y, Mods::NONE);
+}
+
+/// The search box narrows the lists ("window": two titles), focused.
+fn filter_search(c: &mut Controller, g: &Gfx) {
+    filter_layout(c, g);
+    filter_type(c, g, "window");
+    c.take_effects();
+}
+
+/// A search nothing matches: the lists are empty and say so.
+fn filter_no_match(c: &mut Controller, g: &Gfx) {
+    filter_layout(c, g);
+    filter_type(c, g, "zzz");
+    if let Some((x, y)) = filter_header(c, 0) {
+        click(c, g, x, y, Mods::NONE);
+    }
+    c.take_effects();
+}
+
+/// The smallest panel with a search under way.
+fn filter_smallest_search(c: &mut Controller, g: &Gfx) {
+    filter_smallest(c, g);
+    filter_type(c, g, "quiet");
+    c.take_effects();
+}
+
+/// Composers (Faz 32c; the demo tracks have none, so some are given here): the
+/// album list shows composers, one picked.
+fn filter_composer(c: &mut Controller, g: &Gfx) {
+    use lorem::library::facets::Field;
+    let given = [
+        ("Northern Static", "Iver Holm; Ada Brook"),
+        ("Mara Velden", "Mara Velden"),
+        ("The Quiet Engines", "Tomas Rehn"),
+        ("Halvard Trio", "Halvard Lund; Ada Brook"),
+    ];
+    let tracks: Vec<lorem::library::track::TrackInfo> =
+        c.m.store
+            .iter()
+            .filter_map(|t| {
+                let (_, composer) = given.iter().find(|(a, _)| *a == t.album_artist)?;
+                let mut t = (**t).clone();
+                t.composer = (*composer).to_string();
+                Some(t)
+            })
+            .collect();
+    for t in tracks {
+        c.m.store.upsert(t);
+    }
+    filter_layout(c, g);
+    if let Some((x, y)) = filter_header(c, 2) {
+        click(c, g, x, y, Mods::NONE);
+    }
+    if let Some(i) = Field::ALL.iter().position(|f| *f == Field::Composer) {
+        c.exec(g, Cmd::FilterField(i as u8));
+    }
+    filter_click(c, g, 2, "Ada Brook", Mods::NONE);
     c.take_effects();
 }
 
@@ -544,6 +620,31 @@ pub const SCRIPTS: &[(&str, &str, Script)] = &[
         "c-light-script-filter-smallest",
         "c-light-800x469",
         filter_smallest,
+    ),
+    (
+        "c-light-script-filter-smallest-search",
+        "c-light-800x469",
+        filter_smallest_search,
+    ),
+    (
+        "c-light-script-filter-search",
+        "c-light-playing",
+        filter_search,
+    ),
+    (
+        "c-dark-script-filter-search",
+        "c-dark-playing",
+        filter_search,
+    ),
+    (
+        "c-light-script-filter-no-match",
+        "c-light-playing",
+        filter_no_match,
+    ),
+    (
+        "c-dark-script-filter-composer",
+        "c-dark-playing",
+        filter_composer,
     ),
 ];
 

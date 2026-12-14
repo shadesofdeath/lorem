@@ -708,6 +708,7 @@ fn filter_field_key(f: crate::library::facets::Field) -> &'static str {
         Field::Genre => "filter.field.genre",
         Field::AlbumArtist => "filter.field.album_artist",
         Field::Artist => "filter.field.artist",
+        Field::Composer => "filter.field.composer",
         Field::Album => "filter.field.album",
         Field::Year => "filter.field.year",
         Field::Codec => "filter.field.codec",

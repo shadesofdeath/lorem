@@ -6,6 +6,10 @@
 //! A click that changes a selection fills "Library Selection" at once; keys that
 //! move the selection ask for the lists at once and fill the playlist once they
 //! rest ([`FILTER_FILL_MS`]). Enter and a double click fill it and play.
+//!
+//! The search box (Faz 32c) narrows the tracks list 0 starts from. Typing asks
+//! for the lists and fills "Library Selection" once it rests
+//! ([`FILTER_SEARCH_MS`]); Esc, which clears it, and Enter do so at once.
 
 use super::tree::{library_order, library_selection_name, TreeAction, TreePending};
 use super::*;
@@ -17,16 +21,21 @@ use crate::ui::widgets::facets::{self as fw, FacetList, ListRects};
 pub const TIMER_FILTER: usize = 11;
 /// How long the keys must rest.
 pub const FILTER_FILL_MS: u32 = 300;
+/// How long typing in the search box must rest before the lists are asked for
+/// (the library search dialog's pace: each answer is a pass over the library).
+pub const FILTER_SEARCH_MS: u32 = 200;
 /// `A`, for Ctrl+A.
 const VK_A: u32 = 0x41;
 
-/// A request for the library: the lists' fields and selections and, with
-/// `tracks`, the number of the [`crate::app::library::LibEvent::TreeTracks`]
-/// answer bringing the tracks they let through.
+/// A request for the library: the lists' fields and selections, the search box
+/// text and, with `tracks`, the number of the
+/// [`crate::app::library::LibEvent::TreeTracks`] answer bringing the tracks they
+/// let through.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterQuery {
     pub seq: u64,
     pub levels: Vec<Level>,
+    pub search: String,
     pub tracks: Option<u64>,
 }
 
@@ -77,6 +86,7 @@ impl Controller {
         self.filter_seq += 1;
         let seq = self.filter_seq;
         let levels = self.u.filter.levels();
+        let search = self.u.filter.search.trim().to_string();
         let tracks = action.map(|action| {
             self.tree_seq += 1;
             let label = self.filter_label();
@@ -93,20 +103,27 @@ impl Controller {
             self.fx.filter_query = Some(FilterQuery {
                 seq,
                 levels,
+                search,
                 tracks,
             });
             return;
         }
-        let (cascade, total, rows) = self.store_facets(&levels, tracks.is_some());
+        let (cascade, total, rows) = self.store_facets(&levels, &search, tracks.is_some());
         self.filter_answer(seq, cascade.lists, total);
         if let Some(t) = tracks {
             self.tree_tracks_ready(gfx, t, rows);
         }
     }
 
-    /// The lists from the track store (no library: the demo), with the tracks
-    /// they let through when `rows`.
-    fn store_facets(&self, levels: &[Level], rows: bool) -> (Cascade, u32, Vec<TrackInfo>) {
+    /// The lists from the track store (no library: the demo) over the tracks the
+    /// search box text `search` lets through, with the tracks they let through
+    /// when `rows`.
+    fn store_facets(
+        &self,
+        levels: &[Level],
+        search: &str,
+        rows: bool,
+    ) -> (Cascade, u32, Vec<TrackInfo>) {
         let mut tracks: Vec<&TrackInfo> = self
             .m
             .store
@@ -122,8 +139,10 @@ impl Controller {
                 .enumerate()
                 .map(|(i, t)| (i as i64, Source::of(t))),
             &fields,
+            !search.is_empty(),
         );
-        let cascade = ix.cascade(levels);
+        let within = ix.search(search);
+        let cascade = ix.cascade_within(levels, within.as_deref());
         let out = if rows {
             ix.ids(&cascade.result)
                 .into_iter()
@@ -158,7 +177,7 @@ impl Controller {
         let s = self.u.scale;
         let rects = self.filter_rects();
         for (l, r) in self.u.filter.lists.iter_mut().zip(&rects) {
-            l.scroll = l.scroll.clamp(0, fw::max_scroll(r, l, s));
+            l.scroll = fw::snap_scroll(r, l, l.scroll, s);
         }
     }
 
@@ -203,11 +222,113 @@ impl Controller {
         }
     }
 
-    /// [`TIMER_FILTER`]: the keys rested.
+    /// [`TIMER_FILTER`]: the keys (or the typing in the search box) rested.
     pub(super) fn filter_timer(&mut self, gfx: &Gfx) {
         self.fx.timers.push((TIMER_FILTER, None));
         if std::mem::take(&mut self.filter_fill_due) {
             self.filter_query(gfx, Some(TreeAction::Selection));
+        }
+    }
+
+    /// The search box text changed to `text` (the native EDIT's): the lists and
+    /// "Library Selection" follow once the typing rests.
+    pub fn filter_search_changed(&mut self, text: &str) {
+        if self.u.filter.search == text {
+            return;
+        }
+        let before = self.u.filter.search.trim().to_string();
+        self.u.filter.search = text.to_string();
+        self.fx.save_state = true;
+        self.dirty_filter();
+        if self.u.filter.search.trim() == before {
+            // Spaces around the text change nothing.
+            return;
+        }
+        if !self.filter_shown() {
+            self.u.filter.stale = true;
+            return;
+        }
+        self.filter_fill_due = true;
+        self.fx.timers.push((TIMER_FILTER, Some(FILTER_SEARCH_MS)));
+    }
+
+    /// Esc in the search box: an empty box gives the focus to the lists (`false`),
+    /// else the text goes and the lists follow at once (`true`; the window then
+    /// empties the EDIT, whose change notice finds nothing left to do).
+    pub fn filter_search_clear(&mut self, gfx: &Gfx) -> bool {
+        if self.u.filter.search.is_empty() {
+            let i = self.u.filter.focus;
+            self.focus_filter_list(i);
+            return false;
+        }
+        let had = !self.u.filter.search.trim().is_empty();
+        self.u.filter.search.clear();
+        self.fx.save_state = true;
+        self.dirty_filter();
+        if had {
+            self.filter_selection_changed(gfx, true);
+        }
+        true
+    }
+
+    /// Enter / Down in the search box: what the typing asked for happens now and
+    /// the focused list takes the keyboard.
+    pub fn filter_search_commit(&mut self, gfx: &Gfx) {
+        if std::mem::take(&mut self.filter_fill_due) {
+            self.fx.timers.push((TIMER_FILTER, None));
+            self.filter_query(gfx, Some(TreeAction::Selection));
+        }
+        let i = self.u.filter.focus;
+        self.focus_filter_list(i);
+    }
+
+    /// The search box takes the keyboard (a click on its frame, Tab).
+    pub(super) fn focus_filter_search(&mut self) {
+        if self.u.search_focused {
+            self.u.search_focused = false;
+            self.fx.search_focus = Some(false);
+            self.dirty_tree();
+        }
+        self.set_pane(Pane::Filter);
+        self.u.filter.search_focused = true;
+        self.fx.filter_search_focus = Some(true);
+        self.dirty_filter();
+    }
+
+    /// The search box EDIT got or lost the keyboard focus (the window says so).
+    pub fn filter_search_focus_changed(&mut self, focused: bool) {
+        if focused {
+            if self.u.search_focused {
+                self.u.search_focused = false;
+                self.dirty_tree();
+            }
+            self.set_pane(Pane::Filter);
+        }
+        if self.u.filter.search_focused != focused {
+            self.u.filter.search_focused = focused;
+            self.dirty_filter();
+        }
+    }
+
+    /// The search box gives up the keyboard focus (another part of the window
+    /// takes it).
+    pub(super) fn leave_filter_search(&mut self) {
+        if self.u.filter.search_focused {
+            self.u.filter.search_focused = false;
+            self.fx.filter_search_focus = Some(false);
+            self.dirty_filter();
+        }
+    }
+
+    /// Tab in the search box: the first list takes the keyboard (the typing's
+    /// request still waits for it to rest); Shift+Tab: the focus goes back past
+    /// the panel.
+    pub fn filter_search_tab(&mut self, back: bool) {
+        if back {
+            self.cycle_focus(true);
+        } else {
+            self.focus_filter_list(0);
+            self.filter_reveal(0);
         }
     }
 
@@ -236,6 +357,7 @@ impl Controller {
             self.fx.search_focus = Some(false);
             self.dirty_tree();
         }
+        self.leave_filter_search();
         let n = self.u.filter.lists.len();
         if n > 0 {
             self.u.filter.focus = i.min(n - 1);
@@ -309,6 +431,7 @@ impl Controller {
     /// Left press in the panel.
     pub(super) fn filter_down(&mut self, gfx: &Gfx, h: Hit, y: i32, mods: Mods, double: bool) {
         match h {
+            Hit::FilterSearch => self.focus_filter_search(),
             Hit::FilterHeader(i) | Hit::FilterEmpty(i) => self.focus_filter_list(i),
             Hit::FilterRow(i, row) => {
                 self.focus_filter_list(i);
@@ -350,7 +473,8 @@ impl Controller {
                 let Some(t) = fw::thumb(r, l, s) else {
                     return;
                 };
-                let step = (r.rows.h - px(fw::ROW_H, s)).max(px(fw::ROW_H, s));
+                let rh = px(fw::ROW_H, s).max(1);
+                let step = ((r.rows.h / rh - 1).max(1)) * rh;
                 let dir = if y < t.y { -1 } else { 1 };
                 let target = l.scroll + dir * step;
                 self.set_filter_scroll(i, target);
@@ -444,7 +568,7 @@ impl Controller {
         let (Some(r), Some(l)) = (rects.get(i), self.u.filter.lists.get_mut(i)) else {
             return;
         };
-        let v = y.clamp(0, fw::max_scroll(r, l, s));
+        let v = fw::snap_scroll(r, l, y, s);
         if v != l.scroll {
             l.scroll = v;
             self.dirty_filter();
@@ -458,12 +582,13 @@ impl Controller {
         let (Some(r), Some(l)) = (rects.get(i), self.u.filter.lists.get(i)) else {
             return;
         };
-        let rh = px(fw::ROW_H, s);
+        let rh = px(fw::ROW_H, s).max(1);
         let top = l.cursor as i32 * rh;
         let target = if top < l.scroll {
             top
         } else if top + rh > l.scroll + r.rows.h {
-            top + rh - r.rows.h
+            // Whole rows: the cursor row shows in full at the bottom.
+            (top + rh - r.rows.h + rh - 1) / rh * rh
         } else {
             return;
         };
@@ -484,13 +609,17 @@ impl Controller {
         let (Some(r), Some(l)) = (rects.get(i), self.u.filter.lists.get(i)) else {
             return;
         };
-        let rh = px(fw::ROW_H, s);
+        let rh = px(fw::ROW_H, s).max(1);
         let step = if self.wheel_lines == u32::MAX {
-            (r.rows.h - rh).max(rh)
+            (r.rows.h / rh - 1).max(1) * rh
         } else {
             self.wheel_lines as i32 * rh
         };
-        let y = l.scroll - delta * step / 120;
+        // Whole rows; what a fine wheel or a touchpad sends short of a row waits.
+        let want = delta * step / 120 + self.filter_wheel_rest;
+        let rows = want / rh;
+        self.filter_wheel_rest = want - rows * rh;
+        let y = l.scroll - rows * rh;
         self.set_filter_scroll(i, y);
     }
 
@@ -710,11 +839,12 @@ impl Controller {
         }
     }
 
-    /// `state.toml` `[filter_panel]`: each list's field and selected values
-    /// (as shown; the none value as "").
+    /// `state.toml` `[filter_panel]`: the search box text and each list's field
+    /// and selected values (as shown; the none value as "").
     pub fn filter_state(&self) -> crate::config::state::FilterPanelState {
         use crate::config::state::{FilterListState, FilterPanelState};
         FilterPanelState {
+            search: self.u.filter.search.clone(),
             lists: self
                 .u
                 .filter
@@ -740,12 +870,20 @@ impl Controller {
     /// The panel from `state.toml` (unknown fields are skipped; nothing usable
     /// keeps the default lists). The lists are asked for once the panel shows.
     pub fn apply_filter_state(&mut self, st: &crate::config::state::FilterPanelState) {
+        // As the EDIT's limit; one line.
+        let search: String = st
+            .search
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect();
         let lists: Vec<(Field, Vec<String>)> = st
             .lists
             .iter()
             .filter_map(|l| Some((Field::parse(&l.field)?, l.selected.clone())))
             .collect();
         if lists.is_empty() {
+            self.u.filter.search = search;
             return;
         }
         let fields: Vec<Field> = lists.iter().map(|(f, _)| *f).collect();
@@ -758,6 +896,7 @@ impl Controller {
                     .collect();
             }
         }
+        panel.search = search;
         self.u.filter = panel;
     }
 }
@@ -837,7 +976,7 @@ mod tests {
         c
     }
 
-    /// Centre of row `row` of list `list`, scrolled into view.
+    /// Centre of row `row` of list `list`, scrolled into view (by whole rows).
     fn at(c: &mut Controller, list: usize, row: usize) -> (i32, i32) {
         let r = c.filter_rects()[list];
         let rh = px(fw::ROW_H, c.u.scale);
@@ -846,7 +985,7 @@ mod tests {
         if top < l.scroll {
             l.scroll = top;
         } else if top + rh > l.scroll + r.rows.h {
-            l.scroll = top + rh - r.rows.h;
+            l.scroll = (top + rh - r.rows.h + rh - 1) / rh * rh;
         }
         let y = r.rows.y + top + rh / 2 - l.scroll;
         (r.rows.x + r.rows.w / 2, y)
@@ -1137,13 +1276,24 @@ mod tests {
         assert_eq!(c.u.filter.focus, 2);
         c.key_down(&gfx, VK_TAB, Mods::NONE, false);
         assert_ne!(c.u.pane, Pane::Filter);
-        // Tabbing round comes back in at the first list.
+        // Tabbing round comes back in at the search box, then the first list.
         let mut n = 0;
         while c.u.pane != Pane::Filter && n < 20 {
             c.key_down(&gfx, VK_TAB, Mods::NONE, false);
             n += 1;
         }
+        assert_eq!(c.u.pane, Pane::Filter);
+        assert!(c.u.filter.search_focused);
+        assert_eq!(c.take_effects().filter_search_focus, Some(true));
+        c.key_down(&gfx, VK_TAB, Mods::NONE, false);
+        assert!(!c.u.filter.search_focused);
         assert_eq!((c.u.pane, c.u.filter.focus), (Pane::Filter, 0));
+        assert_eq!(c.take_effects().filter_search_focus, Some(false));
+        // Shift+Tab from the first list goes back to the search box.
+        c.key_down(&gfx, VK_TAB, SHIFT, false);
+        assert!(c.u.filter.search_focused);
+        c.key_down(&gfx, VK_TAB, Mods::NONE, false);
+        assert_eq!((c.u.filter.search_focused, c.u.filter.focus), (false, 0));
         // Type-to-find.
         c.char(&gfx, 'j');
         assert_eq!(selected(&c, 0), ["Jazz"]);
@@ -1214,6 +1364,7 @@ mod tests {
         assert_eq!(entry("Album artist"), ("Album artist".into(), true, true));
         assert_eq!(entry("Genre"), ("Genre".into(), false, false));
         assert_eq!(entry("Artist"), ("Artist".into(), true, false));
+        assert_eq!(entry("Composer"), ("Composer".into(), true, false));
         assert!(entry("Add list").1 && entry("Remove list").1);
         c.close_menu();
         // Another field: its selection goes.
@@ -1318,6 +1469,7 @@ mod tests {
         assert_eq!(d.m.playlists.len(), before, "nothing filled");
         // The none value; unknown fields are skipped.
         let st = FilterPanelState {
+            search: String::new(),
             lists: vec![
                 FilterListState {
                     field: "mood".into(),
@@ -1448,23 +1600,48 @@ mod tests {
             c.layout(&gfx, w, h);
             let area = c.f.filter().expect("shown");
             assert_eq!(area.h, px(crate::ui::layout_c::PANEL_MIN, scale));
+            // The search box, then only the focused list: its header and two
+            // whole rows (the others have no room left).
+            let rh = px(fw::ROW_H, scale);
             let rects = c.filter_rects();
             assert!(rects.iter().all(|r| r.header.bottom() <= area.bottom()));
-            assert!(rects[0].rows.h >= px(fw::ROW_H, scale));
-            assert_eq!(rects[2].rows.h, 0);
-            let p = header(&c, 2);
+            assert!(rects[0].rows.h >= 2 * rh);
+            assert!(rects[0].header.y >= fw::search_box(area, scale).frame.bottom());
+            assert_eq!(rects[1].header.h + rects[2].header.h, 0);
+            // Tab moves to the next lists, which then show.
+            let p = header(&c, 0);
             click(&mut c, &gfx, p, Mods::NONE);
+            c.key_down(&gfx, VK_TAB, Mods::NONE, false);
+            c.key_down(&gfx, VK_TAB, Mods::NONE, false);
             assert_eq!(c.u.filter.focus, 2);
             let rects = c.filter_rects();
-            assert_eq!(rects[0].rows.h, 0);
-            assert!(rects[2].rows.h > 0);
+            assert_eq!(rects[0].header.h + rects[0].rows.h, 0);
+            assert!(rects[2].rows.h >= 2 * rh);
             let p = at(&mut c, 2, 1);
             click(&mut c, &gfx, p, Mods::NONE);
             assert_eq!(selected(&c, 2).len(), 1);
-            // The wheel scrolls the open list.
+            // The wheel scrolls the open list by whole rows: no row is cut at
+            // the top.
             let (x, y) = at(&mut c, 2, 1);
             c.wheel(&gfx, -120, x, y, Mods::NONE);
-            assert!(c.u.filter.lists[2].scroll > 0);
+            let scroll = c.u.filter.lists[2].scroll;
+            assert!(scroll > 0 && scroll % rh == 0, "{scroll}");
+            // Keys too: the cursor row shows in full at the bottom.
+            c.key_down(&gfx, VK_END, Mods::NONE, false);
+            let l = &c.u.filter.lists[2];
+            let r = c.filter_rects()[2];
+            assert_eq!(l.scroll % rh, 0);
+            let bottom = r.rows.y + (l.cursor as i32 + 1) * rh - l.scroll;
+            assert!(bottom <= r.rows.bottom(), "{bottom} > {}", r.rows.bottom());
+            // A fine wheel's small steps add up to whole rows.
+            let before = c.u.filter.lists[2].scroll;
+            c.wheel(&gfx, 30, x, y, Mods::NONE);
+            assert_eq!(c.u.filter.lists[2].scroll, before);
+            for _ in 0..3 {
+                c.wheel(&gfx, 30, x, y, Mods::NONE);
+            }
+            let after = c.u.filter.lists[2].scroll;
+            assert!(after < before && after % rh == 0, "{before} -> {after}");
         }
     }
 
@@ -1478,12 +1655,15 @@ mod tests {
             "filter.field.genre",
             "filter.field.album_artist",
             "filter.field.artist",
+            "filter.field.composer",
             "filter.field.album",
             "filter.field.year",
             "filter.field.codec",
+            "filter.search_cue",
             "filter.none.genre",
             "filter.none.album_artist",
             "filter.none.artist",
+            "filter.none.composer",
             "filter.none.album",
             "filter.none.year",
             "filter.none.codec",
@@ -1507,6 +1687,7 @@ mod tests {
         });
         let names: Vec<String> = header.items.iter().map(|i| plain_label(&i.label)).collect();
         assert_eq!(&names[..2], ["Tür", "Albüm sanatçısı"]);
+        assert!(names.contains(&"Besteci".to_string()));
         assert!(names.contains(&"Liste ekle".to_string()));
         assert!(names.contains(&"Listeyi kaldır".to_string()));
         let rows = in_lang(Lang::Tr, || filter_context(true));
@@ -1516,5 +1697,205 @@ mod tests {
             .items
             .iter()
             .all(|i| !i.enabled || matches!(i.action, Action::Separator)));
+    }
+
+    /// Whether the search box text `q` lets `t` through (brute force: the
+    /// trimmed, folded text in the title or a single value of the main fields).
+    fn found(t: &TrackInfo, q: &str) -> bool {
+        let q = crate::library::query::fold(q.trim());
+        let has = |s: &str| crate::library::query::fold(s).contains(&q);
+        has(&t.title)
+            || has(t.album.trim())
+            || [&t.artist, &t.album_artist, &t.genre, &t.composer]
+                .iter()
+                .any(|f| crate::library::db::split_values(f).into_iter().any(has))
+    }
+
+    fn found_count(c: &Controller, q: &str) -> usize {
+        c.m.store
+            .iter()
+            .filter(|t| !t.is_stream() && found(t, q))
+            .count()
+    }
+
+    /// The search box (Faz 32c): a click on its frame focuses it; typing asks
+    /// for the lists and fills "Library Selection" once it rests; list 0 starts
+    /// from the tracks it lets through (brute force); Enter commits and gives the
+    /// keyboard to the lists; Esc clears; the text is kept with the panel state.
+    #[test]
+    fn the_search_box_narrows_the_lists() {
+        let _com = ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        let mut c = shown(&gfx);
+        let all = having(&c, |_| true);
+        let area = c.f.filter().expect("shown");
+        let b = fw::search_box(area, c.u.scale);
+        click(&mut c, &gfx, (b.icon.x + 2, b.icon.y + 2), Mods::NONE);
+        assert!(c.u.filter.search_focused);
+        assert_eq!(c.u.pane, Pane::Filter);
+        assert_eq!(c.take_effects().filter_search_focus, Some(true));
+        // Typing: nothing is asked for until it rests.
+        c.filter_search_changed("w");
+        c.filter_search_changed("wi");
+        c.filter_search_changed("window");
+        let fx = c.take_effects();
+        assert!(fx.timers.contains(&(TIMER_FILTER, Some(FILTER_SEARCH_MS))));
+        assert!(fx.save_state);
+        assert_eq!(c.u.filter.lists[0].tracks as usize, all);
+        assert!(library_selection(&c).is_none());
+        // Keys that reach the window meanwhile leave the lists alone.
+        c.char(&gfx, 'j');
+        c.key_down(&gfx, VK_DOWN, Mods::NONE, false);
+        assert!(selected(&c, 0).is_empty());
+        c.timer(&gfx, TIMER_FILTER);
+        let n = found_count(&c, "window");
+        assert_eq!(n, 2, "Launch Window, Kitchen Window");
+        assert_eq!(c.u.filter.lists[0].tracks as usize, n);
+        assert_eq!(labels(&c, 0), ["Electronic", "Jazz"]);
+        assert_eq!(labels(&c, 1), ["Halvard Trio", "Ilse Corva"]);
+        let sel = library_selection(&c).expect("filled once the typing rests");
+        assert_eq!(sel.len(), n);
+        assert!(sel.iter().all(|t| found(t, "window")));
+        assert_eq!(c.m.status, PlayStatus::Stopped);
+        // Folded and trimmed; artists and albums match too; spaces around the
+        // text change nothing.
+        for q in ["  QUIET ", "halvard", "ıce", "orchard", "post-rock"] {
+            c.filter_search_changed(q);
+            c.timer(&gfx, TIMER_FILTER);
+            let n = found_count(&c, q);
+            assert!(n > 0, "{q}");
+            assert_eq!(c.u.filter.lists[0].tracks as usize, n, "{q}");
+            let sel = library_selection(&c).expect("filled");
+            assert_eq!(sel.len(), n, "{q}");
+            assert!(sel.iter().all(|t| found(t, q)), "{q}");
+        }
+        c.take_effects();
+        c.filter_search_changed("post-rock  ");
+        assert!(!c
+            .take_effects()
+            .timers
+            .contains(&(TIMER_FILTER, Some(FILTER_SEARCH_MS))));
+        // A selection under a search: both narrow.
+        c.filter_search_changed("window");
+        c.timer(&gfx, TIMER_FILTER);
+        let p = at_label(&mut c, 0, "Jazz");
+        click(&mut c, &gfx, p, Mods::NONE);
+        assert!(!c.u.filter.search_focused, "the lists took the keyboard");
+        let sel = library_selection(&c).expect("filled");
+        assert_eq!(sel.len(), 1);
+        assert_eq!(sel[0].title, "Kitchen Window");
+        // Enter: what the typing asked for happens now, the list takes the keys.
+        c.focus_filter_search();
+        c.filter_search_changed("launch");
+        c.take_effects();
+        c.filter_search_commit(&gfx);
+        assert!(!c.u.filter.search_focused);
+        assert_eq!((c.u.pane, c.u.filter.focus), (Pane::Filter, 0));
+        let fx = c.take_effects();
+        assert_eq!(fx.filter_search_focus, Some(false));
+        assert!(fx.timers.contains(&(TIMER_FILTER, None)));
+        // The Jazz selection went with its value: Launch Window is Electronic.
+        assert!(selected(&c, 0).is_empty());
+        let sel = library_selection(&c).expect("filled");
+        assert_eq!(sel.len(), 1);
+        assert_eq!(sel[0].title, "Launch Window");
+        // No match: empty lists, a note, and "Library Selection" keeps its tracks.
+        c.filter_search_changed("no such words");
+        c.timer(&gfx, TIMER_FILTER);
+        assert_eq!(c.u.filter.lists[0].tracks, 0);
+        assert!(c.u.filter.lists.iter().all(|l| l.values.is_empty()));
+        assert_eq!(library_selection(&c).map(|s| s.len()), Some(1));
+        // Kept with the panel state, as typed.
+        assert_eq!(c.filter_state().search, "no such words");
+        let mut d = shown(&gfx);
+        d.apply_filter_state(&c.filter_state());
+        assert_eq!(d.u.filter.search, "no such words");
+        // Esc clears at once (the lists and "Library Selection" follow); Esc
+        // in an empty box gives the keyboard to the lists.
+        c.focus_filter_search();
+        assert!(c.filter_search_clear(&gfx));
+        assert!(c.u.filter.search.is_empty());
+        assert_eq!(c.u.filter.lists[0].tracks as usize, all);
+        assert_eq!(library_selection(&c).map(|s| s.len()), Some(all));
+        assert!(c.u.filter.search_focused);
+        assert!(!c.filter_search_clear(&gfx));
+        assert!(!c.u.filter.search_focused);
+        assert_eq!(c.u.pane, Pane::Filter);
+        // The library answers with the search too.
+        c.library_backed = true;
+        c.filter_search_changed("blue");
+        c.timer(&gfx, TIMER_FILTER);
+        let q = c.take_effects().filter_query.expect("asked");
+        assert_eq!(q.search, "blue");
+        assert!(q.tracks.is_some());
+    }
+
+    /// Hiding the panel takes the keyboard from its search box; a layout
+    /// without the panel keeps the text for later.
+    #[test]
+    fn the_search_box_follows_the_panel() {
+        let _com = ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        let mut c = shown(&gfx);
+        c.focus_filter_search();
+        c.filter_search_changed("jazz");
+        c.take_effects();
+        c.apply_custom_layout(&gfx, Spec::advanced());
+        assert!(!c.u.filter.search_focused);
+        assert_eq!(c.take_effects().filter_search_focus, Some(false));
+        assert!(c.f.filter().is_none());
+        // Typing cannot happen while hidden, but a text set meanwhile waits.
+        c.filter_search_changed("blue");
+        assert!(c.u.filter.stale);
+        c.apply_custom_layout(&gfx, spec());
+        assert_eq!(c.u.filter.search, "blue");
+        assert_eq!(c.u.filter.lists[0].tracks as usize, found_count(&c, "blue"));
+    }
+
+    /// Composer (Faz 32c) is a field of the header menu, multi-value.
+    #[test]
+    fn composer_lists_each_composer() {
+        let _com = ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        let mut c = controller(&gfx);
+        let mut a = track("Canon", "Ensemble", "Baroque", "Classical");
+        a.composer = "Pachelbel".into();
+        let mut b = track("Duet", "Ensemble", "Baroque", "Classical");
+        b.composer = "Bach; Händel".into();
+        let mut d = track("Air", "Ensemble", "Baroque", "Classical");
+        d.composer = "bach".into();
+        for t in [a, b, d] {
+            c.m.store.upsert(t);
+        }
+        c.apply_custom_layout(&gfx, spec());
+        let p = header(&c, 2);
+        right_click(&mut c, &gfx, p);
+        let items = menu_items(&c);
+        assert!(items.iter().any(|i| i.0 == "Composer" && i.1 && !i.2));
+        c.close_menu();
+        let composer = Field::ALL
+            .iter()
+            .position(|f| *f == Field::Composer)
+            .expect("composer");
+        c.exec_from(
+            &gfx,
+            MenuSource::FilterHeader(2),
+            Cmd::FilterField(composer as u8),
+        );
+        assert_eq!(c.u.filter.lists[2].field, Field::Composer);
+        assert_eq!(c.filter_state().lists[2].field, "composer");
+        let mut want = vec!["Bach", "Händel", "Pachelbel", "(no composer)"];
+        assert_eq!(labels(&c, 2), want);
+        let p = at_label(&mut c, 2, "Bach");
+        click(&mut c, &gfx, p, Mods::NONE);
+        let sel = library_selection(&c).expect("filled");
+        let mut titles: Vec<&str> = sel.iter().map(|t| t.title.as_str()).collect();
+        titles.sort_unstable();
+        assert_eq!(titles, ["Air", "Duet"]);
+        // The search looks in composers too.
+        c.filter_search_changed("händ");
+        c.timer(&gfx, TIMER_FILTER);
+        want.retain(|l| *l != "Pachelbel" && *l != "(no composer)");
+        assert_eq!(labels(&c, 2), want);
     }
 }

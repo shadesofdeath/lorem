@@ -1,7 +1,8 @@
 //! Library scanning (README §10.2).
 //!
 //! [`scan`] walks the library folders without recursion, skips tag reading for files
-//! whose `(size, mtime)` did not change, reads the others on a small worker pool and
+//! whose `(size, mtime)` did not change (unless their rows come from an older tag
+//! reading, [`db::TAGS_VERSION`]), reads the others on a small worker pool and
 //! writes them [`BATCH`] rows per transaction; rows whose files vanished are marked
 //! missing. [`update_paths`] applies the folder watcher's batched changes the same way.
 //!
@@ -512,14 +513,15 @@ fn check_file(db: &Db, file: Found, library: bool, plan: &mut Plan) -> Result<()
 /// Decides what to do with a file that has stored rows (`rows` share its path). The
 /// rows of the last read carry the file's `(size, mtime)` of then: when some match,
 /// nothing is read, and other rows still present (left from an earlier layout, e.g.
-/// the plain file a sheet has taken over since) are gone.
+/// the plain file a sheet has taken over since) are gone. Rows of an older tag
+/// reading ([`RowState::stale_tags`]) never match: their file is read again once.
 fn classify(rows: Vec<RowState>, file: Found, library: bool, plan: &mut Plan) {
     let needs_flags = |r: &RowState| r.missing || (library && !r.in_library);
     for row in rows.iter().filter(|r| r.path != file.path) {
         // Same file, different letter case: store the name as it is now.
         plan.renames.push((row.id, file.path.clone()));
     }
-    let current = |r: &RowState| r.size == file.size && r.mtime == file.mtime;
+    let current = |r: &RowState| r.size == file.size && r.mtime == file.mtime && !r.stale_tags;
     if rows.iter().any(current) {
         plan.unchanged += 1;
         for r in rows {
@@ -1313,5 +1315,58 @@ mod tests {
             update(&mut db, &roots, std::slice::from_ref(&a2), none, no_moves).missing,
             1
         );
+    }
+
+    /// Rows of an older tag reading (before schema version 5 added the composer)
+    /// are read once more although their files did not change, keeping their
+    /// ids, added times and statistics (Faz 32c).
+    #[test]
+    fn rows_of_an_older_tag_reading_are_read_once_more() {
+        let tmp = Temp::new("tags-version");
+        let one = tmp.at(r"A\01.wav");
+        let two = tmp.at(r"A\02.wav");
+        wav(&one, 80);
+        wav(&two, 96);
+        let mut db = Db::open_in_memory().expect("open");
+        let roots = vec![tmp.0.clone()];
+        run(&mut db, &roots);
+        let (id, t) = row(&db, &one).expect("row");
+        db.record_play(&t.key(), NOW).expect("play");
+        db.set_rating(&t.key(), 3).expect("rate");
+        // A title the file does not have stands for what the old reading kept.
+        let old = TrackInfo {
+            title: "Old".into(),
+            ..t.clone()
+        };
+        db.upsert_tracks(&[old], true).expect("edit");
+        let unchanged = ScanResult {
+            unchanged: 2,
+            ..ScanResult::default()
+        };
+        assert_eq!(run(&mut db, &roots), unchanged);
+        db.set_tags_version(0);
+        let reread = ScanResult {
+            updated: 2,
+            ..ScanResult::default()
+        };
+        assert_eq!(run(&mut db, &roots), reread);
+        let (id_after, after) = row(&db, &one).expect("row");
+        assert_eq!(id_after, id);
+        assert_eq!(after.title, "", "read from the file again");
+        assert_eq!(
+            (after.play_count, after.rating, after.added),
+            (1, 3, t.added)
+        );
+        // Once.
+        assert_eq!(run(&mut db, &roots), unchanged);
+        // The watcher's updates read them too.
+        db.set_tags_version(0);
+        let r = update(&mut db, &roots, std::slice::from_ref(&one), &[], &[]);
+        assert_eq!(r.updated, 1);
+        assert!(db
+            .rows_at_or_under(&text(&tmp.0))
+            .expect("rows")
+            .iter()
+            .any(|r| r.path == text(&one) && !r.stale_tags));
     }
 }

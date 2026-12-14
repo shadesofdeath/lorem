@@ -205,6 +205,8 @@ pub struct Effects {
     pub auto_refresh: Vec<(u32, String, String)>,
     /// Give (`true`) or take back (`false`) the keyboard focus of the search box.
     pub search_focus: Option<bool>,
+    /// The same for the filter panel's search box (Faz 32c).
+    pub filter_search_focus: Option<bool>,
     /// Tree groups to read from the library.
     pub tree_wanted: Option<crate::library::tree::View>,
     /// Tracks of a tree node to read from the library: (sequence, node).
@@ -373,10 +375,13 @@ pub struct Controller {
     search_menu_refocus: bool,
     /// Filter panel requests made (the newest answer counts, Faz 32b).
     filter_seq: u64,
-    /// Keys moved a filter selection: "Library Selection" fills when they rest.
+    /// Keys moved a filter selection (or the search box text changed):
+    /// "Library Selection" fills when they rest.
     filter_fill_due: bool,
     /// The filter list whose header menu is being run.
     filter_menu_list: Option<usize>,
+    /// Wheel pixels short of a whole filter row (lists scroll by rows, Faz 32c).
+    filter_wheel_rest: i32,
     /// Tag writes waiting for their file to stop playing (§11).
     tag_deferred: crate::app::tagger::Batch,
     /// Lyrics lookups are wanted (the window has a lyrics thread).
@@ -442,6 +447,7 @@ impl Controller {
             filter_seq: 0,
             filter_fill_due: false,
             filter_menu_list: None,
+            filter_wheel_rest: 0,
             tag_deferred: Vec::new(),
             lyrics_enabled: false,
             lyrics_prefetch_on: true,
@@ -553,7 +559,8 @@ impl Controller {
             | Hit::FilterRow(..)
             | Hit::FilterEmpty(_)
             | Hit::FilterThumb(_)
-            | Hit::FilterTrack(_) => self.f.filter(),
+            | Hit::FilterTrack(_)
+            | Hit::FilterSearch => self.f.filter(),
             Hit::UpdateNotice => self.f.status.as_ref().map(|s| s.notice),
             _ => None,
         }
@@ -1002,7 +1009,8 @@ impl Controller {
             | Hit::FilterRow(..)
             | Hit::FilterEmpty(_)
             | Hit::FilterThumb(_)
-            | Hit::FilterTrack(_) => Some(Pane::Filter),
+            | Hit::FilterTrack(_)
+            | Hit::FilterSearch => Some(Pane::Filter),
             _ => None,
         }
     }
@@ -1104,7 +1112,8 @@ impl Controller {
             | Hit::FilterRow(..)
             | Hit::FilterEmpty(_)
             | Hit::FilterThumb(_)
-            | Hit::FilterTrack(_) => self.filter_down(gfx, h, y, mods, double),
+            | Hit::FilterTrack(_)
+            | Hit::FilterSearch => self.filter_down(gfx, h, y, mods, double),
             Hit::ScrollThumb => {
                 if let Some(t) = scroll_thumb(&self.m, &self.u, &self.f) {
                     self.drag = Drag::Thumb { grab: y - t.y };
@@ -1908,6 +1917,11 @@ impl Controller {
             return;
         }
         if vk == VK_TAB && !mods.ctrl && !mods.alt {
+            if self.u.filter.search_focused && self.f.filter().is_some() {
+                // The filter panel's search box sends its Tab here too.
+                self.filter_search_tab(mods.shift);
+                return;
+            }
             let in_filter = self.u.pane == Pane::Filter
                 && self.f.filter().is_some()
                 && self.u.focused_button.is_none()
@@ -1944,6 +1958,7 @@ impl Controller {
             && self.f.filter().is_some()
             && self.u.focused_button.is_none()
             && !self.u.combo_focused
+            && !self.u.filter.search_focused
             && self.filter_key(gfx, vk, mods)
         {
             return;
@@ -2033,7 +2048,10 @@ impl Controller {
         }
         if self.u.pane == Pane::List {
             self.type_to_find(c);
-        } else if self.u.pane == Pane::Filter && self.f.filter().is_some() {
+        } else if self.u.pane == Pane::Filter
+            && self.f.filter().is_some()
+            && !self.u.filter.search_focused
+        {
             self.filter_find(gfx, c);
         }
     }
@@ -2123,12 +2141,15 @@ impl Controller {
         true
     }
 
-    /// Tab order: list → enabled toolbar buttons → order combo → list.
+    /// Tab order: list → enabled toolbar buttons → order combo → list; the
+    /// library panel's search box and tree, and the filter panel's search box and
+    /// lists, come after the combo when they show.
     fn cycle_focus(&mut self, back: bool) {
         const COMBO: usize = 6;
         const SEARCH: usize = 7;
         const TREE: usize = 8;
         const FILTER: usize = 9;
+        const FILTER_SEARCH: usize = 10;
         let en = button_enabled(&self.m);
         let buttons: Vec<usize> = (0..6)
             .filter(|&i| en.get(i).copied().unwrap_or(false))
@@ -2144,7 +2165,7 @@ impl Controller {
         }
         let filter = self.f.filter().is_some();
         if filter {
-            stops.push(Some(FILTER));
+            stops.extend([Some(FILTER_SEARCH), Some(FILTER)]);
         }
         let cur = if self.u.combo_focused {
             Some(COMBO)
@@ -2152,6 +2173,8 @@ impl Controller {
             self.u.focused_button
         } else if b && self.u.pane == Pane::Tree {
             Some(TREE)
+        } else if filter && self.u.filter.search_focused {
+            Some(FILTER_SEARCH)
         } else if filter && self.u.pane == Pane::Filter {
             Some(FILTER)
         } else {
@@ -2167,6 +2190,9 @@ impl Controller {
         let target = stops.get(next).copied().flatten();
         self.u.focused_button = target.filter(|&i| i < COMBO);
         self.u.combo_focused = target == Some(COMBO);
+        if target != Some(FILTER_SEARCH) {
+            self.leave_filter_search();
+        }
         match target {
             None => self.set_pane(Pane::List),
             Some(SEARCH) => {
@@ -2174,6 +2200,7 @@ impl Controller {
                 self.fx.search_focus = Some(true);
             }
             Some(TREE) => self.focus_tree(),
+            Some(FILTER_SEARCH) => self.focus_filter_search(),
             Some(FILTER) => {
                 // Into the panel at its first list, backwards at its last.
                 let last = self.u.filter.lists.len().saturating_sub(1);
@@ -2420,6 +2447,7 @@ impl Controller {
             self.u.search_focused = false;
             self.fx.search_focus = Some(false);
         }
+        self.leave_filter_search();
         self.u.hover = Hit::None;
         self.u.props_scroll = 0;
         self.u.prepare(&self.m);
