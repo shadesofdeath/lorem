@@ -1568,6 +1568,8 @@ mod tests {
             crossfeed: false,
             devices: &[],
             device: None,
+            asio: &[],
+            asio_device: None,
             can_undo: true,
             can_redo: true,
             lyrics_visible: false,

@@ -241,6 +241,12 @@ impl Gui {
             },
             PrefsCmd::ExportRadioFavorites => self.export_radio_favorites(),
             PrefsCmd::OpenDataFolder => self.open_data_folder(),
+            // The driver chosen on the page: its own settings dialog (Faz 34).
+            PrefsCmd::AsioControlPanel => {
+                if let Some(name) = self.prefs.as_ref().and_then(|w| w.asio_driver()) {
+                    crate::audio::asio::control_panel(&name);
+                }
+            }
             PrefsCmd::ResetAllSettings => {
                 self.prefs_dialog(|owner| {
                     dialogs::ask(Some(owner), "Lorem", t!("prefs.advanced.reset_question"))

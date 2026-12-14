@@ -255,6 +255,9 @@ struct Shared {
     dsd_dop: AtomicBool,
     /// The configured output tries exclusive mode (DoP needs it).
     exclusive_kind: AtomicBool,
+    /// The configured output keeps its channels whatever the source (ASIO, Faz 34):
+    /// only rate and DoP reopen it ([`open_key`]).
+    fixed_layout: AtomicBool,
     /// DoP streams the device refused since the last play, output or DSD-mode change,
     /// as (DoP rate, channels, reason): tracks of that format play as PCM meanwhile.
     refused: Mutex<Vec<(u32, u16, &'static str)>>,
@@ -468,6 +471,7 @@ impl Engine {
             opener: Mutex::new(None),
             dsd_dop: AtomicBool::new(false),
             exclusive_kind: AtomicBool::new(kind.is_exclusive()),
+            fixed_layout: AtomicBool::new(kind.fixed_layout()),
             refused: Mutex::new(Vec::new()),
             dsd_paths: Mutex::new(VecDeque::new()),
             tap: Arc::new(Tap::new()),
@@ -1127,8 +1131,18 @@ struct DecodeThread {
 /// channels, bits and DoP.
 type OpenKey = (u32, u16, u32, bool);
 
-fn open_key(s: &Spec, dop: bool) -> OpenKey {
-    (s.rate, s.channels, u32::from(s.bits), dop)
+/// The [`OpenKey`] of a source; `fixed`: the device keeps its channels and converts
+/// any bit depth itself (ASIO), so only rate and DoP count.
+fn key_of(rate: u32, channels: u16, bits: u32, dop: bool, fixed: bool) -> OpenKey {
+    if fixed {
+        (rate, 0, 0, dop)
+    } else {
+        (rate, channels, bits, dop)
+    }
+}
+
+fn open_key(s: &Spec, dop: bool, fixed: bool) -> OpenKey {
+    key_of(s.rate, s.channels, u32::from(s.bits), dop, fixed)
 }
 
 impl DecodeThread {
@@ -1272,6 +1286,9 @@ impl DecodeThread {
                 self.shared
                     .exclusive_kind
                     .store(kind.is_exclusive(), Ordering::SeqCst);
+                self.shared
+                    .fixed_layout
+                    .store(kind.fixed_layout(), Ordering::SeqCst);
                 self.dsd_settings_changed();
                 let _ = self.atx.send(ACmd::Kind(kind));
                 self.shared.wake.set();
@@ -1335,7 +1352,7 @@ impl DecodeThread {
         self.exclusive = device.exclusive;
         self.dop = dop;
         self.device = Some(device);
-        self.open_hint = Some(open_key(spec, dop));
+        self.open_hint = Some(open_key(spec, dop, self.fixed_layout()));
         if self.fmt != Some(fmt) || self.ring.is_none() {
             let ch = fmt.channels as usize;
             let ring = Arc::new(Ring::new(fmt.rate as usize * ch * 2 / 5, ch, fmt.rate));
@@ -1880,7 +1897,13 @@ impl DecodeThread {
     /// format, and a DoP stream starts or ends with a device of its own.
     fn reopens_for(&self, p: &Prepared) -> bool {
         let dop = p.dop();
-        (self.exclusive || self.dop || dop) && self.open_hint != Some(open_key(p.dec.spec(), dop))
+        let key = open_key(p.dec.spec(), dop, self.fixed_layout());
+        (self.exclusive || self.dop || dop) && self.open_hint != Some(key)
+    }
+
+    /// The configured output keeps its channels ([`OutputKind::fixed_layout`]).
+    fn fixed_layout(&self) -> bool {
+        self.shared.fixed_layout.load(Ordering::SeqCst)
     }
 
     fn at_eof(&mut self) {
@@ -2225,7 +2248,8 @@ impl AudioThread {
                     let _ = reply.send(Err(OpenFail::Dop(dop::REASON_SHARED)));
                     return;
                 }
-                let key = hint.map(|h| (h.rate, h.channels, h.bits, dop));
+                let fixed = self.kind.fixed_layout();
+                let key = hint.map(|h| key_of(h.rate, h.channels, h.bits, dop, fixed));
                 if self.out.is_some() && self.kind.is_exclusive() && self.open_hint != key {
                     // Exclusive mode follows the source format (§8.1); DoP streams have
                     // a device of their own.

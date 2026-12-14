@@ -218,6 +218,8 @@ pub enum PrefsCmd {
     OpenDataFolder,
     /// Advanced › Reset all settings (the application asks first).
     ResetAllSettings,
+    /// Output › ASIO › Control panel… of the chosen driver (Faz 34).
+    AsioControlPanel,
 }
 
 /// The Radio browser's left list (§14.2).

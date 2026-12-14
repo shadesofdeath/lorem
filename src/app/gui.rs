@@ -373,6 +373,8 @@ pub struct Gui {
     /// Output devices (Playback › Output device), their notifications and the
     /// default device they last named (§8.1).
     devices: Vec<DeviceInfo>,
+    /// Installed ASIO drivers, by name (Faz 34; with the engine only).
+    asio: Vec<String>,
     device_watch: Option<DeviceWatcher>,
     device_rx: Option<mpsc::Receiver<DeviceEvent>>,
     default_device: Option<String>,
@@ -1025,9 +1027,12 @@ impl Gui {
             Ok(list) => self.devices = list,
             Err(e) => log_error!("output devices: {e}"),
         }
+        // The driver names only (HKLM\SOFTWARE\ASIO): nothing is loaded.
+        self.asio = crate::audio::asio::installed();
         self.sync_output_env();
         if let Some(w) = &mut self.prefs {
             w.set_devices(self.devices.clone());
+            w.set_asio(self.asio.clone());
         }
     }
 
@@ -1040,6 +1045,12 @@ impl Gui {
                 .iter()
                 .position(|d| d.id.eq_ignore_ascii_case(id))
         });
+        self.ctl.env.asio = self.asio.clone();
+        self.ctl.env.asio_device = self
+            .settings
+            .output
+            .asio_driver()
+            .and_then(|name| self.asio.iter().position(|a| a.eq_ignore_ascii_case(name)));
         self.ctl.env.exclusive = self.settings.output.exclusive;
     }
 
@@ -1112,12 +1123,19 @@ impl Gui {
             .device_recovered
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3));
         let default = mmdevice::default_render_id().ok().flatten();
-        if !recent && default.is_some() && self.ctl.player.has_backend() {
+        // An ASIO driver that asked for a reset is opened again (Faz 34).
+        let asio = self.settings.output.asio_driver().map(str::to_owned);
+        let reason = super::player::output_failure_text(&reason);
+        if !recent && (default.is_some() || asio.is_some()) && self.ctl.player.has_backend() {
             self.device_recovered = Some(std::time::Instant::now());
             self.default_device = default;
             if let Some(c) = self.settings.output.device_id().map(str::to_owned) {
                 self.refresh_devices();
-                if !self.devices.iter().any(|d| d.id.eq_ignore_ascii_case(&c)) {
+                let there = match &asio {
+                    Some(name) => self.asio.iter().any(|a| a.eq_ignore_ascii_case(name)),
+                    None => self.devices.iter().any(|d| d.id.eq_ignore_ascii_case(&c)),
+                };
+                if !there {
                     self.settings.output.device = OutputSettings::DEFAULT_DEVICE.to_owned();
                     self.save_settings_now();
                     self.sync_output_env();
@@ -1720,6 +1738,8 @@ impl Gui {
                     if let Some(w) = &mut self.prefs {
                         w.set_values(values);
                         w.set_devices(self.devices.clone());
+                        w.set_asio(self.asio.clone());
+                        w.set_asio_status(crate::audio::asio::status());
                         w.set_bit_perfect(bit_perfect);
                         w.set_file_types(crate::app::filetypes::file_types_registered());
                         if cmd == Cmd::ConfigureFolders {
@@ -1811,6 +1831,12 @@ impl Gui {
             Cmd::OutputDevice(i) => {
                 if let Some(d) = self.devices.get(usize::from(i)) {
                     let id = d.id.clone();
+                    self.choose_output(Some(id));
+                }
+            }
+            Cmd::OutputAsio(i) => {
+                if let Some(name) = self.asio.get(usize::from(i)) {
+                    let id = OutputSettings::asio_device(name);
                     self.choose_output(Some(id));
                 }
             }
@@ -2319,6 +2345,10 @@ impl Gui {
     fn apply(&mut self) {
         self.sync_lyrics_window();
         self.sync_mini_player();
+        // Preferences › Output: the ASIO driver's buffer and latency as it runs.
+        if let Some(w) = &mut self.prefs {
+            w.set_asio_status(crate::audio::asio::status());
+        }
         if let Some(p) = &mut self.presence {
             p.update(&self.ctl.m);
         }
@@ -4749,6 +4779,8 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         })
     };
     if !args.fixture_demo {
+        // ASIO drivers parent their dialogs to the main window (Faz 34).
+        crate::audio::asio::set_owner(main.raw());
         match Engine::new(OutputKind::configured(&settings.output), notify) {
             Ok(mut e) => {
                 use crate::audio::engine::Backend;
@@ -4838,6 +4870,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         lyrics_seq: 0,
         rgscan: None,
         devices: Vec::new(),
+        asio: Vec::new(),
         device_watch: None,
         device_rx: None,
         default_device: None,
@@ -4972,6 +5005,8 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     });
     let code = window::run_message_loop();
     window::clear_dispatcher();
+    // The ASIO host thread stops and releases its driver (Faz 34).
+    crate::audio::asio::shutdown();
     code
 }
 

@@ -35,6 +35,8 @@ fn env<'a>(c: &'a Controller, keys: &'a KeyMap, crossfeed: bool) -> MenuEnv<'a> 
         crossfeed,
         devices: &[],
         device: None,
+        asio: &[],
+        asio_device: None,
         can_undo: false,
         can_redo: false,
         lyrics_visible: false,

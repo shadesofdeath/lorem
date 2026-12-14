@@ -37,6 +37,8 @@ pub mod limits {
     pub const SPEED: (f32, f32) = (0.5, 2.0);
     /// `output.buffer_ms`.
     pub const BUFFER_MS: (u32, u32) = (50, 500);
+    /// `output.asio_channel_offset` (Faz 34): the first output channel, 0-based.
+    pub const ASIO_CHANNEL: (u32, u32) = (0, 255);
     /// Each `dsp.eq_bands_db` value and `dsp.eq_preamp_db`.
     pub const EQ_DB: (f32, f32) = (-12.0, 12.0);
     /// Number of `dsp.eq_bands_db` values.
@@ -403,7 +405,8 @@ impl Default for PlaybackSettings {
 #[serde(default)]
 pub struct OutputSettings {
     /// [`OutputSettings::DEFAULT_DEVICE`] follows the Windows default device;
-    /// anything else is a device id.
+    /// `asio:<driver name>` is an ASIO driver (Faz 34); anything else is a WASAPI
+    /// device id.
     pub device: String,
     /// WASAPI exclusive mode.
     pub exclusive: bool,
@@ -411,11 +414,47 @@ pub struct OutputSettings {
     pub buffer_ms: u32,
     /// DSD playback (Faz 27).
     pub dsd_output: DsdMode,
+    /// ASIO: the first output channel, 0-based (2 = outputs 3/4;
+    /// [`limits::ASIO_CHANNEL`]).
+    pub asio_channel_offset: u32,
+    /// ASIO: one output channel instead of a pair.
+    pub asio_mono: bool,
 }
 
 impl OutputSettings {
     /// The `device` value that follows the Windows default device.
     pub const DEFAULT_DEVICE: &'static str = "default";
+    /// Prefix of an ASIO driver's `device` value (`asio:<driver name>`).
+    pub const ASIO_PREFIX: &'static str = "asio:";
+    /// Longest ASIO driver name kept.
+    pub const ASIO_NAME_MAX: usize = 128;
+
+    /// The `device` value of ASIO driver `name`.
+    pub fn asio_device(name: &str) -> String {
+        format!("{}{}", Self::ASIO_PREFIX, name.trim())
+    }
+
+    /// The chosen ASIO driver's name (`device = "asio:<name>"`); `None` for a
+    /// WASAPI device or a malformed value.
+    pub fn asio_driver(&self) -> Option<&str> {
+        let id = self.device.trim();
+        let prefix = Self::ASIO_PREFIX.len();
+        if id.len() < prefix || !id[..prefix].eq_ignore_ascii_case(Self::ASIO_PREFIX) {
+            return None;
+        }
+        let name = id[prefix..].trim();
+        let ok = !name.is_empty()
+            && name.chars().count() <= Self::ASIO_NAME_MAX
+            && !name.chars().any(char::is_control);
+        ok.then_some(name)
+    }
+
+    /// `device` names an ASIO driver (well formed or not).
+    fn asio_like(&self) -> bool {
+        let id = self.device.trim();
+        id.len() >= Self::ASIO_PREFIX.len()
+            && id[..Self::ASIO_PREFIX.len()].eq_ignore_ascii_case(Self::ASIO_PREFIX)
+    }
 
     /// The chosen device id; `None` when following the default device (also
     /// for an empty value).
@@ -432,6 +471,8 @@ impl Default for OutputSettings {
             exclusive: false,
             buffer_ms: 100,
             dsd_output: DsdMode::Pcm,
+            asio_channel_offset: 0,
+            asio_mono: false,
         }
     }
 }
@@ -952,6 +993,15 @@ impl Settings {
             }
             ok
         });
+        // Faz 34: `asio:` needs a driver name.
+        if settings.output.asio_like() && settings.output.asio_driver().is_none() {
+            warnings.push(Warning::new(
+                "config_load.value_ignored",
+                &[("setting", &"output.device")],
+            ));
+            settings.output.device = OutputSettings::DEFAULT_DEVICE.to_owned();
+            needs_write = true;
+        }
         LoadResult {
             settings,
             warnings,
@@ -979,7 +1029,7 @@ const fn int_range(r: (u32, u32)) -> (f64, f64) {
 
 /// The clamped numeric keys (`dsp.eq_bands_db` and `dsp.peq_bands` have their own
 /// passes).
-const RANGES: [Rule; 12] = [
+const RANGES: [Rule; 13] = [
     ("playback", "volume_db", float_range(limits::VOLUME_DB)),
     (
         "playback",
@@ -995,6 +1045,11 @@ const RANGES: [Rule; 12] = [
     ("playback", "fade_ms", int_range(limits::FADE_MS)),
     ("playback", "speed", float_range(limits::SPEED)),
     ("output", "buffer_ms", int_range(limits::BUFFER_MS)),
+    (
+        "output",
+        "asio_channel_offset",
+        int_range(limits::ASIO_CHANNEL),
+    ),
     ("dsp", "eq_preamp_db", float_range(limits::EQ_DB)),
     ("dsp", "peq_preamp_db", float_range(limits::PEQ_PREAMP_DB)),
     (
@@ -1431,10 +1486,13 @@ client_id = ""
         assert_eq!(r.needs_write, !BEYOND_README.is_empty());
     }
 
-    /// Keys added after README §17.1 by the user-requested phases (Faz 19–31):
+    /// Keys added after README §17.1 by the user-requested phases (Faz 19–34):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 10] = [
+    const BEYOND_README: [(&str, &str); 12] = [
         ("buffer_ms = 100\n", "dsd_output = \"pcm\"\n"),
+        // Faz 34: ASIO output channels.
+        ("dsd_output = \"pcm\"\n", "asio_channel_offset = 0\n"),
+        ("asio_channel_offset = 0\n", "asio_mono = false\n"),
         // Faz 26: parametric equalizer and crossfeed.
         ("eq_preamp_db = 0.0\n", "peq_enabled = false\n"),
         ("peq_enabled = false\n", "peq_preamp_db = 0.0\n"),
@@ -1499,6 +1557,37 @@ client_id = ""
         assert!(!r.warnings.is_empty());
         let text = toml::to_string(&Settings::default()).expect("serialize");
         assert!(text.contains("dsd_output = \"pcm\""), "{text}");
+    }
+
+    /// Faz 34: an ASIO driver as the device, its channels checked.
+    #[test]
+    fn asio_device_and_channels_are_read_and_checked() {
+        let r = from_text(
+            "[output]\ndevice = \"asio:USB Audio ASIO Driver\"\nasio_channel_offset = 2\n\
+             asio_mono = true\n",
+        );
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let o = &r.settings.output;
+        assert_eq!(o.asio_driver(), Some("USB Audio ASIO Driver"));
+        assert_eq!((o.asio_channel_offset, o.asio_mono), (2, true));
+        // A WASAPI id is no driver; the prefix ignores case and spaces.
+        let mut s = OutputSettings::default();
+        assert_eq!(s.asio_driver(), None);
+        s.device = "{0.0.0.00000000}.{abc}".into();
+        assert_eq!(s.asio_driver(), None);
+        s.device = " ASIO: Generic Low Latency ".into();
+        assert_eq!(s.asio_driver(), Some("Generic Low Latency"));
+        assert_eq!(OutputSettings::asio_device(" X "), "asio:X");
+        // No name: the default device, with a warning; the offset is clamped.
+        let r = from_text("[output]\ndevice = \"asio:  \"\nasio_channel_offset = 999\n");
+        assert_eq!(r.settings.output.device, OutputSettings::DEFAULT_DEVICE);
+        assert_eq!(r.settings.output.asio_channel_offset, 255);
+        assert!(has_warning(&r, "output.device", "invalid value"));
+        assert!(has_warning(&r, "output.asio_channel_offset", "255"));
+        assert!(r.needs_write);
+        let r = from_text("[output]\nasio_mono = 3\n");
+        assert!(!r.settings.output.asio_mono);
+        assert!(!r.warnings.is_empty());
     }
 
     /// Faz 26: `dsp.peq_bands` as inline tables or `[[dsp.peq_bands]]`, values
@@ -1690,6 +1779,8 @@ client_id = ""
                 exclusive: true,
                 buffer_ms: 250,
                 dsd_output: DsdMode::Dop,
+                asio_channel_offset: 4,
+                asio_mono: true,
             },
             dsp: DspSettings {
                 eq_enabled: true,

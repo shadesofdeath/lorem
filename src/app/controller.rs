@@ -248,6 +248,9 @@ pub struct Env {
     pub lyrics_visible: bool,
     pub devices: Vec<String>,
     pub device: Option<usize>,
+    /// Installed ASIO drivers and the chosen one (Faz 34).
+    pub asio: Vec<String>,
+    pub asio_device: Option<usize>,
     pub can_undo: bool,
     pub can_redo: bool,
 }
@@ -1558,6 +1561,8 @@ impl Controller {
             crossfeed: self.env.crossfeed,
             devices: &self.env.devices,
             device: self.env.device,
+            asio: &self.env.asio,
+            asio_device: self.env.asio_device,
             can_undo: self.undo_state().0,
             can_redo: self.undo_state().1,
             sleep_left_ms: self.sleep_left_ms(),

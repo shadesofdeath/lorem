@@ -186,6 +186,7 @@ pub fn cannot_play(path: &str, reason: &str) -> String {
 /// found`, `corrupt data`, `shared mode`, …) in the interface language (§18).
 /// Other reasons — system messages, texts already translated — stay as they are.
 pub fn reason_text(reason: &str) -> &str {
+    use crate::audio::asio;
     match reason {
         // Opening and reading files.
         "file not found" => t!("error.file_not_found"),
@@ -241,14 +242,23 @@ pub fn reason_text(reason: &str) -> &str {
         "device not available" => t!("player.device_not_available"),
         "device not found" => t!("player.device_not_found"),
         "device error" => t!("player.device_error"),
+        // ASIO (Faz 34).
+        asio::REASON_START => t!("asio.driver_failed"),
+        asio::REASON_RATE => t!("asio.rate_unsupported"),
+        asio::REASON_IN_USE => t!("asio.device_in_use"),
+        asio::REASON_MISSING => t!("asio.not_installed"),
+        asio::REASON_FORMAT => t!("asio.unsupported_format"),
+        asio::REASON_CHANNELS => t!("asio.channels_unavailable"),
+        asio::REASON_TIMEOUT => t!("asio.not_responding"),
+        asio::REASON_RESET => t!("asio.reset"),
         other => other,
     }
 }
 
-/// An output warning of the engine in the interface language: exclusive mode
-/// or DoP refused (with the reason), the chosen device missing.
+/// An output warning of the engine in the interface language: exclusive mode,
+/// DoP or the ASIO driver refused (with the reason), the chosen device missing.
 pub fn warning_text(w: &str) -> String {
-    use crate::audio::{dop, engine, output};
+    use crate::audio::{asio, dop, engine, output};
     let reason = |prefix: &str| {
         w.strip_prefix(prefix)
             .and_then(|r| r.strip_prefix(": "))
@@ -258,10 +268,25 @@ pub fn warning_text(w: &str) -> String {
         t!("player.exclusive_unavailable", reason = r)
     } else if let Some(r) = reason(dop::DOP_UNAVAILABLE) {
         t!("player.dop_unavailable", reason = r)
+    } else if let Some(r) = reason(asio::ASIO_UNAVAILABLE) {
+        t!("asio.unavailable", reason = r)
     } else if w == engine::DEVICE_MISSING {
         t!("player.device_missing").to_string()
     } else {
         w.to_string()
+    }
+}
+
+/// Why the output failed while playing, in the interface language: an ASIO
+/// driver's reason after `ASIO: ` (Faz 34), other reasons as [`reason_text`].
+pub fn output_failure_text(reason: &str) -> String {
+    use crate::audio::asio;
+    match reason
+        .strip_prefix(asio::ASIO_UNAVAILABLE)
+        .and_then(|r| r.strip_prefix(": "))
+    {
+        Some(r) => format!("ASIO: {}", reason_text(r)),
+        None => reason_text(reason).to_string(),
     }
 }
 
@@ -903,12 +928,30 @@ mod tests {
             "DoP unavailable: something new"
         );
         assert_eq!(warning_text("Something else"), "Something else");
+        // ASIO (Faz 34): the driver's failure and the default device instead.
+        assert_eq!(
+            warning_text("ASIO unavailable: sample rate not supported"),
+            "ASIO unavailable (sample rate not supported): playing on the default device"
+        );
+        assert_eq!(
+            reason_text(crate::audio::asio::REASON_IN_USE),
+            "device in use by another program"
+        );
+        assert_eq!(
+            output_failure_text("ASIO unavailable: driver requested a reset"),
+            "ASIO: driver requested a reset"
+        );
+        assert_eq!(output_failure_text("device error"), "device error");
         for key in [
             "player.exclusive_unavailable",
             "player.dop_unavailable",
             "player.device_missing",
             "player.device_in_use",
             "player.dsd_converted",
+            "asio.unavailable",
+            "asio.driver_failed",
+            "asio.rate_unsupported",
+            "asio.device_in_use",
         ] {
             assert_ne!(text_in(Lang::Tr, key), text_in(Lang::En, key), "{key}");
         }

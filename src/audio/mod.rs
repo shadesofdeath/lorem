@@ -1,5 +1,6 @@
 //! Audio: decoders, DSP chain, output (WASAPI) and the playback engine.
 
+pub mod asio;
 pub mod decoder;
 pub mod dop;
 pub mod dsp;

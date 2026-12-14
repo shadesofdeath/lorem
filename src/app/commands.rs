@@ -93,6 +93,8 @@ pub enum Cmd {
     OutputDefault,
     /// Output device by index in the enumerated list.
     OutputDevice(u16),
+    /// ASIO driver by index in the installed list (Faz 34).
+    OutputAsio(u16),
     Exclusive,
     SeekBack,
     SeekForward,
