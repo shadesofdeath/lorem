@@ -166,6 +166,29 @@ impl Frame {
         }
     }
 
+    /// The playlist manager's area while it shows (Faz 40): docked in layout
+    /// A (inside its 1 px frame) or B, or the custom layout's panel.
+    pub fn manager(&self) -> Option<Rect> {
+        let r = if let Some(a) = &self.a {
+            a.dock.inset_all(1)
+        } else if let Some(b) = &self.b {
+            b.dock
+        } else {
+            self.c.as_ref()?.playlist_manager
+        };
+        Some(r).filter(|r| !r.is_empty())
+    }
+
+    /// The splitter after the docked playlist manager (layouts A and B).
+    pub fn dock_split(&self) -> Option<Rect> {
+        let r = if let Some(a) = &self.a {
+            a.dock_split
+        } else {
+            self.b.as_ref()?.dock_split
+        };
+        Some(r).filter(|r| !r.is_empty())
+    }
+
     /// The flat playlist pane of layout B and the custom layout.
     pub fn playlist_pane(&self) -> Option<Rect> {
         self.b

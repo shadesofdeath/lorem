@@ -49,6 +49,10 @@ pub struct State {
     /// out while unset.
     #[serde(skip_serializing_if = "AlbumGridState::is_empty")]
     pub album_grid: AlbumGridState,
+    /// `[playlist_manager]`: the playlist manager's order and docked width
+    /// (Faz 40); left out while unset.
+    #[serde(skip_serializing_if = "PlaylistManagerState::is_empty")]
+    pub playlist_manager: PlaylistManagerState,
     /// `[converter]`: the converter window's choices (Faz 21); left out while unset.
     #[serde(skip_serializing_if = "ConverterState::is_empty")]
     pub converter: ConverterState,
@@ -255,6 +259,26 @@ pub struct AlbumGridState {
 impl AlbumGridState {
     fn is_empty(&self) -> bool {
         *self == AlbumGridState::default()
+    }
+}
+
+/// `[playlist_manager]`: the playlist manager's order (`name`, `tracks`,
+/// `created`; manual, the tab order, is left out) and the docked pane's width
+/// in layouts A and B (design pixels; left out at its default), shared by the
+/// custom layout's panel and View › Playlist manager (Faz 40). Other values
+/// fall back to the defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaylistManagerState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<i32>,
+}
+
+impl PlaylistManagerState {
+    fn is_empty(&self) -> bool {
+        *self == PlaylistManagerState::default()
     }
 }
 
@@ -466,6 +490,14 @@ pub struct ViewState {
     pub mini_player: bool,
     /// View › Album grid: the album grid in place of the playlist (Faz 35).
     pub album_grid: bool,
+    /// View › Playlist manager: docked beside the playlist in layouts A and B
+    /// (Faz 40); written only when on.
+    #[serde(skip_serializing_if = "is_false")]
+    pub playlist_manager: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Default for ViewState {
@@ -478,6 +510,7 @@ impl Default for ViewState {
             waveform_seekbar: true,
             mini_player: false,
             album_grid: false,
+            playlist_manager: false,
         }
     }
 }
@@ -568,6 +601,7 @@ mod tests {
             waveform_seekbar: false,
             mini_player: true,
             album_grid: true,
+            playlist_manager: true,
         };
         s.mini_player.set_rect(Rect::new(1500, 900, 570, 176), 144);
         s.resume = ResumeState {
@@ -803,6 +837,44 @@ mod tests {
             AlbumGridState {
                 sort: None,
                 size: Some("small".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn playlist_manager_state_is_written_only_when_set() {
+        // Faz 40: the defaults leave state.toml as before.
+        let dir = TempDir::new("state-playlist-manager");
+        let path = dir.path("state.toml");
+        State::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("playlist_manager"), "{text}");
+        let mut s = State {
+            playlist_manager: PlaylistManagerState {
+                sort: Some("created".into()),
+                width: Some(300),
+            },
+            ..State::default()
+        };
+        s.view.playlist_manager = true;
+        s.save(&path).expect("save");
+        assert_eq!(State::load(&path), s);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("[playlist_manager]"), "{text}");
+        assert!(text.contains("playlist_manager = true"), "{text}");
+        // A value of the wrong type is dropped, the others stay.
+        std::fs::write(
+            &path,
+            "[view]\nplaylist_manager = 1\n[playlist_manager]\nsort = 2\nwidth = 250\n",
+        )
+        .expect("write");
+        let s = State::load(&path);
+        assert!(!s.view.playlist_manager);
+        assert_eq!(
+            s.playlist_manager,
+            PlaylistManagerState {
+                sort: None,
+                width: Some(250),
             }
         );
     }

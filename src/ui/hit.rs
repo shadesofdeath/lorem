@@ -61,6 +61,10 @@ pub enum Hit {
         crate::ui::widgets::albumgrid::Place,
         crate::ui::widgets::albumgrid::Part,
     ),
+    /// The playlist manager (Faz 40): the part under the pointer.
+    Manager(crate::ui::widgets::plman::Part),
+    /// The splitter after the docked playlist manager (layouts A and B).
+    DockSplit,
 }
 
 /// Toolbar button identities in drawing order.

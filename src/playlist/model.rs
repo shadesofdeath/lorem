@@ -42,6 +42,9 @@ pub struct Playlist {
     pub sort: Option<(String, bool)>,
     /// File stem used for `playlists\<n>.m3u8`.
     pub file_id: u32,
+    /// When the playlist was made (Unix seconds, Faz 40: the playlist
+    /// manager's "Date created" order); 0 = unknown, older than any.
+    pub created: u64,
     pub dirty: bool,
     /// Bumped on every change of `items` (view caches compare it).
     rev: u64,

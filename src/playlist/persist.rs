@@ -23,6 +23,7 @@
 //! file = 1
 //! kind = "normal"
 //! sort = { key = "artist", descending = false }
+//! created = 1765700000
 //!
 //! [[playlist]]
 //! name = "Recently added"
@@ -38,7 +39,8 @@
 //! (`playlist::columns::sanitize`); an unknown `align` reads as left. Every
 //! file is written atomically (`.tmp` + rename). Temporary playlists (library
 //! selection, radio) are not saved. The m3u8 files hold absolute paths and
-//! whole-second durations.
+//! whole-second durations. `created` (Faz 40, Unix seconds) is left out while
+//! unknown.
 
 use super::columns::{self, ColumnAlign, CustomColumnDef};
 use super::format::{is_url, parse_m3u, write_m3u8, Entry};
@@ -65,6 +67,8 @@ pub struct PlaylistMeta {
     pub kind: Kind,
     /// Sorted column key and direction (descending).
     pub sort: Option<(String, bool)>,
+    /// When it was made (Unix seconds; 0 = unknown, Faz 40).
+    pub created: u64,
 }
 
 impl From<&Playlist> for PlaylistMeta {
@@ -74,6 +78,7 @@ impl From<&Playlist> for PlaylistMeta {
             file_id: p.file_id,
             kind: p.kind.clone(),
             sort: p.sort.clone(),
+            created: p.created,
         }
     }
 }
@@ -413,6 +418,9 @@ fn render_meta(metas: &[&PlaylistMeta], active: usize, columns: &Columns) -> Str
                 toml_str(key)
             );
         }
+        if m.created > 0 {
+            let _ = writeln!(out, "created = {}", m.created);
+        }
     }
     out
 }
@@ -506,6 +514,8 @@ struct PlaylistDe {
     auto_sort: Option<String>,
     #[serde(default)]
     sort: Option<SortDe>,
+    #[serde(default)]
+    created: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -531,6 +541,7 @@ impl PlaylistDe {
             file_id: self.file,
             kind,
             sort: self.sort.map(|s| (s.key, s.descending)),
+            created: self.created.map_or(0, |c| c.max(0) as u64),
         }
     }
 }
@@ -552,6 +563,7 @@ mod tests {
             file_id,
             kind,
             sort: None,
+            created: 0,
         }
     }
 
@@ -1153,11 +1165,46 @@ mod tests {
                 file_id: 4,
                 kind: Kind::Radio,
                 sort: Some(("album".into(), true)),
+                created: 0,
             }
         );
         assert!(!is_persistent(&p.kind));
         assert!(is_persistent(&Kind::Normal));
         assert!(!is_persistent(&Kind::LibrarySelection));
+    }
+
+    #[test]
+    fn creation_time_is_kept_when_known() {
+        // Faz 40: `created` only for a known time; a negative one reads as unknown.
+        let metas = [
+            PlaylistMeta {
+                created: 1_765_700_000,
+                ..meta("Made", 1, Kind::Normal)
+            },
+            meta("Old", 2, Kind::Normal),
+        ];
+        let refs: Vec<&PlaylistMeta> = metas.iter().collect();
+        let text = render_meta(&refs, 0, &Columns::default());
+        assert_eq!(text.matches("created = ").count(), 1, "{text}");
+        assert!(text.contains("created = 1765700000"), "{text}");
+        let parsed: MetaFile = toml::from_str(&text).expect("parse");
+        let back: Vec<PlaylistMeta> = parsed
+            .playlist
+            .into_iter()
+            .map(PlaylistDe::into_meta)
+            .collect();
+        assert_eq!(back, metas);
+        let odd: MetaFile =
+            toml::from_str("[[playlist]]\nfile = 1\ncreated = -5\n").expect("parse");
+        let back: Vec<PlaylistMeta> = odd
+            .playlist
+            .into_iter()
+            .map(PlaylistDe::into_meta)
+            .collect();
+        assert_eq!(back.first().map(|m| m.created), Some(0));
+        let mut p = Playlist::new("P");
+        p.created = 42;
+        assert_eq!(PlaylistMeta::from(&p).created, 42);
     }
 
     #[test]

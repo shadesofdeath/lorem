@@ -58,6 +58,8 @@ pub enum Pane {
     Filter,
     /// The album grid (Faz 35; `UiState::grid.place` tells which one).
     Grid,
+    /// The playlist manager (Faz 40): the panel or the docked pane.
+    Manager,
 }
 
 /// Cached group layout of one playlist.
@@ -157,6 +159,8 @@ pub struct UiState {
     /// The CD drives' letters (Faz 39): Playback › Play audio CD and Library ›
     /// Rip audio CD….
     pub cd_drives: Vec<char>,
+    /// The playlist manager (Faz 40).
+    pub plman: super::widgets::plman::Manager,
 }
 
 /// Cover thumbnails kept for layout B group headers.
@@ -217,6 +221,7 @@ impl UiState {
             vis: crate::ui::vis::VisState::default(),
             grid: super::widgets::albumgrid::AlbumGrid::new(),
             cd_drives: Vec::new(),
+            plman: Default::default(),
         }
     }
 
@@ -225,6 +230,7 @@ impl UiState {
         layout_b::State {
             scale: self.scale,
             status_visible: self.status_visible,
+            dock: self.dock_width(LayoutKind::Advanced),
             ..self.b
         }
     }
@@ -243,7 +249,27 @@ impl UiState {
         layout_a::State {
             scale: self.scale,
             status_visible: self.status_visible,
+            dock: self.dock_width(LayoutKind::Classic),
             ..self.a
+        }
+    }
+
+    /// The docked playlist manager's width in `layout` (Faz 40): View ›
+    /// Playlist manager in layouts A and B; 0 elsewhere or when it is off.
+    fn dock_width(&self, layout: LayoutKind) -> i32 {
+        if self.plman.docked && layout != LayoutKind::Custom {
+            self.plman.width
+        } else {
+            0
+        }
+    }
+
+    /// The playlist manager shows (Faz 40): docked in layouts A and B, or as
+    /// the custom layout's panel.
+    pub fn plman_shown(&self) -> bool {
+        match self.layout {
+            LayoutKind::Custom => self.c.shows(Panel::PlaylistManager),
+            _ => self.plman.docked,
         }
     }
 
@@ -342,10 +368,15 @@ impl UiState {
     /// while View › Lyrics shows them).
     pub fn shows(&self, p: Panel) -> bool {
         match self.layout {
-            LayoutKind::Classic => matches!(p, Panel::Art | Panel::Properties),
+            LayoutKind::Classic => match p {
+                Panel::Art | Panel::Properties => true,
+                Panel::PlaylistManager => self.plman.docked,
+                _ => false,
+            },
             LayoutKind::Advanced => match p {
                 Panel::Library | Panel::Art => true,
                 Panel::Lyrics => self.b.lyrics_visible,
+                Panel::PlaylistManager => self.plman.docked,
                 _ => false,
             },
             LayoutKind::Custom => self.c.shows(p),
@@ -388,6 +419,9 @@ impl UiState {
             cache.titles = titles;
             cache.rev = p.rev();
             cache.valid = true;
+        }
+        if self.plman_shown() {
+            self.plman.update(m);
         }
     }
 

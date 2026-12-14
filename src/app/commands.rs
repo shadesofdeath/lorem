@@ -56,6 +56,9 @@ pub enum Cmd {
     WaveformSeekbar,
     /// View › Album grid (Faz 35): the album grid in place of the playlist.
     AlbumGrid,
+    /// View › Playlist manager (Faz 40): docked beside the playlist in
+    /// layouts A and B.
+    PlaylistManager,
     AlwaysOnTop,
     // Playback
     Play,
@@ -272,6 +275,13 @@ pub enum Cmd {
     GridSort(u8),
     /// Tiles of `widgets::albumgrid::TileSize::ALL[n]`.
     GridSize(u8),
+    // Playlist manager (Faz 40; its context menu, not bindable)
+    /// Play the active playlist from its first track.
+    ManagerPlay,
+    /// Order the rows by `widgets::plman::Sort::ALL[n]`.
+    ManagerSort(u8),
+    /// Edit query…: the autoplaylist window for the active autoplaylist.
+    EditAutoplaylist,
     // Tray
     ShowWindow,
     // Plugins (Faz 30)
@@ -334,6 +344,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::StatusBar, "view.status_bar"),
     (Cmd::WaveformSeekbar, "view.waveform_seekbar"),
     (Cmd::AlbumGrid, "view.album_grid"),
+    (Cmd::PlaylistManager, "view.playlist_manager"),
     (Cmd::AlwaysOnTop, "view.always_on_top"),
     (Cmd::Play, "playback.play"),
     (Cmd::Pause, "playback.pause"),
@@ -477,6 +488,7 @@ pub const DEFAULT_SHORTCUTS: &[(&str, Cmd)] = &[
     ("Del", Cmd::Remove),
     ("Ctrl+L", Cmd::Lyrics),
     ("Ctrl+G", Cmd::AlbumGrid),
+    ("Ctrl+M", Cmd::PlaylistManager),
     ("Space", Cmd::Pause),
     ("Ctrl+Left", Cmd::Previous),
     ("Ctrl+Right", Cmd::Next),

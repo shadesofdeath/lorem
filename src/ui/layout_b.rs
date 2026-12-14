@@ -2,6 +2,9 @@
 //!
 //! Library pane (search box + tree) · playlist pane (tabs, header, rows, thin
 //! scrollbar) · right pane (album art over lyrics), separated by 4 px splitters.
+//! View › Playlist manager (Faz 40) docks the manager between the library pane
+//! and the playlist, with a splitter of its own; without it every rectangle is
+//! as before.
 
 use super::layout::{chrome, m, Chrome};
 use crate::geom::{px, Rect};
@@ -41,6 +44,8 @@ pub struct State {
     /// View › Lyrics: the lyrics panel under the art (hidden: the art fills the pane).
     pub lyrics_visible: bool,
     pub scale: f32,
+    /// The docked playlist manager's width (Faz 40); 0: not shown.
+    pub dock: i32,
 }
 
 impl Default for State {
@@ -52,6 +57,7 @@ impl Default for State {
             status_visible: true,
             lyrics_visible: true,
             scale: 1.0,
+            dock: 0,
         }
     }
 }
@@ -88,6 +94,10 @@ pub struct Rects {
     pub lyrics: Rect,
     /// Lyrics body minus its padding.
     pub lyrics_text: Rect,
+    /// The docked playlist manager (Faz 40) and the splitter after it; empty
+    /// without the dock.
+    pub dock: Rect,
+    pub dock_split: Rect,
 }
 
 fn design_width(w: i32, s: f32) -> i32 {
@@ -99,16 +109,34 @@ fn design_width(w: i32, s: f32) -> i32 {
 /// pane gives way first (down to its minimum), then the library pane; below
 /// that the playlist shrinks.
 pub fn pane_widths(w: i32, st: &State) -> (i32, i32) {
-    let avail = design_width(w, st.scale) - 2 * m::SPLITTER - PLAYLIST_MIN;
+    let (lib, _, right) = widths(w, st);
+    (lib, right)
+}
+
+/// Effective (library, dock, right) widths in design units: as
+/// [`pane_widths`], a shown dock (Faz 40) giving way first, down to its
+/// minimum; the dock is 0 when it is not shown.
+pub fn widths(w: i32, st: &State) -> (i32, i32, i32) {
+    let docked = st.dock > 0;
+    let splits = if docked { 3 } else { 2 };
+    let avail = design_width(w, st.scale) - splits * m::SPLITTER - PLAYLIST_MIN;
     let mut lib = st.lib_w.clamp(LIB_MIN, LIB_MAX);
     let mut right = st.right_w.clamp(RIGHT_MIN, RIGHT_MAX);
-    if lib + right > avail {
-        right = (avail - lib).max(RIGHT_MIN);
-        if lib + right > avail {
-            lib = (avail - right).max(LIB_MIN);
+    let mut dock = if docked {
+        st.dock.clamp(m::DOCK_MIN, m::DOCK_MAX)
+    } else {
+        0
+    };
+    if docked && lib + right + dock > avail {
+        dock = (avail - lib - right).max(m::DOCK_MIN);
+    }
+    if lib + right + dock > avail {
+        right = (avail - lib - dock).max(RIGHT_MIN);
+        if lib + right + dock > avail {
+            lib = (avail - right - dock).max(LIB_MIN);
         }
     }
-    (lib, right)
+    (lib, dock, right)
 }
 
 /// Art area height in design units for a body of `body_h` physical pixels: the
@@ -123,7 +151,7 @@ pub fn compute(w: i32, h: i32, st: &State) -> Rects {
     let s = st.scale;
     let c = chrome(w, h, s, st.status_visible);
     let body = c.body;
-    let (lib_d, right_d) = pane_widths(w, st);
+    let (lib_d, dock_d, right_d) = widths(w, st);
     let split = px(m::SPLITTER, s);
 
     // Library pane: search box, then the tree.
@@ -149,12 +177,22 @@ pub fn compute(w: i32, h: i32, st: &State) -> Rects {
     let tree_y = search.bottom() + px(pb, s);
     let tree = Rect::new(0, tree_y, lib_w, (body.bottom() - tree_y).max(0));
     let vsplit_left = Rect::new(library.right(), body.y, split, body.h);
+    let (dock, dock_split) = if dock_d > 0 {
+        let dock = Rect::new(vsplit_left.right(), body.y, px(dock_d, s), body.h);
+        (dock, Rect::new(dock.right(), body.y, split, body.h))
+    } else {
+        (Rect::default(), Rect::default())
+    };
+    let pa_x = if dock_d > 0 {
+        dock_split.right()
+    } else {
+        vsplit_left.right()
+    };
 
     // Right pane from the right edge; the playlist takes what is left between.
     let right_w = px(right_d, s);
-    let right_x = (w - right_w).max(vsplit_left.right() + split);
+    let right_x = (w - right_w).max(pa_x + split);
     let vsplit_right = Rect::new(right_x - split, body.y, split, body.h);
-    let pa_x = vsplit_left.right();
     let playlist_area = Rect::new(pa_x, body.y, (vsplit_right.x - pa_x).max(0), body.h);
     let tabs = Rect::new(pa_x, body.y, playlist_area.w, px(m::TABS_H, s));
     let sb = px(SCROLLBAR, s);
@@ -244,7 +282,30 @@ pub fn compute(w: i32, h: i32, st: &State) -> Rects {
         lyrics_header,
         lyrics,
         lyrics_text,
+        dock,
+        dock_split,
     }
+}
+
+/// The room a shown dock keeps beside the library and right panes: its
+/// minimum and its splitter (0 without it).
+fn dock_room(st: &State) -> i32 {
+    if st.dock > 0 {
+        m::DOCK_MIN + m::SPLITTER
+    } else {
+        0
+    }
+}
+
+/// Dock splitter drag (Faz 40): new dock width (design units) for a mouse x
+/// at the splitter's left edge; the playlist keeps PLAYLIST_MIN.
+pub fn dock_from_drag(w: i32, x: i32, st: &State) -> i32 {
+    let s = st.scale;
+    let (lib, _, right) = widths(w, st);
+    let left = px(lib, s) + px(m::SPLITTER, s);
+    let design = ((x - left) as f32 / s).round() as i32;
+    let max = (design_width(w, s) - 3 * m::SPLITTER - PLAYLIST_MIN - lib - right).min(m::DOCK_MAX);
+    design.clamp(m::DOCK_MIN, max.max(m::DOCK_MIN))
 }
 
 /// Left splitter drag: new library width (design units) for a mouse x —
@@ -252,7 +313,8 @@ pub fn compute(w: i32, h: i32, st: &State) -> Rects {
 pub fn lib_from_drag(w: i32, x: i32, st: &State) -> i32 {
     let s = st.scale;
     let (_, right) = pane_widths(w, st);
-    let max = (design_width(w, s) - 2 * m::SPLITTER - right - PLAYLIST_MIN).min(LIB_MAX);
+    let max =
+        (design_width(w, s) - 2 * m::SPLITTER - right - PLAYLIST_MIN - dock_room(st)).min(LIB_MAX);
     let design_x = (x as f32 / s).round() as i32;
     design_x.clamp(LIB_MIN, max.max(LIB_MIN))
 }
@@ -263,7 +325,7 @@ pub fn right_from_drag(w: i32, x: i32, st: &State) -> i32 {
     let s = st.scale;
     let (lib, _) = pane_widths(w, st);
     let wd = design_width(w, s);
-    let max = (wd - 2 * m::SPLITTER - lib - PLAYLIST_MIN).min(RIGHT_MAX);
+    let max = (wd - 2 * m::SPLITTER - lib - PLAYLIST_MIN - dock_room(st)).min(RIGHT_MAX);
     let design = wd - (x as f32 / s).round() as i32 - m::SPLITTER;
     design.clamp(RIGHT_MIN, max.max(RIGHT_MIN))
 }
@@ -386,5 +448,37 @@ mod tests {
         assert_eq!(r.scrollbar.w, 18);
         assert_eq!(r.art_image.w, 450 - 18);
         assert_eq!(r.tabs.h, 36);
+    }
+
+    #[test]
+    fn the_dock_sits_between_the_library_and_the_playlist() {
+        // Without it (the golden images' layout) nothing moves.
+        let plain = compute(1280, 769, &State::default());
+        assert!(plain.dock.is_empty() && plain.dock_split.is_empty());
+        assert_eq!(plain.playlist_area, Rect::new(244, 50, 732, 697));
+        let st = State {
+            dock: m::DOCK_DEFAULT,
+            ..State::default()
+        };
+        let r = compute(1280, 769, &st);
+        assert_eq!(r.library, plain.library);
+        assert_eq!(r.dock, Rect::new(244, 50, 220, 697));
+        assert_eq!(r.dock_split, Rect::new(464, 50, 4, 697));
+        assert_eq!(r.playlist_area, Rect::new(468, 50, 508, 697));
+        assert_eq!(r.right, plain.right);
+        assert_eq!(r.tabs.x, 468);
+        // Narrow: the dock gives way first, then the right pane, then the library.
+        assert_eq!(widths(800, &st), (180, m::DOCK_MIN, RIGHT_MIN));
+        assert_eq!(widths(1150, &st), (240, 1150 - 12 - 400 - 240 - 300, 300));
+        // The splitters.
+        assert_eq!(dock_from_drag(1280, 244 + 300, &st), 300);
+        assert_eq!(dock_from_drag(1280, 5000, &st), 1280 - 12 - 400 - 240 - 300);
+        assert_eq!(dock_from_drag(1280, 0, &st), m::DOCK_MIN);
+        assert_eq!(lib_from_drag(1280, 5000, &st), LIB_MAX);
+        // 1000 px: the right pane is down to its minimum.
+        assert_eq!(
+            lib_from_drag(1000, 5000, &st),
+            1000 - 8 - RIGHT_MIN - 400 - 164
+        );
     }
 }

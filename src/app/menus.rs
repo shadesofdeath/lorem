@@ -243,6 +243,11 @@ fn view(e: &MenuEnv) -> Menu {
             .checked(e.u.waveform_seekbar),
         e.item(tx("menu.view.album_grid"), Cmd::AlbumGrid)
             .checked(e.u.grid.center),
+        // Faz 40: docked in layouts A and B; the custom layout places its
+        // panel with Customize… (checked while it shows there).
+        e.item(tx("menu.view.playlist_manager"), Cmd::PlaylistManager)
+            .checked(e.u.plman_shown())
+            .enabled(e.u.layout != LayoutKind::Custom),
         e.item(tx("menu.view.always_on_top"), Cmd::AlwaysOnTop)
             .checked(e.always_on_top),
     ])
@@ -883,6 +888,48 @@ pub fn grid_context(
     ])
 }
 
+/// The playlist manager's menu (Faz 40), for the active playlist: Play, New
+/// playlist, New autoplaylist…, Rename, Duplicate, Edit query… (an
+/// autoplaylist's), Delete, Load playlist…, Save as…, Sort by.
+pub fn manager_context(e: &MenuEnv, sort: crate::ui::widgets::plman::Sort) -> Menu {
+    use crate::ui::widgets::plman::Sort;
+    let p = e.m.active_playlist();
+    let auto = p.is_some_and(|p| p.is_read_only());
+    let empty = p.is_none_or(|p| p.is_empty());
+    let sorts = Sort::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let label = match o {
+                Sort::Manual => tx("plman.sort_manual"),
+                Sort::Name => tx("plman.sort_name"),
+                Sort::Tracks => tx("plman.sort_tracks"),
+                Sort::Created => tx("plman.sort_created"),
+            };
+            Item::cmd(label, Cmd::ManagerSort(i as u8)).checked(*o == sort)
+        })
+        .collect();
+    Menu::new(vec![
+        Item::cmd(tx("menu.play"), Cmd::ManagerPlay)
+            .bold()
+            .enabled(!empty),
+        Item::sep(),
+        e.item(tx("menu.new_playlist"), Cmd::NewPlaylist),
+        e.item(tx("menu.context.new_autoplaylist"), Cmd::NewAutoplaylist),
+        Item::sep(),
+        e.item(tx("menu.context.rename"), Cmd::RenamePlaylist),
+        Item::cmd(tx("plman.menu_duplicate"), Cmd::DuplicatePlaylist),
+        Item::cmd(tx("plman.menu_edit_query"), Cmd::EditAutoplaylist).enabled(auto),
+        // The manager's own Delete key (not the rows' Remove binding).
+        Item::cmd(tx("plman.menu_delete"), Cmd::ClosePlaylist).key("Del"),
+        Item::sep(),
+        e.item(tx("plman.menu_load"), Cmd::LoadPlaylist),
+        e.item(tx("menu.context.save_as"), Cmd::SavePlaylistAs),
+        Item::sep(),
+        Item::sub(tx("plman.menu_sort"), Menu::new(sorts)),
+    ])
+}
+
 /// Filter panel header menu (Faz 32b): the fields (the list's own checked, the
 /// other lists' disabled), then Add list (at most four) and Remove list (one
 /// always stays).
@@ -1400,6 +1447,10 @@ mod tests {
                 ("row + quick tags".to_string(), row_context(&with_quick)),
                 ("tree + quick tags".to_string(), tree_context(true, &quick)),
                 ("edit + quick tags".to_string(), menubar(1, &with_quick)),
+                (
+                    "playlist manager".to_string(),
+                    manager_context(&e, crate::ui::widgets::plman::Sort::Name),
+                ),
                 (
                     "grid".to_string(),
                     grid_context(

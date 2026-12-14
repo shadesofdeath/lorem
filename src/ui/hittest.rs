@@ -4,7 +4,7 @@ use super::frame::{Frame, LibraryRects, LyricsRects};
 use super::hit::Hit;
 use super::state::UiState;
 use super::widgets::albumgrid::{self, Place};
-use super::widgets::{facets, listview, tree};
+use super::widgets::{facets, listview, plman, tree};
 use crate::app::model::Model;
 use crate::geom::{px, Rect};
 use crate::playlist::groups::RowAt;
@@ -50,6 +50,13 @@ pub fn hit_test(m: &Model, u: &UiState, f: &Frame, x: i32, y: i32) -> Hit {
                 return Hit::StatusRight;
             }
             return Hit::StatusLeft;
+        }
+    }
+    if let Some(ds) = f.dock_split() {
+        // The splitter after the docked playlist manager (Faz 40).
+        let tol = px(2, s);
+        if Rect::new(ds.x - tol, ds.y, ds.w + 2 * tol, ds.h).contains(x, y) {
+            return Hit::DockSplit;
         }
     }
     if let Some(a) = &f.a {
@@ -102,6 +109,11 @@ pub fn hit_test(m: &Model, u: &UiState, f: &Frame, x: i32, y: i32) -> Hit {
             return h;
         }
     }
+    if f.c.is_none() {
+        if let Some(h) = f.manager().and_then(|r| manager_hit(u, r, x, y)) {
+            return h;
+        }
+    }
     if let Some(c) = &f.c {
         let tol = px(2, s);
         let near_v =
@@ -138,6 +150,9 @@ pub fn hit_test(m: &Model, u: &UiState, f: &Frame, x: i32, y: i32) -> Hit {
             return h;
         }
         if let Some(h) = grid_hit(u, c.album_grid, Place::Panel, x, y) {
+            return h;
+        }
+        if let Some(h) = manager_hit(u, c.playlist_manager, x, y) {
             return h;
         }
         if let Some(k) = crate::ui::vis::VisKind::ALL
@@ -265,6 +280,15 @@ fn filter_hit(u: &UiState, area: Rect, x: i32, y: i32) -> Option<Hit> {
         }
     }
     Some(Hit::FilterEmpty(u.filter.focus))
+}
+
+/// The part of the playlist manager in `area` under the pointer (Faz 40).
+fn manager_hit(u: &UiState, area: Rect, x: i32, y: i32) -> Option<Hit> {
+    if area.is_empty() || !area.contains(x, y) {
+        return None;
+    }
+    let r = plman::layout(area, u.plman.order.len(), u.scale);
+    plman::part_at(&r, &u.plman, x, y, u.scale).map(Hit::Manager)
 }
 
 /// The part of the album grid at `place` (in `area`) under the pointer.

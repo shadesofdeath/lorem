@@ -216,6 +216,7 @@ impl Controller {
             sort: sort.to_string(),
         };
         p.file_id = self.new_playlist_id();
+        p.created = super::edit::now_secs();
         let id = p.file_id;
         let at = (self.m.active + 1).min(self.m.playlists.len());
         let order: Vec<usize> = (0..self.m.playlists.len()).collect();
@@ -231,6 +232,30 @@ impl Controller {
             .lists
             .insert(at.min(self.u.lists.len()), Default::default());
         self.set_active_tab(gfx, at);
+        self.playlists_changed();
+        self.fx
+            .auto_refresh
+            .push((id, query.to_string(), sort.to_string()));
+    }
+
+    /// Edit query… → OK (Faz 40): autoplaylist `id` gets `query` and `sort`
+    /// (its name stays) and is filled again.
+    pub fn edit_autoplaylist(&mut self, id: u32, query: &str, sort: &str) {
+        let Some(p) = self
+            .playlist_by_id(id)
+            .and_then(|i| self.m.playlists.get_mut(i))
+        else {
+            return;
+        };
+        let Kind::Auto { query: q, sort: o } = &mut p.kind else {
+            return;
+        };
+        if q == query && o == sort {
+            return;
+        }
+        *q = query.to_string();
+        *o = sort.to_string();
+        p.dirty = true;
         self.playlists_changed();
         self.fx
             .auto_refresh

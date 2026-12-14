@@ -41,6 +41,7 @@ mod library;
 mod lyrics;
 mod modes;
 mod persist;
+mod plman;
 mod plugins;
 mod quick;
 mod radio;
@@ -138,6 +139,8 @@ pub enum MenuSource {
     Vis(crate::ui::vis::VisKind),
     /// The album grid (Faz 35).
     Grid,
+    /// The playlist manager (Faz 40).
+    Manager,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -221,6 +224,8 @@ pub struct Effects {
     pub search_focus: Option<bool>,
     /// The same for the filter panel's search box (Faz 32c).
     pub filter_search_focus: Option<bool>,
+    /// The same for the playlist manager's search box (Faz 40).
+    pub plman_search_focus: Option<bool>,
     /// Tree groups to read from the library.
     pub tree_wanted: Option<crate::library::tree::View>,
     /// Tracks of a tree node to read from the library: (sequence, node).
@@ -350,6 +355,27 @@ enum Drag {
         place: crate::ui::widgets::albumgrid::Place,
         grab: i32,
     },
+    /// Press on the playlist manager's row of playlist `pl` (Faz 40): in
+    /// manual order, dragging moves the playlist (and its tab).
+    ManagerRow {
+        pl: usize,
+        origin: (i32, i32),
+        moving: bool,
+    },
+    /// Scrollbar thumb of the playlist manager.
+    ManagerThumb {
+        grab: i32,
+    },
+    /// Splitter after the docked playlist manager (layouts A and B).
+    DockSplit {
+        grab: i32,
+    },
+    /// Press on a library tree row: dragged onto a playlist manager row, the
+    /// node's tracks go to that playlist.
+    TreeRow {
+        origin: (i32, i32),
+        moving: bool,
+    },
 }
 
 pub struct Controller {
@@ -432,6 +458,12 @@ pub struct Controller {
     grid_wheel_rest: i32,
     /// Covers the grid keeps at least (those in view and a screen ahead).
     grid_cover_keep: usize,
+    /// What the playlist manager's rows showed when last repainted (Faz 40).
+    plman_sig: u64,
+    /// Wheel pixels short of a whole playlist manager row.
+    plman_wheel_rest: i32,
+    /// The active playlist the manager last scrolled to.
+    plman_active: Option<usize>,
     /// Tag writes waiting for their file to stop playing (§11).
     tag_deferred: crate::app::tagger::Batch,
     /// The quick tag presets (Faz 45).
@@ -508,6 +540,9 @@ impl Controller {
             grid_fill_due: false,
             grid_wheel_rest: 0,
             grid_cover_keep: 0,
+            plman_sig: 0,
+            plman_wheel_rest: 0,
+            plman_active: None,
             tag_deferred: Vec::new(),
             quick: quick::QuickTags::default(),
             ext: external::ExternalState::default(),
@@ -529,6 +564,7 @@ impl Controller {
         }
         self.watch_plugins();
         self.sync_vis();
+        self.sync_manager();
         std::mem::take(&mut self.fx)
     }
 
@@ -546,6 +582,7 @@ impl Controller {
         }
         self.filter_after_layout(gfx);
         self.grid_after_layout(gfx);
+        self.manager_after_layout();
     }
 
     fn relayout(&mut self, gfx: &Gfx) {
@@ -627,6 +664,7 @@ impl Controller {
             | Hit::FilterTrack(_)
             | Hit::FilterSearch => self.f.filter(),
             Hit::Grid(place, part) => self.grid_hit_rect(place, part),
+            Hit::Manager(part) => self.manager_hit_rect(part),
             Hit::UpdateNotice => self.f.status.as_ref().map(|s| s.notice),
             _ => None,
         }
@@ -719,7 +757,9 @@ impl Controller {
 
     fn cursor_for(h: Hit) -> CursorKind {
         match h {
-            Hit::VSplit | Hit::RightSplit | Hit::HeaderDivider(_) => CursorKind::SizeWE,
+            Hit::VSplit | Hit::RightSplit | Hit::DockSplit | Hit::HeaderDivider(_) => {
+                CursorKind::SizeWE
+            }
             Hit::HSplit | Hit::HSplitRight => CursorKind::SizeNS,
             Hit::UpdateNotice => CursorKind::Hand,
             _ => CursorKind::Arrow,
@@ -867,6 +907,12 @@ impl Controller {
             if self.u.pane == Pane::Grid || p == Pane::Grid {
                 self.dirty_grid();
             }
+            if self.u.pane == Pane::Manager || p == Pane::Manager {
+                self.dirty_manager();
+            }
+            if p != Pane::Manager {
+                self.leave_manager_search();
+            }
             self.u.pane = p;
             self.dirty(self.f.rows);
         }
@@ -998,6 +1044,22 @@ impl Controller {
                 self.grid_thumb_move(place, grab, y);
                 return;
             }
+            Drag::ManagerThumb { grab } => {
+                self.manager_thumb_move(grab, y);
+                return;
+            }
+            Drag::ManagerRow { pl, origin, .. } => {
+                self.manager_drag_move(gfx, pl, origin, y);
+                return;
+            }
+            Drag::DockSplit { grab } => {
+                self.dock_split_move(gfx, x - grab);
+                return;
+            }
+            Drag::TreeRow { origin, .. } => {
+                self.tree_drag_move(origin, x, y);
+                return;
+            }
             Drag::Seek => {
                 let frac = layout::slider_frac_at(self.f.toolbar.seek, x, s);
                 if self.u.seek_drag != Some(frac) {
@@ -1086,6 +1148,7 @@ impl Controller {
             | Hit::FilterThumb(_)
             | Hit::FilterTrack(_)
             | Hit::FilterSearch => Some(Pane::Filter),
+            Hit::Manager(_) => Some(Pane::Manager),
             _ => None,
         }
     }
@@ -1180,9 +1243,26 @@ impl Controller {
                     self.fx.cursor = Some(CursorKind::SizeNS);
                 }
             }
+            Hit::DockSplit => {
+                if let Some(ds) = self.f.dock_split() {
+                    self.drag = Drag::DockSplit { grab: x - ds.x };
+                    self.fx.capture = Some(true);
+                    self.fx.cursor = Some(CursorKind::SizeWE);
+                }
+            }
             Hit::Tree(_) | Hit::TreeArrow(_) | Hit::TreeEmpty | Hit::Search => {
                 self.tree_down(gfx, h, double);
+                if matches!(h, Hit::Tree(_)) && !double && self.f.manager().is_some() {
+                    // Dragged onto a playlist manager row, the node's tracks
+                    // go to that playlist (Faz 40).
+                    self.drag = Drag::TreeRow {
+                        origin: (x, y),
+                        moving: false,
+                    };
+                    self.fx.capture = Some(true);
+                }
             }
+            Hit::Manager(part) => self.manager_down(gfx, part, (x, y), mods, double),
             Hit::FilterHeader(_)
             | Hit::FilterRow(..)
             | Hit::FilterEmpty(_)
@@ -1310,6 +1390,7 @@ impl Controller {
                 self.filter_right_down(gfx, h)
             }
             Hit::Grid(place, part) => self.grid_right_down(place, part),
+            Hit::Manager(part) => self.manager_right_down(gfx, part),
             Hit::Row(i) => {
                 if let Some(p) = self.m.active_playlist_mut() {
                     if p.is_selected(i) {
@@ -1330,7 +1411,7 @@ impl Controller {
         }
     }
 
-    pub fn mouse_up(&mut self, gfx: &Gfx, button: MouseButton, x: i32, y: i32, _mods: Mods) {
+    pub fn mouse_up(&mut self, gfx: &Gfx, button: MouseButton, x: i32, y: i32, mods: Mods) {
         self.mouse = (x, y);
         self.u.prepare(&self.m);
         if self.menu.is_some() {
@@ -1338,7 +1419,7 @@ impl Controller {
             return;
         }
         match button {
-            MouseButton::Left => self.left_up(gfx, x, y),
+            MouseButton::Left => self.left_up(gfx, x, y, mods),
             MouseButton::Right => {
                 if self.drag == Drag::None {
                     let h = hit_test(&self.m, &self.u, &self.f, x, y);
@@ -1349,7 +1430,7 @@ impl Controller {
         }
     }
 
-    fn left_up(&mut self, gfx: &Gfx, x: i32, y: i32) {
+    fn left_up(&mut self, gfx: &Gfx, x: i32, y: i32, mods: Mods) {
         let h = hit_test(&self.m, &self.u, &self.f, x, y);
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         match drag {
@@ -1386,6 +1467,18 @@ impl Controller {
             }
             Drag::FilterThumb { .. } => self.filter_thumb_end(),
             Drag::GridThumb { .. } => self.grid_thumb_end(),
+            Drag::ManagerThumb { .. } => self.manager_thumb_end(),
+            Drag::ManagerRow { .. } => self.dirty_manager(),
+            Drag::DockSplit { .. } => self.fx.save_state = true,
+            Drag::TreeRow { moving, .. } => {
+                if moving {
+                    self.tree_drag_end(gfx);
+                }
+            }
+            // Rows dropped onto a playlist manager row (Faz 40; Shift moves).
+            Drag::Row { moving: true, .. } if self.u.plman.drop.is_some() => {
+                self.manager_drop_rows(mods.shift)
+            }
             Drag::Row { moving: true, .. }
             | Drag::ColumnResize { .. }
             | Drag::Header { .. }
@@ -1449,6 +1542,7 @@ impl Controller {
             | Hit::FilterThumb(_)
             | Hit::FilterTrack(_) => self.filter_wheel(h, delta),
             Hit::Grid(place, _) => self.grid_wheel(place, delta),
+            Hit::Manager(_) => self.manager_wheel(delta),
             Hit::Lyrics | Hit::LyricsLine(_) => self.lyrics_wheel(delta),
             Hit::Props => {
                 let max = self.props_max_scroll();
@@ -1576,6 +1670,7 @@ impl Controller {
         self.dirty_toolbar();
         self.dirty_filter();
         self.dirty_grid();
+        self.dirty_manager();
         if !focused {
             self.close_menu();
             self.exit_menu_keyboard();
@@ -1614,6 +1709,8 @@ impl Controller {
             Drag::Track { .. } => self.fx.timers.push((TIMER_REPEAT, None)),
             Drag::FilterThumb { .. } => self.filter_thumb_end(),
             Drag::GridThumb { .. } => self.grid_thumb_end(),
+            Drag::ManagerThumb { .. } => self.manager_thumb_end(),
+            Drag::TreeRow { .. } => self.set_manager_drop(None),
             d @ (Drag::Row { .. } | Drag::Header { .. } | Drag::ColumnResize { .. }) => {
                 self.edit_drag_cancel(d)
             }
@@ -1768,6 +1865,10 @@ impl Controller {
                 self.grid_context_menu(gfx, x, y, keyboard);
                 return;
             }
+            Hit::Manager(part) if part != crate::ui::widgets::plman::Part::Search => {
+                self.manager_context_menu(gfx, x, y, keyboard);
+                return;
+            }
             Hit::Art => {
                 let sel = self
                     .m
@@ -1799,6 +1900,10 @@ impl Controller {
         }
         if self.u.pane == Pane::Grid {
             self.grid_keyboard_menu(gfx);
+            return;
+        }
+        if self.u.pane == Pane::Manager && self.f.manager().is_some() {
+            self.manager_keyboard_menu(gfx);
             return;
         }
         if self.u.pane != Pane::List {
@@ -2020,6 +2125,10 @@ impl Controller {
                 self.filter_search_tab(mods.shift);
                 return;
             }
+            if self.u.plman.search_focused && self.f.manager().is_some() {
+                self.manager_search_tab(mods.shift);
+                return;
+            }
             let in_filter = self.u.pane == Pane::Filter
                 && self.f.filter().is_some()
                 && self.u.focused_button.is_none()
@@ -2069,6 +2178,15 @@ impl Controller {
             && self.u.focused_button.is_none()
             && !self.u.combo_focused
             && self.grid_key(gfx, vk, mods)
+        {
+            return;
+        }
+        if self.u.pane == Pane::Manager
+            && self.f.manager().is_some()
+            && self.u.focused_button.is_none()
+            && !self.u.combo_focused
+            && !self.u.plman.search_focused
+            && self.manager_key(gfx, vk, mods)
         {
             return;
         }
@@ -2176,6 +2294,11 @@ impl Controller {
             self.filter_find(gfx, c);
         } else if self.u.pane == Pane::Grid {
             self.grid_find(gfx, c);
+        } else if self.u.pane == Pane::Manager
+            && self.f.manager().is_some()
+            && !self.u.plman.search_focused
+        {
+            self.manager_find(gfx, c);
         }
     }
 
@@ -2274,6 +2397,8 @@ impl Controller {
         const FILTER: usize = 9;
         const FILTER_SEARCH: usize = 10;
         const GRID: usize = 11;
+        const PLMAN_SEARCH: usize = 12;
+        const PLMAN: usize = 13;
         let en = button_enabled(&self.m);
         let buttons: Vec<usize> = (0..6)
             .filter(|&i| en.get(i).copied().unwrap_or(false))
@@ -2297,6 +2422,11 @@ impl Controller {
         if grid {
             stops.push(Some(GRID));
         }
+        // The playlist manager (Faz 40): its search box, then its rows.
+        let plman = self.f.manager().is_some();
+        if plman {
+            stops.extend([Some(PLMAN_SEARCH), Some(PLMAN)]);
+        }
         let cur = if self.u.combo_focused {
             Some(COMBO)
         } else if self.u.focused_button.is_some() {
@@ -2309,6 +2439,10 @@ impl Controller {
             Some(FILTER)
         } else if grid && self.u.pane == Pane::Grid && self.u.grid.place == Place::Panel {
             Some(GRID)
+        } else if plman && self.u.plman.search_focused {
+            Some(PLMAN_SEARCH)
+        } else if plman && self.u.pane == Pane::Manager {
+            Some(PLMAN)
         } else {
             None
         };
@@ -2325,10 +2459,15 @@ impl Controller {
         if target != Some(FILTER_SEARCH) {
             self.leave_filter_search();
         }
+        if target != Some(PLMAN_SEARCH) {
+            self.leave_manager_search();
+        }
         match target {
             None if self.f.grid.is_some() => self.focus_grid(Place::Center),
             None => self.set_pane(Pane::List),
             Some(GRID) => self.focus_grid(Place::Panel),
+            Some(PLMAN_SEARCH) => self.focus_manager_search(),
+            Some(PLMAN) => self.focus_manager(),
             Some(SEARCH) => {
                 self.set_pane(Pane::Tree);
                 self.fx.search_focus = Some(true);
@@ -2576,6 +2715,13 @@ impl Controller {
         }
         if !self.u.shows(Panel::Filter) && self.u.pane == Pane::Filter {
             self.u.pane = Pane::List;
+        }
+        if !self.u.plman_shown() && self.u.pane == Pane::Manager {
+            self.u.pane = Pane::List;
+        }
+        self.leave_manager_search();
+        if self.u.plman.renaming.is_some() {
+            self.end_rename(gfx, None);
         }
         {
             use crate::ui::widgets::albumgrid::Place;
@@ -3017,6 +3163,9 @@ impl Controller {
             Cmd::FilterAddList => self.filter_add_list(gfx),
             Cmd::FilterRemoveList => self.filter_remove_list(gfx),
             Cmd::AlbumGrid => self.toggle_album_grid(gfx),
+            Cmd::PlaylistManager => self.toggle_playlist_manager(gfx),
+            Cmd::ManagerPlay => self.manager_play(gfx, self.m.active),
+            Cmd::ManagerSort(i) => self.manager_set_sort(i),
             Cmd::GridPlay => self.grid_fill(gfx, TreeAction::Play),
             Cmd::GridAddCurrent => self.grid_fill(gfx, TreeAction::Add),
             Cmd::GridSendNew => self.grid_fill(gfx, TreeAction::New),

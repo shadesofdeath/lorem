@@ -12,7 +12,7 @@ use super::vis::VisKind;
 use super::widgets::albumgrid::{self, Part, Place};
 use super::widgets::listview::{self, ListStyle, ListView, ScrollState};
 use super::widgets::toolbar::{self, BtnState, ThumbState, ToolbarView};
-use super::widgets::{controls, facets, menubar, props, statusbar, tabs, tree};
+use super::widgets::{controls, facets, menubar, plman, props, statusbar, tabs, tree};
 use crate::app::model::{Model, PlayStatus};
 use crate::geom::Rect;
 use crate::sys::d2d::{Align, Canvas, PixelImage};
@@ -144,11 +144,19 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         art::draw_panel(&cx, a.art, a.art_image, u.art.as_ref());
         let rows = props::rows(&selected_tracks(m));
         props::draw(&cx, a.props, &rows, u.props_scroll);
+        if !a.dock.is_empty() {
+            // The docked playlist manager (Faz 40), framed like the playlist.
+            c.frame(a.dock, t.line, 1);
+            paint_manager(&cx, m, u, a.dock.inset_all(1));
+        }
     }
     if let Some(b) = &f.b {
         paint_library_pane(&cx, u, &LibraryRects::of_b(b));
         paint_right_pane(&cx, m, u, b);
         c.fill(b.playlist_area, t.surface);
+        if !b.dock.is_empty() {
+            paint_manager(&cx, m, u, b.dock);
+        }
     }
     if let Some(r) = &f.c {
         paint_custom(&cx, m, u, r);
@@ -433,8 +441,29 @@ fn paint_custom(cx: &Ctx, m: &Model, u: &UiState, r: &layout_c::Rects) {
     if !r.album_grid.is_empty() {
         paint_grid(cx, m, u, r.album_grid, Place::Panel);
     }
+    if !r.playlist_manager.is_empty() {
+        paint_manager(cx, m, u, r.playlist_manager);
+    }
     paint_vis(cx, u, r);
     cx.c.fill(r.playlist_area, t.surface);
+}
+
+/// The playlist manager in `area` (Faz 40).
+fn paint_manager(cx: &Ctx, m: &Model, u: &UiState, area: Rect) {
+    let hover = match u.hover {
+        Hit::Manager(p) => Some(p),
+        _ => None,
+    };
+    plman::draw(
+        cx,
+        area,
+        &plman::View {
+            mgr: &u.plman,
+            m,
+            focused: u.window_focused && u.pane == Pane::Manager,
+            hover,
+        },
+    );
 }
 
 /// The filter panel's lists (Faz 32b).
