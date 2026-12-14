@@ -659,3 +659,13 @@
 - Elle doğrulama: tepsi menüsü yerel olduğundan görüntüsü alınamadı; simgeleri birim testiyle doğrulandı, tepsi menüsü açılıp bakılmadı.
 - Testler 2540/2540 + 18 yoksayılan; clippy ve rustfmt temiz; x64 sürüm derlemesi 16.528.384 bayt.
 - Yayın (kullanıcının onayıyla, 2026-12-14): sürüm 0.2.1 (Cargo.toml, Cargo.lock'ta yalnız lorem, uygulama bildirimi; sürüm notlarında "New in 0.2.1"); `cargo xtask package` ile 6 paket (x64 16.528.896, x86 14.858.240, ARM64 13.956.608 bayt exe; hepsi sürüm 0.2.1.0, statik CRT, Inno Setup 0 uyarı), `RELEASE_NOTES.md`, `SHA256SUMS.txt` (`sha256sum -c` tamam). Testler 2540/2540 + 18, clippy temiz; paketlenen exe ile duman testi ve pencere ölçümü temiz. `main` GitHub'a gönderildi, v0.2.1 yayınlandı (Latest).
+
+## Faz 50 — Cilalama — TAMAMLANDI
+- Kapsam (kullanıcı isteği: "Cilalayalım"): yeni özellik yok, var olanların küçük boyutta ve Türkçede pürüzleri. Tema değişmedi.
+- Tarama: bütün matris (618 görüntü) 1000×600'de ve Türkçe 800×469'da yeniden çizildi; ana pencere görüntüleri 134 benzersize indirilip 34 sayfada incelendi. İletişim kutuları için yeni `cargo xtask snapshots … --trimmed`: kesilen her metin genişliği ve yeriyle `trimmed.txt`'ye yazılır; bütün matriste Türkçe 42 benzersiz kesik metin listelendi, gerçek kusurlar düzeltildi, kalanlar (uzun yollar, betikler, küçük ızgara altyazıları, en küçük boyuttaki istatistik penceresi) ipucuyla okunuyor. Ayrıca `--size WxH` ve `--lang L`.
+- Düzeltmeler: dar listede Süre sütunu artık hep görünür (geniş sütunlar orantılı daralır, sonra Başlık); Özellikler'in ad sütunu en uzun ada göre genişler ("Bits per sample", "Örnek başına bit" tam); şarkı sözü panelinde kenarda yarım kalan satır solar; boş liste ipucu dar panelde satırlara bölünür (`util::text::wrap` tek yerde); çalma listesi yöneticisi sayacı Türkçede "5 liste", yer kalmazsa "5" / "1/5"; şarkı sözü arama penceresi 760×480 (adlar okunur, önizleme satırları tam); CD kopyalama penceresinde tam tarih Yıl kutusuna sığar.
+- Ekran görüntüleri (`docs/snapshots/faz-50/`, 8, hepsi incelendi): 800×469'da Klasik açık TR, Klasik koyu, Gelişmiş koyu TR; 1000×600 Gelişmiş açık; 640×420 boş liste TR; şarkı sözü arama (açık TR, koyu); CD kopyalama TR.
+- Altın görüntüler: 12'si bilinçli olarak güncellendi (Özellikler ad sütunu, şarkı sözü solması, dar düzende sütunlar; DECISIONS), öbür 5'i birebir aynı.
+- Testler: dar listede her sütun kalıyor (520, 300, 700 px ve 1,5 ölçek); yönetici sayacının kısa biçimi; şarkı sözü arama düzeni ve piksel testi yeni boyutta.
+- Duman testi (x64 sürüm exe'si, sessiz, geçici `LOREM_HOME`): altı senaryoda çıkış 0, günlükte hata/uyarı yok, çalışma kümesi 7,4–11,8 MB.
+- Testler 2541/2541 + 18 yoksayılan; clippy ve rustfmt temiz; x64 sürüm derlemesi 16.614.400 bayt.

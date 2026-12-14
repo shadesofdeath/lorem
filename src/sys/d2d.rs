@@ -601,6 +601,12 @@ impl<'a> Canvas<'a> {
         if s.is_empty() || r.w <= 0 || r.h <= 0 {
             return;
         }
+        if trim_log::enabled() {
+            let w = self.gfx.measure_style(s, style);
+            if w > r.w as f32 + 0.5 {
+                trim_log::push(s, w, r.w);
+            }
+        }
         let Ok(layout) = self.gfx.layout(s, style, r.w as f32, r.h as f32) else {
             return;
         };
@@ -1576,5 +1582,37 @@ mod tests {
         assert_eq!(bands(Rect::new(0, 0, 1280, 769), 1280).count(), 7);
         // A visualization panel at 175 %: two bands instead of ten.
         assert_eq!(bands(Rect::new(0, 87, 420, 1221), 2240).count(), 2);
+    }
+}
+
+/// Texts that [`Canvas::text`] had to trim, for the review tools (`cargo xtask
+/// snapshots … --trimmed`, Faz 50): off unless switched on, then each trimmed
+/// text with its width and the room it had.
+pub mod trim_log {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
+    static ON: AtomicBool = AtomicBool::new(false);
+    static LOG: Mutex<Vec<(String, f32, i32)>> = Mutex::new(Vec::new());
+
+    pub fn set_enabled(on: bool) {
+        ON.store(on, Ordering::Relaxed);
+    }
+
+    pub fn enabled() -> bool {
+        ON.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn push(text: &str, width: f32, room: i32) {
+        if let Ok(mut l) = LOG.lock() {
+            l.push((text.to_owned(), width, room));
+        }
+    }
+
+    /// The texts trimmed since the last call: `(text, width, room)` in pixels.
+    pub fn take() -> Vec<(String, f32, i32)> {
+        LOG.lock()
+            .map(|mut l| std::mem::take(&mut *l))
+            .unwrap_or_default()
     }
 }

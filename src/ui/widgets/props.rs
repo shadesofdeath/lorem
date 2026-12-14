@@ -2,7 +2,7 @@
 
 use crate::geom::{px, Rect};
 use crate::library::track::{format_duration, TrackInfo};
-use crate::ui::draw::{Ctx, W_SEMIBOLD};
+use crate::ui::draw::{Ctx, W_REGULAR, W_SEMIBOLD};
 use crate::ui::fmt::format_size;
 use crate::{t, tn};
 
@@ -196,6 +196,29 @@ pub fn rows(tracks: &[&TrackInfo]) -> Vec<PropRow> {
     out
 }
 
+/// Width of the name column: the widest field name plus padding, at least
+/// [`NAME_COL`] and at most 45 % of the panel (Faz 50: names such as "Bits per
+/// sample" and "Örnek başına bit" were cut at 88). `measure` gives a text's
+/// width in pixels.
+pub fn name_width(
+    rows: &[PropRow],
+    inner_w: i32,
+    scale: f32,
+    measure: &dyn Fn(&str) -> i32,
+) -> i32 {
+    let pad = px(6, scale);
+    let min = px(NAME_COL, scale);
+    let widest = rows
+        .iter()
+        .filter_map(|r| match r {
+            PropRow::Field(n, _) => Some(measure(n)),
+            PropRow::Group(_) => None,
+        })
+        .max()
+        .unwrap_or(0);
+    (widest + 2 * pad).clamp(min, (inner_w * 45 / 100).max(min))
+}
+
 pub fn draw(cx: &Ctx, r: Rect, rows: &[PropRow], scroll: i32) {
     let t = cx.t;
     cx.c.fill(r, t.surface);
@@ -205,7 +228,7 @@ pub fn draw(cx: &Ctx, r: Rect, rows: &[PropRow], scroll: i32) {
         return;
     }
     let pad = cx.px(6);
-    let name_w = cx.px(NAME_COL);
+    let name_w = name_width(rows, inner.w, cx.s, &|s| cx.measure(s, W_REGULAR));
     let header = Rect::new(inner.x, inner.y, inner.w, cx.px(HEADER_H).min(inner.h));
     cx.c.fill(header, t.header_bg);
     cx.c.hline(header.x, header.bottom() - 1, header.w, t.line_header);
@@ -297,7 +320,7 @@ pub fn clipped_text_at(
     let PropRow::Field(name, value) = rows.get(i)? else {
         return None;
     };
-    let (pad, name_w) = (px(6, scale), px(NAME_COL, scale));
+    let (pad, name_w) = (px(6, scale), name_width(rows, inner.w, scale, measure));
     let (text, w) = if x < body.x + name_w {
         (*name, name_w - 2 * pad)
     } else {

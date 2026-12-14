@@ -830,7 +830,8 @@ fn compute_layout(
         s,
         (pad, right, y),
         &[
-            (Field::Year, Some(64)),
+            // A full date (2019-03-08) fits, not only a year (Faz 50).
+            (Field::Year, Some(84)),
             (Field::Genre, None),
             (Field::Disc, Some(56)),
         ],

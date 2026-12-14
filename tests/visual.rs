@@ -441,26 +441,27 @@ fn pixels_lyrics_dialogs() {
             ..Default::default()
         };
         let p = render(&o);
-        assert_eq!((p.0, p.1.len()), (640, 640 * 440), "640×440 client");
+        // 760×480 since Faz 50 (§7.7: 640×440).
+        assert_eq!((p.0, p.1.len()), (760, 760 * 480), "760×480 client");
         assert_eq!(at(&p, 2, 2), bg);
-        // Artist box (68, 12) focused; Title box (382, 12) not.
+        // Artist box (68, 12) focused; Title box (442, 12) not.
         assert_eq!(at(&p, 150, 12), accent, "focused Artist box");
         assert_eq!(at(&p, 68, 20), accent, "focused Artist box");
-        assert_eq!(at(&p, 450, 12), border, "Title box");
-        assert_eq!(at(&p, 580, 39), border, "Search button");
-        // Results list (12, 74, 392×319): header 20 px from y 75, rows of 19 px.
+        assert_eq!(at(&p, 520, 12), border, "Title box");
+        assert_eq!(at(&p, 700, 39), border, "Search button");
+        // Results list (12, 74, 470×359): header 20 px from y 75, rows of 19 px.
         assert_eq!(at(&p, 12, 200), line, "list frame");
         assert_eq!(at(&p, 100, 77), header, "list header");
         assert_eq!(at(&p, 300, 97), selected, "selected row (list not focused)");
         assert_eq!(at(&p, 300, 117), surface, "unselected row");
         assert_eq!(at(&p, 300, 300), surface, "empty list area");
-        // Preview (416, 74, 212×319) with its scrollbar thumb at the top.
-        assert_eq!(at(&p, 627, 200), line, "preview frame");
-        assert_eq!(at(&p, 500, 77), header, "preview header");
-        assert_eq!(at(&p, 621, 120), thumb, "preview scroll thumb");
-        // Use (472, 405) is the default button: accent border; Cancel is not.
-        assert_eq!(at(&p, 500, 405), accent, "Use default border");
-        assert_eq!(at(&p, 580, 405), border, "Cancel border");
+        // Preview (494, 74, 254×359) with its scrollbar thumb at the top.
+        assert_eq!(at(&p, 747, 200), line, "preview frame");
+        assert_eq!(at(&p, 600, 77), header, "preview header");
+        assert_eq!(at(&p, 741, 120), thumb, "preview scroll thumb");
+        // Use (592, 445) is the default button: accent border; Cancel is not.
+        assert_eq!(at(&p, 620, 445), accent, "Use default border");
+        assert_eq!(at(&p, 700, 445), border, "Cancel border");
 
         // Edit lyrics: 520×480, the text box focused, Save the default button.
         let o = SnapshotOpts {

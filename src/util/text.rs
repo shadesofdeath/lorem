@@ -183,6 +183,29 @@ fn cmp_numeric(a: &str, b: &str) -> Ordering {
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
+/// `text` broken into lines no wider than `width` at spaces (a longer word
+/// stays whole on its own line).
+pub(crate) fn wrap(text: &str, width: i32, measure: impl Fn(&str) -> i32) -> Vec<String> {
+    let mut out = Vec::new();
+    for para in text.lines() {
+        let mut line = String::new();
+        for word in para.split(' ') {
+            let candidate = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
+            if line.is_empty() || measure(&candidate) <= width {
+                line = candidate;
+            } else {
+                out.push(std::mem::replace(&mut line, word.to_string()));
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+
 /// Formats a duration as `m:ss` below one hour and `h:mm:ss` from one hour
 /// (README §6.3: `1:23`, `4:56`, `3:37:23`). Partial seconds are dropped.
 pub fn format_duration(ms: u64) -> String {

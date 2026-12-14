@@ -2607,6 +2607,36 @@ pub const MATRIX: &[(&str, &str)] = &[
         "faz49-context-vis-light",
         "--layout c --theme light --state playing --size 1000x600 --custom spectrum,peak_meter,spectrogram,oscilloscope --menu context@120,200",
     ),
+    // Faz 50: polish at small sizes and in Turkish.
+    (
+        "faz50-window-a-light-800-tr",
+        "--layout a --theme light --lang tr --state playing --size 800x469",
+    ),
+    (
+        "faz50-window-a-dark-800",
+        "--layout a --theme dark --state playing --size 800x469",
+    ),
+    (
+        "faz50-window-b-dark-800-tr",
+        "--layout b --theme dark --lang tr --state playing --size 800x469",
+    ),
+    (
+        "faz50-window-b-light-1000",
+        "--layout b --theme light --state playing --size 1000x600",
+    ),
+    (
+        "faz50-empty-light-640-tr",
+        "--layout a --theme light --lang tr --state stopped --tab 3 --size 640x420",
+    ),
+    (
+        "faz50-lyrics-search-light-tr",
+        "--theme light --lang tr --dialog lyrics-search",
+    ),
+    (
+        "faz50-lyrics-search-dark",
+        "--theme dark --dialog lyrics-search",
+    ),
+    ("faz50-rip-light-tr", "--theme light --lang tr --dialog rip"),
 ];
 
 /// Snapshots kept as golden images in `tests/golden/` (§20.3).

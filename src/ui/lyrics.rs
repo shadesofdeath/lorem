@@ -338,6 +338,15 @@ pub fn paint(cx: &Ctx, view: Rect, p: &LyricsPanel) {
                     (true, true) => t.accent,
                     (true, false) => t.text_secondary,
                 };
+                // A line cut by the panel's edge fades with the part that shows,
+                // so the edge reads as a fade rather than half a line (Faz 50);
+                // it scrolls in and out smoothly, without popping.
+                let shown = (r.bottom().min(view.bottom()) - r.y.max(view.y)).max(0);
+                let color = if shown < row {
+                    color.mix(t.surface, 0.45 * shown as f32 / row as f32)
+                } else {
+                    color
+                };
                 let font = Font::new(size, weight).with_role(crate::sys::fonts::FontRole::Lyrics);
                 let style = TextStyle::new(font, color).align(align);
                 match (active, p.word.and_then(|w| line.words.get(w))) {

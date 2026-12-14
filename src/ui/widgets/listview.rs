@@ -291,21 +291,59 @@ pub fn columns_b() -> Vec<ColumnSpec> {
     .collect()
 }
 
-/// Column x-ranges inside `header` (Title takes the remaining width, min 120).
+/// Column x-ranges inside `header`: Title takes the remaining width (at least
+/// 120). When the columns do not fit, the wide text columns (wider than 80)
+/// give up width first, in proportion to what they have above 60, then Title,
+/// down to 60 too; the narrow ones (#, Duration…) keep theirs. Without this
+/// Duration fell off the right edge of the smallest window (Faz 50).
 pub fn layout_columns(header: Rect, cols: &[ColumnSpec], scale: f32) -> Vec<(Col, Rect)> {
-    let fixed: i32 = cols
+    let floor = px(60, scale);
+    let mut w: Vec<i32> = cols
         .iter()
-        .filter(|c| c.col != Col::Title)
-        .map(|c| px(c.width, scale))
-        .sum();
-    let mut x = header.x;
-    cols.iter()
         .map(|c| {
-            let w = if c.col == Col::Title {
-                (header.w - fixed).max(px(c.width.max(120), scale))
+            if c.col == Col::Title {
+                px(c.width.max(120), scale)
             } else {
                 px(c.width, scale)
-            };
+            }
+        })
+        .collect();
+    let title = cols.iter().position(|c| c.col == Col::Title);
+    let total: i32 = w.iter().sum();
+    if total <= header.w {
+        if let Some(i) = title {
+            w[i] += header.w - total;
+        }
+    } else {
+        let mut deficit = total - header.w;
+        let wide: Vec<usize> = (0..cols.len())
+            .filter(|&i| cols[i].col != Col::Title && cols[i].width > 80 && w[i] > floor)
+            .collect();
+        let room: i32 = wide.iter().map(|&i| w[i] - floor).sum();
+        if room > 0 {
+            let take = deficit.min(room);
+            let mut taken = 0;
+            for (k, &i) in wide.iter().enumerate() {
+                let r = w[i] - floor;
+                let t = if k + 1 == wide.len() {
+                    take - taken
+                } else {
+                    (i64::from(take) * i64::from(r) / i64::from(room)) as i32
+                };
+                let t = t.min(r);
+                w[i] -= t;
+                taken += t;
+            }
+            deficit -= taken;
+        }
+        if let Some(i) = title {
+            w[i] -= deficit.min((w[i] - floor).max(0));
+        }
+    }
+    let mut x = header.x;
+    cols.iter()
+        .zip(w)
+        .map(|(c, w)| {
             let r = Rect::new(x, header.y, w, header.h);
             x += w;
             (c.col, r)
@@ -665,20 +703,23 @@ fn draw_empty_hint(cx: &Ctx, rows: Rect) {
     let t = cx.t;
     let line = cx.px(16);
     let gap = cx.px(4);
-    let block = 2 * line + gap;
+    // The hint wraps in a narrow list (Faz 50: it was cut off at 800 px).
+    let pad = cx.px(16);
+    let hint = crate::util::text::wrap(crate::t!("list.empty_hint"), rows.w - 2 * pad, |s| {
+        cx.measure(s, W_REGULAR)
+    });
+    let block = line * (1 + hint.len() as i32) + gap;
     let top = rows.y + (rows.h - cx.px(60) - block) / 2;
     let r1 = Rect::new(rows.x, top, rows.w, line);
-    let r2 = Rect::new(rows.x, top + line + gap, rows.w, line);
     cx.c.text(
         crate::t!("list.empty"),
         r1,
         &cx.style_w(t.text, W_SEMIBOLD).align(Align::Center),
     );
-    cx.c.text(
-        crate::t!("list.empty_hint"),
-        r2,
-        &cx.style(t.text_secondary).align(Align::Center),
-    );
+    for (i, text) in hint.iter().enumerate() {
+        let r = Rect::new(rows.x, top + line + gap + i as i32 * line, rows.w, line);
+        cx.c.text(text, r, &cx.style(t.text_secondary).align(Align::Center));
+    }
 }
 
 /// Text of the playlist rows: the playlist font (Faz 42; the interface font
@@ -912,6 +953,30 @@ mod tests {
         let w: Vec<i32> = cols.iter().map(|c| c.1.w).collect();
         assert_eq!(w, vec![20, 36, 433, 200, 240, 64]);
         assert_eq!(cols.last().map(|c| c.1.right()), Some(1258));
+    }
+
+    /// Faz 50: in a narrow list Artist and Album give up width in proportion,
+    /// then Title; Mark, # and Duration keep theirs and the last column ends at
+    /// the list's right edge.
+    #[test]
+    fn narrow_lists_keep_every_column() {
+        // The smallest window (800 px): the list is 520 px wide.
+        let cols = layout_columns(Rect::new(265, 78, 520, 20), &columns_a(), 1.0);
+        let w: Vec<i32> = cols.iter().map(|c| c.1.w).collect();
+        assert_eq!(w, vec![20, 36, 120, 130, 150, 64]);
+        assert_eq!(cols.last().map(|c| c.1.right()), Some(785));
+        // Narrower still: the text columns stop at 60, then Title gives way.
+        let cols = layout_columns(Rect::new(0, 0, 300, 20), &columns_a(), 1.0);
+        let w: Vec<i32> = cols.iter().map(|c| c.1.w).collect();
+        assert_eq!(w, vec![20, 36, 60, 60, 60, 64]);
+        // At 150 % the same proportions, in pixels.
+        let cols = layout_columns(Rect::new(0, 0, 780, 30), &columns_a(), 1.5);
+        assert_eq!(cols.last().map(|c| c.1.right()), Some(780));
+        assert_eq!(cols[5].1.w, 96);
+        // Wide enough: unchanged, Title takes the rest.
+        let cols = layout_columns(Rect::new(0, 0, 700, 20), &columns_a(), 1.0);
+        let w: Vec<i32> = cols.iter().map(|c| c.1.w).collect();
+        assert_eq!(w, vec![20, 36, 140, 200, 240, 64]);
     }
 
     #[test]

@@ -4,6 +4,8 @@
 //! * `icon` — render the logo with WIC/Direct2D and pack `res/lorem.ico`.
 //! * `icon-sheet [OUT.png]` — every menu icon at 100, 150 and 200 % (Faz 49).
 //! * `snapshots [dir] [filter]` — render the §20.4 snapshot review matrix.
+//!   `--size WxH` / `--lang tr` render it at another window size or language;
+//!   `--trimmed` lists the texts each snapshot had to cut short (`trimmed.txt`).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -40,7 +42,7 @@ fn main() -> ExitCode {
                  \x20 icon\n\
                  \x20 icon-sheet [OUT.png]\n\
                  \x20 package [--arch x64,x86,arm64] [--skip-build] [--no-setup] [--out DIR]\n\
-                 \x20 snapshots [DIR] [FILTER | --golden]"
+                 \x20 snapshots [DIR] [FILTER | --golden] [--size WxH] [--lang L] [--trimmed]"
             );
             Err("unknown command".to_string())
         }

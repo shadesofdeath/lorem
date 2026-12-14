@@ -660,28 +660,7 @@ fn paint_text(cx: &Ctx, area: Rect, text: &str) {
     cx.c.pop_clip();
 }
 
-/// `text` broken into lines no wider than `width` at spaces (a longer word
-/// stays whole on its own line).
-pub(crate) fn wrap(text: &str, width: i32, measure: impl Fn(&str) -> i32) -> Vec<String> {
-    let mut out = Vec::new();
-    for para in text.lines() {
-        let mut line = String::new();
-        for word in para.split(' ') {
-            let candidate = if line.is_empty() {
-                word.to_string()
-            } else {
-                format!("{line} {word}")
-            };
-            if line.is_empty() || measure(&candidate) <= width {
-                line = candidate;
-            } else {
-                out.push(std::mem::replace(&mut line, word.to_string()));
-            }
-        }
-        out.push(line);
-    }
-    out
-}
+pub(crate) use crate::util::text::wrap;
 
 /// Snapshot mode (`--dialog about:licenses`): the licenses window at its
 /// default size, the box focused.

@@ -384,6 +384,17 @@ pub fn summary(mgr: &Manager, total: usize) -> String {
     }
 }
 
+/// [`summary`] in figures only ("5", "1/5"), for a header too narrow for the
+/// words (Faz 50).
+pub fn summary_short(mgr: &Manager, total: usize) -> String {
+    let n = mgr.order.len();
+    if mgr.search.trim().is_empty() {
+        n.to_string()
+    } else {
+        format!("{n}/{total}")
+    }
+}
+
 /// A row's second line: "12 tracks · 54:12" (the length left out while it is 0).
 pub fn details(st: &Stat) -> String {
     let count = crate::tn!("common.tracks", st.tracks);
@@ -471,8 +482,11 @@ fn draw_header(cx: &Ctx, r: &Rects, v: &View) {
     let text_r = Rect::new(h.x + pad, h.y, (h.w - 2 * pad).max(0), h.h - 1);
     let name = title();
     cx.c.text(name, text_r, &cx.style_w(t.text_secondary, W_SEMIBOLD));
-    let summary = summary(v.mgr, v.m.playlists.len());
+    let mut summary = summary(v.mgr, v.m.playlists.len());
     let x = text_r.x + cx.measure(name, W_SEMIBOLD) + px(8, cx.s);
+    if cx.measure(&summary, W_REGULAR) > text_r.right() - x {
+        summary = summary_short(v.mgr, v.m.playlists.len());
+    }
     if x < text_r.right() {
         let sr = Rect::new(x, text_r.y, text_r.right() - x, text_r.h);
         cx.c.text(
@@ -729,9 +743,11 @@ mod tests {
             summary(&g, 4),
             crate::t!("plman.count_of", n = 2, total = 4)
         );
+        assert_eq!(summary_short(&g, 4), "2/4");
         g.search.clear();
         g.update(&m);
         assert_eq!(summary(&g, 4), crate::tn!("plman.count", 4));
+        assert_eq!(summary_short(&g, 4), "4");
     }
 
     #[test]

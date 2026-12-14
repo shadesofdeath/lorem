@@ -2357,9 +2357,9 @@ true_peak_tags = "Tepe etiketlerinde gerçek tepeyi kullan"
 # manager (docked beside the playlist in layouts A and B).
 [plman]
 title = "Çalma listeleri"
-count.one = "{n} çalma listesi"
-count.other = "{n} çalma listesi"
-count_of = "{total} çalma listesinden {n}"
+count.one = "{n} liste"
+count.other = "{n} liste"
+count_of = "{total} listeden {n}"
 search_cue = "Çalma listelerinde ara"
 no_match = "Uyan çalma listesi yok"
 menu_duplicate = "Çoğal&t"

@@ -1,4 +1,4 @@
-//! Search lyrics (§7.7: 640×440, §13.2): Artist, Title, Album and Duration
+//! Search lyrics (§7.7, 760×480 since Faz 50; §13.2): Artist, Title, Album and Duration
 //! fields with a Search button, the LRCLIB results (Source, Artist, Title,
 //! Album, Duration, Synced ✓) on the left, a preview of the selected record on
 //! the right, Use · Cancel.
@@ -22,6 +22,9 @@ use crate::ui::widgets::controls::{self, BUTTON_GAP, BUTTON_H, EDIT_H};
 use crate::ui::widgets::listview::{draw_scrollbar, thumb_rect, ScrollState};
 use crate::util::text::format_duration;
 
+/// Client size (§7.7 gives 640×440; Faz 50 widened it: at 640 the result
+/// columns cut artist, title and album to a few letters, and the preview its lines).
+const SIZE: (i32, i32) = (760, 480);
 const PAD: i32 = 12;
 const LABEL_W: i32 = 56;
 /// Space between the two field rows.
@@ -33,7 +36,7 @@ const CELL_PAD: i32 = 6;
 /// Fixed column widths (their labels fit): Source, Duration, Synced. Artist,
 /// Title and Album share the rest 3 : 4 : 3.
 const SOURCE_W: i32 = 50;
-const DURATION_W: i32 = 56;
+const DURATION_W: i32 = 46;
 const SYNCED_W: i32 = 52;
 /// Share of the middle row taken by the results list (percent).
 const LIST_SHARE: i32 = 65;
@@ -516,8 +519,8 @@ impl LyricsSearchDialog {
         let d = DialogWin::create(
             owner,
             t!("dialog.lyrics_search.title"),
-            (640, 440),
-            (640, 440),
+            SIZE,
+            SIZE,
             false,
             env.t,
         )?;
@@ -1287,7 +1290,7 @@ pub fn snapshot(
     records: Vec<LrclibRecord>,
     selected: Option<usize>,
 ) -> SysResult<BitmapTarget> {
-    let (w, h) = (px(640, scale), px(440, scale));
+    let (w, h) = (px(SIZE.0, scale), px(SIZE.1, scale));
     let texts = init.texts();
     let mut m = Model::default();
     let started = m.begin(&texts[0], &texts[1], &texts[2]);
@@ -1557,7 +1560,7 @@ mod tests {
         assert_eq!(l.rows, Rect::new(13, 95, 390, 297));
         assert_eq!(l.sb, None);
         let widths: Vec<i32> = l.cols.iter().map(|c| c.1).collect();
-        assert_eq!(widths, vec![50, 69, 92, 71, 56, 52]);
+        assert_eq!(widths, vec![50, 72, 96, 74, 46, 52]);
         assert_eq!(l.preview, Rect::new(416, 74, 212, 319));
         assert_eq!(l.pheader, Rect::new(417, 75, 210, 20));
         assert_eq!(l.pbody, Rect::new(417, 95, 198, 297));
@@ -1571,7 +1574,7 @@ mod tests {
     #[test]
     fn layout_fits_the_client_area() {
         for s in [1.0f32, 1.25, 1.5, 2.0] {
-            let (w, h) = (px(640, s), px(440, s));
+            let (w, h) = (px(SIZE.0, s), px(SIZE.1, s));
             let bw = Widths {
                 search: px(75, s),
                 buttons: [px(75, s), px(75, s)],

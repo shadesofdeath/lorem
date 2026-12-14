@@ -1805,7 +1805,62 @@ fn playlist_font() -> AppearanceSettings {
     }
 }
 
+/// `--size WxH` / `--lang L` of the snapshots command: the whole matrix at
+/// another window size (DIPs; times `--scale` for entries that set one) or in
+/// another language, for entries that do not set their own.
+#[derive(Default)]
+struct Overrides {
+    size: Option<(i32, i32)>,
+    lang: Option<String>,
+    /// `--trimmed`: list the texts each snapshot had to trim in `trimmed.txt`.
+    trimmed: bool,
+}
+
+impl Overrides {
+    fn apply(&self, opts: &mut lorem::app::args::SnapshotOpts, argline: &str) {
+        if let Some((w, h)) = self.size {
+            if !argline.contains("--size") {
+                let k = opts.scale;
+                opts.size = ((w as f32 * k).round() as i32, (h as f32 * k).round() as i32);
+            }
+        }
+        if let Some(l) = &self.lang {
+            if !argline.contains("--lang") {
+                opts.lang = Some(l.clone());
+            }
+        }
+    }
+
+    /// The matrix arguments of a script's base entry.
+    fn base_args(base: &str) -> &'static str {
+        MATRIX
+            .iter()
+            .find(|(n, _)| *n == base)
+            .map(|(_, a)| *a)
+            .unwrap_or_default()
+    }
+}
+
 pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
+    let mut ov = Overrides::default();
+    let mut pos = Vec::new();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--size" => {
+                let v = it.next().ok_or("--size needs WxH")?;
+                let (w, h) = v
+                    .split_once(['x', 'X'])
+                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                    .ok_or_else(|| format!("bad --size {v}"))?;
+                ov.size = Some((w, h));
+            }
+            "--lang" => ov.lang = Some(it.next().ok_or("--lang needs a language")?.clone()),
+            "--trimmed" => ov.trimmed = true,
+            _ => pos.push(a.clone()),
+        }
+    }
+    let rest = &pos[..];
     let dir = rest
         .first()
         .map(|d| root.join(d))
@@ -1813,6 +1868,8 @@ pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
     let filter = rest.get(1).cloned().unwrap_or_default();
     let golden = filter == "--golden";
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    lorem::sys::d2d::trim_log::set_enabled(ov.trimmed);
+    let mut trimmed = String::new();
     let _com = ComGuard::mta();
     let gfx = Gfx::new().map_err(|e| e.to_string())?;
     let mut n = 0;
@@ -1832,9 +1889,10 @@ pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
         if !parsed.errors.is_empty() {
             return Err(format!("{name}: {:?}", parsed.errors));
         }
-        let Some(opts) = parsed.snapshot else {
+        let Some(mut opts) = parsed.snapshot else {
             return Err(format!("{name}: no snapshot options"));
         };
+        ov.apply(&mut opts, argline);
         // `--lang tr` entries: the language is process-wide (one entry at a time here).
         let tr = opts
             .lang
@@ -1848,6 +1906,7 @@ pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
         let target = lorem::ui::snapshot::render(&gfx, &opts).map_err(|e| e.to_string())?;
         lorem::i18n::set_lang(lorem::i18n::Lang::En);
         target.save_png(&gfx, &out).map_err(|e| e.to_string())?;
+        note_trimmed(&mut trimmed, &out);
         n += 1;
     }
     if !golden {
@@ -1856,7 +1915,9 @@ pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
                 continue;
             }
             let out = dir.join(format!("{name}.png"));
-            let opts = matrix_opts(base, &out).ok_or_else(|| format!("{name}: no base {base}"))?;
+            let mut opts =
+                matrix_opts(base, &out).ok_or_else(|| format!("{name}: no base {base}"))?;
+            ov.apply(&mut opts, Overrides::base_args(base));
             // A `--lang tr` base: Turkish while the script runs and paints.
             let tr = opts
                 .lang
@@ -1873,6 +1934,7 @@ pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
             lorem::i18n::set_lang(lorem::i18n::Lang::En);
             let target = target.map_err(|e| e.to_string())?;
             target.save_png(&gfx, &out).map_err(|e| e.to_string())?;
+            note_trimmed(&mut trimmed, &out);
             n += 1;
         }
         for (name, base, scheme) in SCHEMES {
@@ -1880,7 +1942,9 @@ pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
                 continue;
             }
             let out = dir.join(format!("{name}.png"));
-            let opts = matrix_opts(base, &out).ok_or_else(|| format!("{name}: no base {base}"))?;
+            let mut opts =
+                matrix_opts(base, &out).ok_or_else(|| format!("{name}: no base {base}"))?;
+            ov.apply(&mut opts, Overrides::base_args(base));
             let tr = opts
                 .lang
                 .as_deref()
@@ -1896,9 +1960,28 @@ pub fn run(root: &Path, rest: &[String]) -> Result<(), String> {
             lorem::i18n::set_lang(lorem::i18n::Lang::En);
             let target = target.map_err(|e| e.to_string())?;
             target.save_png(&gfx, &out).map_err(|e| e.to_string())?;
+            note_trimmed(&mut trimmed, &out);
             n += 1;
         }
     }
     println!("{n} snapshots → {}", dir.display());
+    if ov.trimmed {
+        let path = dir.join("trimmed.txt");
+        std::fs::write(&path, &trimmed).map_err(|e| e.to_string())?;
+        println!("trimmed texts → {}", path.display());
+    }
     Ok(())
+}
+
+/// Appends the texts the last snapshot trimmed (`--trimmed`) under its name.
+fn note_trimmed(log: &mut String, out: &Path) {
+    let texts = lorem::sys::d2d::trim_log::take();
+    if texts.is_empty() {
+        return;
+    }
+    let name = out.file_stem().and_then(|n| n.to_str()).unwrap_or("?");
+    log.push_str(&format!("{name}\n"));
+    for (t, w, room) in texts {
+        log.push_str(&format!("    {w:.0} > {room}: {t}\n"));
+    }
 }

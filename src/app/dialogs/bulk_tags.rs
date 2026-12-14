@@ -1556,28 +1556,7 @@ fn candidate_cells(c: &ReleaseCandidate) -> Vec<String> {
     ]
 }
 
-/// `text` broken into lines no wider than `width` at spaces (a longer word
-/// stays whole on its own line).
-fn wrap(text: &str, width: i32, measure: impl Fn(&str) -> i32) -> Vec<String> {
-    let mut out = Vec::new();
-    for para in text.lines() {
-        let mut line = String::new();
-        for word in para.split(' ') {
-            let candidate = if line.is_empty() {
-                word.to_string()
-            } else {
-                format!("{line} {word}")
-            };
-            if line.is_empty() || measure(&candidate) <= width {
-                line = candidate;
-            } else {
-                out.push(std::mem::replace(&mut line, word.to_string()));
-            }
-        }
-        out.push(line);
-    }
-    out
-}
+use crate::util::text::wrap;
 
 /// Texts wrapped into `r`, one after the other, as many lines as fit.
 fn paint_lines(cx: &Ctx, r: Rect, parts: &[(String, Color)]) {
