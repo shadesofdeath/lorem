@@ -634,8 +634,13 @@
 - Birleştirme (dc4a27b): Faz 33–41 ve 43–48 ile birleşti; Tercihler'de 19 sayfa (Renkler ve yazı tipleri 3, Araç çubuğu 4, Menüler 5, Çalma 6 … VST3 9, Kitaplık 10 … Gelişmiş 18); ayarlarda [toolbar], [menus], [appearance] sırası, 18 bölüm, BEYOND_README 62; 26 Tercihler görüntüsü birleşik ağaçtan yeniden üretildi, 20 ana pencere görüntüsü bayt bayt aynı. Testler 2534/2534 + 18 yoksayılan; x64 sürüm derlemesi 16.507.904 bayt.
 - Açık TODO: yok
 
-## Genel test turu ve cilalama (Faz 32–48 sonrası) — SÜRÜYOR
+## Genel test turu ve cilalama (Faz 32–48 sonrası) — TAMAMLANDI
 - DSP Yöneticisi: "Kullanılabilir efektler" listesi tam satır yüksekliğine yuvarlanıyor, Ekle düğmesi Yapılandır ile aynı hizada (Faz 38'den beri son satır yarım görünüyordu; restorasyon ve VST3 eklenince liste kaydırılır oldu). Faz 38 ve Faz 48 DSP Yöneticisi görüntüleri yeniden üretildi.
 - Tercihler › Çıkış: DoP ipucu artık ASIO sürücüsünü de anıyor ("özel mod ya da bir ASIO sürücüsü"; Faz 34'ten beri DoP ASIO'da da çalışıyor).
 - Kurulum (`installer/lorem.iss`): sihirbaz başlığında Inno'nun kutu simgesi yerine Lorem logosu (`res/setup/wizard-small-*.png`, 100–250 % DPI için yedi boyut; dinamik koyu stil için ince açık kenarlı ayrı set); Turkish.isl'deki "icin" yazım hatası ve Hazır sayfasının "Sonraki" demesi (düğme "Kur") `[Messages]` ile düzeltildi; dosya türü görevi Türkçede "Lorem'de sıraya ekle". Önizleme kurulumu `/CURRENTUSER` ile (yükseltmesiz) iki dilde Hazır sayfasına kadar açılıp kurulmadan kapatıldı, görüntüler incelendi.
-- Testler 2386/2386 + 18 yoksayılan; clippy ve rustfmt temiz.
+- Birleştirme: Faz 32–48'in hepsi `main`'de (her biri birleşik ağaçta derlenip test edildi, görüntüleri yeniden üretilip incelendi); çalışma ağaçları kaldırıldı, dallar duruyor.
+- Duman testi: son x64 sürüm exe'si geçici `LOREM_HOME` ile, sessiz çıkışla altı senaryoda açılıp kapatıldı (boş, 46 FLAC, Gelişmiş koyu, Özel düzen, sahte CD sürücüsü, Georgia %120 ve büyük etiketli araç çubuğu); hepsinde çıkış kodu 0, günlükte hata ya da uyarı yok.
+- Ölçümler (§19, son exe): açılış sıcak 35 ms (bütçe 150), soğuk 196 ms (400); çalarken CPU %0,21 görünür ve küçültülmüş (1 % / 0,5 %); RAM yazılım render, 175 %: T0 7,5 MB, T1 11,6, T2 17,3 (15 / 22 / 45; v0.1.0: 6,7 / 10,3 / 16,0). x86 ve ARM64 (`scripts/arm64-env.ps1`) derleme denetimi temiz.
+- Görüntü matrisi: 600 görüntü birleşik ağaçta çökmeden üretildi; `tests/golden` ile aynı. Faz 32–48 klasörlerinde sonraki fazların değiştirdiği 71 görüntü (Tercihler sayfa listesi, Çalma menüsünde Ses CD'si çal, sütun menüsünde true peak/LRA, Etiketleme'de dosya etiketlenemediğinde, büyüyen DSP Yöneticisi) son hâliyle değiştirildi; Faz 1–31 klasörleri kendi fazlarının kaydı olarak kaldı.
+- Yayın belgeleri: `.github/README.md` (Faz 32–48 özellikleri, exe ~16 MB, "Square corners" kalktı; ekran görüntüleri geçerli, varsayılan ana pencere değişmedi) ve `installer/release-notes.md` ("New in 0.2.0"). `Cargo.toml` sürümü 0.1.0'da; gönderme ve v0.2.0 yayını kullanıcının onayını bekliyor.
+- Testler 2534/2534 + 18 yoksayılan; clippy ve rustfmt temiz; x64 sürüm derlemesi 16.507.904 bayt.

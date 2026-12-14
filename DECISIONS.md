@@ -1133,3 +1133,5 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 42] Canlı önizleme `PrefsCmd::PreviewAppearance` ile kurulur; pencere kapanınca `config.toml`'daki görünüm yeniden kurulur — İptal geri alır, Tamam/Uygula'dan sonra bu bir no-op olur.
 - [Faz 42] Görünüm `Controller::apply_settings` içinde değil, gui başlangıcında kurulur — anlık görüntü ve testler süreç genelindeki durumu değiştirmesin; xtask SCHEMES her girişten sonra varsayılanı geri kurar.
 - [Faz 42] Karşıtlık notu en kötü çifti ve oranı gösterir, engellemez — istekte uyarı istendi, zorunluluk değil.
+- [Genel test] Faz görüntü klasörleri: Faz 32–48'inkiler son ağaçtan yeniden üretildi, Faz 1–31'inkiler değişmedi — 0.2.0 ile gelen özelliklerin belgeleri güncel görünümü göstermeli; eski fazlar kendi bittikleri anın kaydı (v0.1.0 genel turunda da böyle bırakıldılar).
+- [Genel test] Sürüm numarası 0.1.0'da bırakıldı, sürüm notları 0.2.0 için hazır — gönderme ve yayın README §0 gereği kullanıcının onayıyla yapılır.

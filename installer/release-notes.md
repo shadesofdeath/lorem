@@ -6,6 +6,25 @@ Lorem is a dense, native music player for Windows, written in Rust on Win32 and
 Direct2D/DirectWrite: compact, plain and functional, with Light and Dark themes that follow
 Windows and an English and Turkish interface.
 
+## New in 0.2.0
+
+- **ASIO output**, with DoP for DSD.
+- A **DSP chain** you put in order (DSP Manager), with presets: equalizer, parametric EQ,
+  crossfeed, a **convolver** for impulse responses, vinyl **click and hum removal** and **VST3**
+  effect plugins with their own editors.
+- **Audio CDs:** play them, or rip them with secure reading, AccurateRip verification,
+  MusicBrainz tags and a rip log.
+- An **album grid** of covers, a **filter panel** (genre, artist, album, year…), and spectrum,
+  peak meter, spectrogram and oscilloscope panels for the Custom layout.
+- A **playlist manager** pane, **backup and restore** of settings, playlists and statistics in
+  one file.
+- Your own **toolbar** and **menus**, **colour schemes and fonts**, and format strings for the
+  title bar, status bar and tray.
+- An **A-B loop**, more Stop after options (album, queue, error), intro scan and an option to
+  keep the display on while playing.
+- **BPM and key analysis**, **quick tag** presets, **true peak** and **loudness range (LRA)**
+  in the ReplayGain scanner, and tags kept in the library for files that cannot hold them.
+
 ## Features
 
 - **Layouts:** Classic and Advanced, switched instantly from View › Layout, and a Custom layout
@@ -14,18 +33,20 @@ Windows and an English and Turkish interface.
   resume where you left off, pause/stop fades, album-aware crossfade, resampling, an equalizer
   window and playback speed; a sleep timer, chapters, resume points for long tracks, and a smart
   shuffle that weighs ratings, plays and skips and keeps artists and albums apart.
-- **Sound:** a parametric EQ with AutoEQ headphone profiles (search, load, import and export) and
-  headphone crossfeed.
-- **Output:** WASAPI shared and exclusive (bit-perfect) modes, an output device menu and an
-  automatic switch when the device changes.
+- **Sound:** a DSP chain with presets: a parametric EQ with AutoEQ headphone profiles (search,
+  load, import and export), headphone crossfeed, convolution, vinyl click and hum removal and
+  VST3 effects.
+- **Output:** WASAPI shared and exclusive (bit-perfect) modes, ASIO drivers, an output device
+  menu and an automatic switch when the device changes.
 - **Formats:** FLAC, MP3, AAC/M4A, ALAC, Ogg Vorbis, Opus, WAV, AIFF, WavPack, APE, DSD
   (DSF/DFF, played as PCM or sent to the DAC as DoP), CUE sheets and internet radio
   (HTTP/Icecast).
 - **Library:** watched folders with live updates, an Artist › Album tree with Genre, Year and
-  Folder views, instant search, a query language, autoplaylists, album artists and
-  compilations, multi-value tags, play and skip counts and 1–5 ratings; smooth with 150,000
-  tracks. Ready-made smart playlists, a listening history with statistics, and a similar-artist
-  radio built from the library (with optional Last.fm suggestions).
+  Folder views, a filter panel, an album grid, instant search, a query language, autoplaylists,
+  album artists and compilations, multi-value tags, play and skip counts and 1–5 ratings, BPM
+  and key analysis and quick tag presets; smooth with 150,000 tracks. Ready-made smart
+  playlists, a listening history with statistics, and a similar-artist radio built from the
+  library (with optional Last.fm suggestions).
 - **Library health center:** duplicates, missing tags, album tag conflicts, track number gaps,
   missing covers, broken files, lossy sources, checksum errors and dynamic range.
 - **Tags:** reading, writing, a bulk tag editor with live preview (templates, regular
@@ -49,8 +70,9 @@ Windows and an English and Turkish interface.
   notifications (nothing is downloaded or installed automatically).
 - **Plugins:** custom commands, event hooks and plugin processes that talk to Lorem over
   standard input and output.
-- **Settings:** a Preferences window and a TOML config file, customizable keyboard shortcuts and
-  a portable mode.
+- **Audio CDs:** playback and secure ripping with AccurateRip.
+- **Settings:** a Preferences window and a TOML config file, customizable keyboard shortcuts,
+  toolbar, menus, colours and fonts, backup and restore, and a portable mode.
 
 ## Downloads
 

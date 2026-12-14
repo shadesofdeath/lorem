@@ -14,38 +14,43 @@ Written in Rust on plain Win32 and Direct2D. Compact, plain and fast, with no we
 
 ## Why Lorem
 
-- **Native and light.** One executable of about 14 MB, nothing else to install. It opens in under 0.2 s and idles at about 7 MB of private memory with software rendering (GPU rendering adds the graphics driver's own memory).
+- **Native and light.** One executable of about 16 MB, nothing else to install. It opens in under 0.2 s and idles at about 7 MB of private memory with software rendering (GPU rendering adds the graphics driver's own memory).
 - **Built for big libraries.** A 150,000-track library stays smooth, from search and the library tree to scrolling a playlist.
-- **Plain by design.** No blur, shadows, gradients or animations. Square corners. Light and Dark themes follow Windows.
-- **Serious about sound.** Gapless playback, WASAPI exclusive (bit-perfect) output, ReplayGain, DSD over PCM and a parametric EQ with headphone profiles.
+- **Plain by design.** No blur, shadows, gradients or animations. Light and Dark themes follow Windows; colours, fonts, the toolbar and the menus are yours to change.
+- **Serious about sound.** Gapless playback, bit-perfect WASAPI exclusive and ASIO output, ReplayGain with true peak, DSD, and a DSP chain with a parametric EQ, convolution and VST3 effects.
 - **English and Turkish** interface.
 
 ## Features
 
 **Playback**
 - Gapless playback, crossfade (album-aware), pause and stop fades, playback speed and resampling.
-- WASAPI shared and exclusive (bit-perfect) output, an output device menu and automatic device switching.
-- ReplayGain from tags or a built-in EBU R128 scanner (track, album or smart).
-- A 10-band equalizer, a **parametric EQ** with [AutoEQ](https://github.com/jaakkopasanen/AutoEq) headphone profiles, and headphone crossfeed.
-- DSD (DSF/DFF) played as PCM, or sent to the DAC as **DoP** in exclusive mode.
-- Queue, Stop after current, a **sleep timer** with a gentle fade, **chapters** and resume points for audiobooks and long mixes.
+- WASAPI shared and exclusive (bit-perfect) output and **ASIO** drivers, an output device menu and automatic device switching.
+- ReplayGain from tags or a built-in EBU R128 scanner (track, album or smart), with **true peak** and **loudness range (LRA)**.
+- A **DSP chain** you put in order: a 10-band equalizer, a **parametric EQ** with [AutoEQ](https://github.com/jaakkopasanen/AutoEq) headphone profiles, headphone crossfeed, a **convolver** for impulse responses (room correction, headphone EQ), vinyl **click and hum removal**, and **VST3** effect plugins. Chains can be saved as presets.
+- DSD (DSF/DFF) played as PCM, or sent to the DAC as **DoP** (exclusive mode or ASIO).
+- Queue, Stop after current, album, queue or error, an **A-B loop**, intro scan, a **sleep timer** with a gentle fade, **chapters** and resume points for audiobooks and long mixes, and an option to keep the display on while playing.
 - Playback orders: default, repeat, shuffle, and **smart shuffle**, which weighs ratings, plays and skips and keeps artists and albums apart.
 
 **Library**
-- Watched folders with live updates, and an Artist › Album tree with Genre, Year and Folder views.
+- Watched folders with live updates, an Artist › Album tree with Genre, Year and Folder views, a **filter panel** (genre, artist, album, composer, year…) and an **album grid** of covers.
+- A **playlist manager** pane beside the playlist: every playlist with its track count and length, sorting, search and drag and drop.
 - Instant search, a query language (`genre IS jazz AND rating GREATER 3`), autoplaylists and ready-made smart playlists.
 - Ratings, play counts and skip counts, a **listening history with statistics** (top artists, albums and tracks, listening time per day and per hour), and rediscovery lists.
 - A **similar-artist radio** built from your own library, with optional Last.fm suggestions.
 - A **library health center**: duplicates, missing tags, album tag conflicts, track number gaps, missing covers, broken files, lossy sources, checksum errors and dynamic range.
+- **Audio CDs**: play them, or rip them with secure reading, **AccurateRip** verification, MusicBrainz tags and a rip log.
+- **Backup and restore** of settings, playlists, ratings, play counts and listening history in one file.
 
 **Tags and files**
-- Read and write tags for every supported format, plus a Properties window.
+- Read and write tags for every supported format, plus a Properties window. Files that cannot hold tags keep them in the library.
+- **BPM and key analysis**, and **quick tag** presets in the context menu.
 - A **bulk tag editor**: ordered operations with a live preview, templates, regular expressions, numbering, tags from file names, MusicBrainz matching and undo.
 - Import and export of ratings and play counts stored in tags.
 - A **converter** (FLAC, ALAC, WavPack, APE, WAV, Opus, AAC, MP3, WMA) and a **file organizer** that moves, copies and renames files by pattern, with undo.
 
 **Look and feel**
-- Two layouts, **Classic** and **Advanced**, and a **Custom** layout you arrange panel by panel.
+- Two layouts, **Classic** and **Advanced**, and a **Custom** layout you arrange panel by panel, with spectrum, peak meter, spectrogram and oscilloscope panels.
+- A customizable **toolbar** (items, order, large icons, text labels) and menus, **colour schemes and fonts** of your own, and format strings for the title bar, status bar and tray.
 - A **waveform seekbar**, custom columns, grouping, tabs, drag and drop, undo and redo.
 - Synced lyrics from tags, `.lrc` files or LRCLIB, with word highlighting, click-to-seek, a search dialog and an editor.
 - A **mini player** that stays on top, and album art from files, folders, MusicBrainz and the Cover Art Archive.
