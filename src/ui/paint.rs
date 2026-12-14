@@ -132,6 +132,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         volume: thumb(Hit::Volume, u.volume_drag, true),
         waveform: u.waveform.as_deref().filter(|_| u.waveform_seekbar),
         chapters: &chapter_fracs(m),
+        ab: crate::app::playmodes::ab_fracs(m),
     };
     toolbar::draw(&cx, f.chrome.toolbar, &f.toolbar, &tv);
 

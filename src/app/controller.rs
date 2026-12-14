@@ -9,6 +9,7 @@ use super::menus::{self, MenuEnv};
 use super::model::{Model, PlayStatus};
 use super::playback::{self, Rng};
 use super::player::{self, Player};
+use super::playmodes::StopMode;
 use crate::audio::dsp::gain;
 use crate::geom::{px, Rect};
 use crate::playlist::groups::RowAt;
@@ -35,6 +36,7 @@ mod edit;
 mod filter;
 mod library;
 mod lyrics;
+mod modes;
 mod persist;
 mod plugins;
 mod radio;
@@ -1302,7 +1304,7 @@ impl Controller {
             Drag::Seek => {
                 if let Some(frac) = self.u.seek_drag.take() {
                     if playback::seek_frac(&mut self.m, frac) {
-                        self.player.seek(&self.m, (self.clock)());
+                        self.player.seek(&mut self.m, (self.clock)());
                         self.dirty_status();
                     }
                 }
@@ -1450,7 +1452,10 @@ impl Controller {
                     self.fx.timers.push((TIMER_REPEAT, None));
                 }
             }
-            TIMER_POSITION => self.tick_position(),
+            TIMER_POSITION => {
+                self.tick_position();
+                self.intro_tick(gfx);
+            }
             TIMER_SLEEP => self.sleep_tick(gfx),
             TIMER_FILTER => self.filter_timer(gfx),
             TIMER_LYRICS => self.lyrics_timer_fired(),
@@ -2551,10 +2556,20 @@ impl Controller {
     /// The engine reported something (track change, error, end, device loss).
     pub fn audio_wake(&mut self, gfx: &Gfx) {
         let out = self.player.poll(&mut self.m, &mut self.rng);
+        self.follow_outcome(gfx, out);
+    }
+
+    /// The view follows what the player did (engine events, intro scan).
+    fn follow_outcome(&mut self, gfx: &Gfx, out: player::Outcome) {
         let dsd = self.player.dsd_path();
         if self.m.dsd != dsd {
             self.m.dsd = dsd;
             self.dirty_status();
+            // A track restarted as DoP (Faz 43): the engine cannot loop its bits.
+            let dop = self.m.ab_blocked() == Some(super::playmodes::AbBlocked::Dop);
+            if dop && super::playmodes::clear_ab(&mut self.m) {
+                self.dirty(self.f.toolbar.seek);
+            }
         }
         for msg in out.messages {
             self.message(msg);
@@ -2574,7 +2589,7 @@ impl Controller {
             self.listen_finished = true;
             // A gapless start of a long track continues at its resume point.
             if self.resume_long_track() {
-                self.player.seek(&self.m, (self.clock)());
+                self.player.seek(&mut self.m, (self.clock)());
             }
             self.note_stream_start();
             self.after_playback(gfx);
@@ -2743,7 +2758,7 @@ impl Controller {
             Cmd::SeekBack | Cmd::SeekForward => {
                 let d = if cmd == Cmd::SeekBack { -5000 } else { 5000 };
                 if playback::seek_by(&mut self.m, d) {
-                    self.player.seek(&self.m, (self.clock)());
+                    self.player.seek(&mut self.m, (self.clock)());
                     self.dirty(self.f.toolbar.seek);
                     self.dirty_status();
                 }
@@ -2760,10 +2775,14 @@ impl Controller {
                 self.player.refresh_next(&self.m, &mut self.rng);
                 self.dirty(self.f.toolbar.combo);
             }
-            Cmd::StopAfterCurrent => {
-                self.m.stop_after_current = !self.m.stop_after_current;
-                self.player.refresh_next(&self.m, &mut self.rng);
-            }
+            Cmd::StopAfterCurrent => self.toggle_stop_mode(StopMode::Track),
+            Cmd::StopAfterAlbum => self.toggle_stop_mode(StopMode::Album),
+            Cmd::StopAfterQueue => self.toggle_stop_mode(StopMode::Queue),
+            Cmd::StopOnError => self.toggle_stop_on_error(),
+            Cmd::AbSetA => self.ab_set_a(),
+            Cmd::AbSetB => self.ab_set_b(),
+            Cmd::AbClear => self.ab_clear(),
+            Cmd::IntroScan => self.toggle_intro_scan(gfx),
             Cmd::Sleep(minutes) => self.set_sleep(minutes),
             Cmd::SmartPlaylist(i) => self.create_smart_playlist(gfx, usize::from(i)),
             Cmd::Chapter(i) => self.go_to_chapter(usize::from(i)),

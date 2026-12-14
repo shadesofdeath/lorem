@@ -12,7 +12,7 @@ use super::prefs_form::{text, AppInfo, Choices, Row, Slider, TextBox, CHECK_INDE
 use super::{PrefsCmd, PrefsValues};
 use crate::audio::asio::Mode as AsioMode;
 use crate::config::settings::{
-    limits, DsdMode, Language, Layout, LyricsAlign, LyricsFont, OutputSettings, Render,
+    limits, DsdMode, IntroScan, Language, Layout, LyricsAlign, LyricsFont, OutputSettings, Render,
     ReplayGainMode, Theme, TreeView, VisRefresh,
 };
 use crate::i18n::{self, Lang};
@@ -450,7 +450,31 @@ pub fn playback() -> Vec<Row> {
             |v| v.keep_stop_after_current,
             |v, on| v.keep_stop_after_current = on,
         ),
+        // Faz 43: intro scan and the display while playing (Stop on error is
+        // Playback › Stop after's).
+        Row::combo_with(
+            "prefs.playback.intro_scan",
+            Choices::Dynamic(intro_scan_names),
+            |v, _| index_of(IntroScan::ALL, &v.settings.playback.intro_scan_s),
+            |v, _, i| {
+                v.settings.playback.intro_scan_s =
+                    pick(IntroScan::ALL, i, v.settings.playback.intro_scan_s)
+            },
+        ),
+        Row::check(
+            "prefs.playback.keep_display_awake",
+            |v| v.settings.playback.keep_display_awake,
+            |v, on| v.settings.playback.keep_display_awake = on,
+        ),
     ]
+}
+
+/// Intro scan lengths (Faz 43): `5 seconds` … `30 seconds`.
+fn intro_scan_names(lang: Lang, _: &PrefsValues, _: &AppInfo) -> Vec<String> {
+    IntroScan::ALL
+        .iter()
+        .map(|i| crate::i18n::format(text(lang, "prefs.playback.intro_s"), &[("n", &i.secs())]))
+        .collect()
 }
 
 /// Output › Device entries: Follow default, the devices, the ASIO drivers as

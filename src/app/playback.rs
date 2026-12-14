@@ -91,7 +91,9 @@ fn set_now(m: &mut Model, pl: usize, i: usize) -> bool {
         stream_title: None,
     });
     m.status = PlayStatus::Playing;
-    // A queued entry that starts playing leaves the queue.
+    // A queued entry that starts playing leaves the queue (Faz 43: Stop after ›
+    // End of queue waits for the last one).
+    m.extras.from_queue = m.queue.contains(&(pl, i));
     m.queue.retain(|&(qp, qi)| !(qp == pl && qi == i));
     if m.cursor_follows_playback {
         if let Some(p) = m.playlists.get_mut(pl) {

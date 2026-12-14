@@ -251,6 +251,7 @@ impl Controller {
             self.player.refresh_audio(&self.m, &mut self.rng);
         }
         self.m.cursor_follows_playback = s.display.cursor_follows_playback;
+        self.apply_playback_modes(s);
         if let Some(t) = ThemeMode::parse(s.general.theme.as_str()) {
             self.u.set_theme(t);
         }
@@ -357,9 +358,19 @@ impl Controller {
                 }
                 Reapply::Lyrics => self.lyrics_prefetch_on = s.lyrics.prefetch_next,
                 Reapply::VisRefresh => self.set_vis_refresh(s.display.vis_refresh_hz.hz()),
+                Reapply::PlaybackModes => {
+                    self.apply_playback_modes(s);
+                    self.dirty_status();
+                }
                 _ => {}
             }
         }
+    }
+
+    /// Stop on error and the intro scan length (Faz 43).
+    fn apply_playback_modes(&mut self, s: &Settings) {
+        self.m.extras.stop_on_error = s.playback.stop_on_error;
+        self.m.extras.intro_scan_ms = u64::from(s.playback.intro_scan_s.secs()) * 1000;
     }
 
     /// The settings with the values the user changed in the window.
@@ -372,6 +383,7 @@ impl Controller {
         }
         s.playback.speed = self.m.speed;
         s.display.cursor_follows_playback = self.m.cursor_follows_playback;
+        s.playback.stop_on_error = self.m.extras.stop_on_error;
         if let Some(t) = Theme::parse(self.u.theme_mode.as_str()) {
             s.general.theme = t;
         }

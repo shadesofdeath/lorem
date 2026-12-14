@@ -280,11 +280,7 @@ fn playback(e: &MenuEnv) -> Menu {
         e.item(tx("menu.playback.artist_radio"), Cmd::ArtistRadio)
             .enabled(m.now.as_ref().is_some_and(|n| !n.info.is_stream()) || has_selection(m)),
         Item::sep(),
-        e.item(
-            tx("menu.playback.stop_after_current"),
-            Cmd::StopAfterCurrent,
-        )
-        .checked(m.stop_after_current),
+        Item::sub(tx("menu.playback.stop_after"), stop_after_menu(e)),
         e.item(
             tx("menu.playback.cursor_follows"),
             Cmd::CursorFollowsPlayback,
@@ -313,8 +309,51 @@ fn playback(e: &MenuEnv) -> Menu {
                     .enabled(seek_ok),
                 e.item(tx("menu.playback.seek_forward"), Cmd::SeekForward)
                     .enabled(seek_ok),
+                Item::sep(),
+                e.item(tx("menu.playback.intro_scan"), Cmd::IntroScan)
+                    .checked(m.extras.intro_scan),
             ]),
         ),
+        Item::sub(tx("menu.playback.ab_loop"), ab_menu(e)),
+    ])
+}
+
+/// Playback › Stop after (Faz 43): the three one-shot modes (one at a time)
+/// and the Stop on error setting.
+fn stop_after_menu(e: &MenuEnv) -> Menu {
+    let m = e.m;
+    let x = &m.extras;
+    Menu::new(vec![
+        e.item(
+            tx("menu.playback.stop_after_current"),
+            Cmd::StopAfterCurrent,
+        )
+        .checked(m.stop_after_current),
+        e.item(tx("menu.playback.stop_after_album"), Cmd::StopAfterAlbum)
+            .checked(x.stop_after_album),
+        e.item(tx("menu.playback.stop_after_queue"), Cmd::StopAfterQueue)
+            .checked(x.stop_after_queue)
+            .enabled(crate::app::playmodes::queue_stop_available(m)),
+        Item::sep(),
+        e.item(tx("menu.playback.stop_on_error"), Cmd::StopOnError)
+            .checked(x.stop_on_error),
+    ])
+}
+
+/// Playback › A-B loop (Faz 43): unavailable while stopped, for streams and
+/// DoP tracks; Set B needs A, Clear a loop or an A.
+fn ab_menu(e: &MenuEnv) -> Menu {
+    let m = e.m;
+    let ok = m.ab_blocked().is_none();
+    let ab = m.ab();
+    Menu::new(vec![
+        e.item(tx("menu.playback.ab_set_a"), Cmd::AbSetA)
+            .enabled(ok),
+        e.item(tx("menu.playback.ab_set_b"), Cmd::AbSetB)
+            .checked(m.ab_span().is_some())
+            .enabled(ok && ab.is_some()),
+        e.item(tx("menu.playback.ab_clear"), Cmd::AbClear)
+            .enabled(ab.is_some()),
     ])
 }
 
@@ -980,6 +1019,110 @@ mod tests {
             .collect();
         assert_eq!(checked, [false, false, false, false, true]);
         assert!(!exclusive.enabled && exclusive.check == Check::None);
+    }
+
+    /// Faz 43: Playback › Stop after, A-B loop and Seek › Intro scan follow
+    /// the model: the running modes checked, End of queue only with something
+    /// queued, the A-B items not while stopped or for DoP, Set B only after
+    /// A, Clear only with an A.
+    #[test]
+    fn playback_extras_follow_the_model() {
+        use crate::app::playmodes;
+        use crate::ui::menu::{Action, Check};
+        let u = UiState::new(ThemeMode::Light, SystemTheme::default());
+        let keys = KeyMap::defaults();
+        let none: Vec<String> = Vec::new();
+        let sub = |m: &Model, label: &str| -> Menu {
+            let e = MenuEnv {
+                m,
+                u: &u,
+                keys: &keys,
+                always_on_top: false,
+                exclusive: false,
+                crossfeed: false,
+                devices: &none,
+                device: None,
+                asio: &none,
+                asio_device: None,
+                can_undo: false,
+                can_redo: false,
+                lyrics_visible: false,
+                sleep_left_ms: None,
+            };
+            let bar = in_lang(Lang::En, || menubar(3, &e));
+            let item = bar
+                .items
+                .iter()
+                .find(|i| plain_label(&i.label) == label)
+                .expect(label);
+            let Action::Submenu(s) = &item.action else {
+                panic!("{label}: submenu");
+            };
+            s.clone()
+        };
+        let state = |menu: &Menu, cmd: Cmd| {
+            let i = menu
+                .items
+                .iter()
+                .find(|i| i.action == Action::Cmd(cmd))
+                .expect("item");
+            (i.enabled, i.check == Check::Checked)
+        };
+        let mut m = Model::demo(PlayStatus::Playing);
+        m.queue.clear();
+        let stop = sub(&m, "Stop after");
+        assert_eq!(state(&stop, Cmd::StopAfterCurrent), (true, false));
+        assert_eq!(state(&stop, Cmd::StopAfterAlbum), (true, false));
+        assert_eq!(
+            state(&stop, Cmd::StopAfterQueue),
+            (false, false),
+            "nothing queued"
+        );
+        assert_eq!(state(&stop, Cmd::StopOnError), (true, false));
+        m.queue = vec![(0, 5)];
+        playmodes::toggle_stop(&mut m, playmodes::StopMode::Queue);
+        m.extras.stop_on_error = true;
+        let stop = sub(&m, "Stop after");
+        assert_eq!(state(&stop, Cmd::StopAfterQueue), (true, true));
+        assert_eq!(state(&stop, Cmd::StopOnError), (true, true));
+        playmodes::toggle_stop(&mut m, playmodes::StopMode::Album);
+        let stop = sub(&m, "Stop after");
+        assert_eq!(state(&stop, Cmd::StopAfterAlbum), (true, true));
+        assert_eq!(state(&stop, Cmd::StopAfterQueue), (true, false));
+        let ab = sub(&m, "A-B loop");
+        assert_eq!(state(&ab, Cmd::AbSetA), (true, false));
+        assert_eq!(state(&ab, Cmd::AbSetB), (false, false), "no A yet");
+        assert_eq!(state(&ab, Cmd::AbClear), (false, false));
+        playmodes::set_a(&mut m);
+        let ab = sub(&m, "A-B loop");
+        assert_eq!(state(&ab, Cmd::AbSetB), (true, false));
+        assert_eq!(state(&ab, Cmd::AbClear), (true, false));
+        if let Some(n) = m.now.as_mut() {
+            n.position_ms += 30_000;
+        }
+        playmodes::set_b(&mut m);
+        let ab = sub(&m, "A-B loop");
+        assert_eq!(state(&ab, Cmd::AbSetB), (true, true), "looping");
+        m.dsd = Some(crate::audio::dop::DsdPath {
+            token: 1,
+            dsd_rate: 2_822_400,
+            channels: 2,
+            dop: true,
+            rate: 176_400,
+            fallback: None,
+        });
+        let ab = sub(&m, "A-B loop");
+        assert_eq!(state(&ab, Cmd::AbSetA), (false, false), "DoP");
+        assert!(!state(&ab, Cmd::AbSetB).0);
+        m.dsd = None;
+        assert_eq!(state(&sub(&m, "Seek"), Cmd::IntroScan), (true, false));
+        playmodes::toggle_intro_scan(&mut m);
+        assert_eq!(state(&sub(&m, "Seek"), Cmd::IntroScan), (true, true));
+        let stopped = Model::demo(PlayStatus::Stopped);
+        let ab = sub(&stopped, "A-B loop");
+        for cmd in [Cmd::AbSetA, Cmd::AbSetB, Cmd::AbClear] {
+            assert_eq!(state(&ab, cmd), (false, false), "{cmd:?} while stopped");
+        }
     }
 
     /// The menus as the tests see them: everything enabled or not, a device

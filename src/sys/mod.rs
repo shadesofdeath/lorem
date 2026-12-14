@@ -22,6 +22,7 @@ pub mod mf;
 pub mod mmdevice;
 pub mod opus;
 pub mod pipe;
+pub mod power;
 pub mod process;
 pub mod registry;
 pub mod shell;

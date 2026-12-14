@@ -88,6 +88,11 @@ pub fn status_left(m: &Model) -> String {
     if (m.speed - 1.0).abs() > 0.001 {
         s.push_str(&format!(" | {:.2}\u{00D7}", m.speed));
     }
+    // Faz 43: a running A-B loop, intro scan.
+    for mark in crate::app::playmodes::status_marks(m) {
+        s.push_str(" | ");
+        s.push_str(mark);
+    }
     s
 }
 
@@ -151,5 +156,27 @@ mod tests {
         assert_eq!(window_title(&s), "Lorem");
         assert_eq!(format_count(150000), "150,000");
         assert_eq!(format_count(999), "999");
+    }
+
+    /// Faz 43: the A-B loop and intro scan show at the end while they run.
+    #[test]
+    fn playback_modes_in_the_status_bar() {
+        let mut m = Model::demo(PlayStatus::Paused);
+        m.extras.ab = Some(crate::app::playmodes::AbLoop {
+            play: m.starts,
+            a_ms: 60_000,
+            b_ms: Some(90_000),
+        });
+        m.extras.intro_scan = true;
+        m.speed = 1.5;
+        assert!(
+            status_left(&m).ends_with("1:23 / 4:56 (paused) | 1.50\u{00D7} | A-B | Intro scan"),
+            "{}",
+            status_left(&m)
+        );
+        crate::app::playmodes::clear_ab(&mut m);
+        assert!(status_left(&m).ends_with("\u{00D7} | Intro scan"));
+        crate::app::playback::stop(&mut m);
+        assert_eq!(status_left(&m), "Stopped.");
     }
 }

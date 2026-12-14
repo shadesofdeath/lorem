@@ -146,6 +146,8 @@ pub struct Model {
     /// Last [`Model::playlist_duration`] result (README §19: the status bar shows
     /// it on every repaint; summing a 150,000-track playlist takes milliseconds).
     pub durations: DurationCache,
+    /// A-B loop, stop modes and intro scan (Faz 43).
+    pub extras: super::playmodes::Extras,
 }
 
 /// Cache of one [`Model::playlist_duration`] result.
@@ -260,6 +262,7 @@ impl Model {
             history: Vec::new(),
             starts: 0,
             durations: DurationCache::default(),
+            extras: super::playmodes::Extras::default(),
         };
         if status != PlayStatus::Stopped {
             if let Some(info) = m.store.get(d.playing).cloned() {

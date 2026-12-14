@@ -35,7 +35,7 @@ impl Controller {
         if let Some(n) = self.m.now.as_mut() {
             n.position_ms = ms.min(n.duration_ms);
         }
-        self.player.seek(&self.m, (self.clock)());
+        self.player.seek(&mut self.m, (self.clock)());
         self.dirty(self.f.toolbar.seek);
         self.dirty_status();
     }

@@ -62,6 +62,18 @@ pub enum Cmd {
     Random,
     SetOrder(Order),
     StopAfterCurrent,
+    /// Playback › Stop after › Current album (Faz 43).
+    StopAfterAlbum,
+    /// Playback › Stop after › End of queue (Faz 43).
+    StopAfterQueue,
+    /// Playback › Stop after › Stop on error (Faz 43).
+    StopOnError,
+    /// Playback › A-B loop › Set A / Set B and loop / Clear A-B loop (Faz 43).
+    AbSetA,
+    AbSetB,
+    AbClear,
+    /// Playback › Seek › Intro scan (Faz 43).
+    IntroScan,
     /// Playback › Sleep timer: pause after n minutes (0 = off; Faz 24).
     Sleep(u16),
     /// Playback › Sleep timer › End of current track.
@@ -303,6 +315,13 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
         "playback.order_smart_shuffle",
     ),
     (Cmd::StopAfterCurrent, "playback.stop_after_current"),
+    (Cmd::StopAfterAlbum, "playback.stop_after_album"),
+    (Cmd::StopAfterQueue, "playback.stop_after_queue"),
+    (Cmd::StopOnError, "playback.stop_on_error"),
+    (Cmd::AbSetA, "playback.ab_set_a"),
+    (Cmd::AbSetB, "playback.ab_set_b"),
+    (Cmd::AbClear, "playback.ab_clear"),
+    (Cmd::IntroScan, "playback.intro_scan"),
     (Cmd::Sleep(0), "playback.sleep_off"),
     (Cmd::Sleep(15), "playback.sleep_15"),
     (Cmd::Sleep(30), "playback.sleep_30"),

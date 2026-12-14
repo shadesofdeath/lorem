@@ -72,6 +72,8 @@ const SLEEP: &str = "menu.playback.sleep";
 const SMART: &str = "menu.library.smart";
 const CHAPTERS: &str = "menu.playback.chapters";
 const SEEK: &str = "menu.playback.seek";
+const STOP_AFTER: &str = "menu.playback.stop_after";
+const AB: &str = "menu.playback.ab_loop";
 const RG: &str = "menu.replaygain.title";
 const TAGGING: &str = "menu.tagging.title";
 const LYRICS: &str = "menu.lyrics.title";
@@ -190,7 +192,35 @@ const NAMES: &[(&str, &[&str])] = &[
     ),
     (
         "playback.stop_after_current",
-        &[PLAYBACK, "menu.playback.stop_after_current"],
+        &[PLAYBACK, STOP_AFTER, "menu.playback.stop_after_current"],
+    ),
+    (
+        "playback.stop_after_album",
+        &[PLAYBACK, STOP_AFTER, "menu.playback.stop_after_album"],
+    ),
+    (
+        "playback.stop_after_queue",
+        &[PLAYBACK, STOP_AFTER, "menu.playback.stop_after_queue"],
+    ),
+    (
+        "playback.stop_on_error",
+        &[PLAYBACK, STOP_AFTER, "menu.playback.stop_on_error"],
+    ),
+    (
+        "playback.ab_set_a",
+        &[PLAYBACK, AB, "menu.playback.ab_set_a"],
+    ),
+    (
+        "playback.ab_set_b",
+        &[PLAYBACK, AB, "menu.playback.ab_set_b"],
+    ),
+    (
+        "playback.ab_clear",
+        &[PLAYBACK, AB, "menu.playback.ab_clear"],
+    ),
+    (
+        "playback.intro_scan",
+        &[PLAYBACK, SEEK, "menu.playback.intro_scan"],
     ),
     (
         "playback.cursor_follows",
