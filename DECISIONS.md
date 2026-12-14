@@ -771,3 +771,27 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Faz 24] Etikete yazmada kitaplıkta olmayan puan/çalma sayısı etikete dokunmuyor (`None`) — Lorem'de hiç puanlanmamış bir dosyanın etiketteki puanı silinmesin
 - [Faz 24] Etiketlerden okuma kitaplık yazıcı iş parçacığında (tek komut, okumalar dahil) — veritabanını tek yazar değiştirir; çok büyük seçimlerde tarama yazmalarını bir süre bekletmesi kabul edildi
 - [Faz 24] `Db::set_play_count(0)` ve `set_rating(0)` aynı kuralla satırı siliyor: puan, çalma, atlama ve dinleme geçmişi yoksa — Faz 29 birleştirmesindeki kurala uyum (yeniden adlandırmalar geçmişi satırla taşıyor)
+- [Faz 24] Mini oynatıcı penceresi: sahipsiz yeni `WindowKind::Floating` araç penceresi (`WS_EX_TOOLWINDOW | WS_EX_TOPMOST`) — sahipli pencereler sahibi simge durumuna küçülünce gizlenir; görev çubuğu düğmesi ve Alt+Tab yeri olmayan bir pencere üstte durmazsa başka pencerelerin altında kaybolur
+- [Faz 24] Mini oynatıcı köşeleri: DWM `DWMWCP_DONOTROUND` ile kare köşe — istenen 0 px köşe; Windows 10'da zaten kare
+- [Faz 24] Mini oynatıcı yalnız genişlikte boyutlanır: yükseklik `WM_GETMINMAXINFO` ile kilitli; üst kenar başlık gibi taşır, alt kenar bir şey yapmaz, köşeler yalnız genişliği değiştirir (`WM_NCHITTEST`) — dikey boyutlandırma imleci hiç görünmez
+- [Faz 24] Mini oynatıcının açık bayrağı `UiState.mini_player` (MenuEnv'e alan eklenmedi), komut durumu hemen kaydeder — menü `e.u` üzerinden okur; Şarkı sözleri penceresiyle aynı davranış
+- [Faz 24] Mini oynatıcı kapağı: kapak panelinin görüntüsü (`UiState.art`) CPU'da alan ortalamasıyla kapak karesine küçültülür, görüntü ve boyut başına bir kez — ayrı kapak isteği gerekmez; Direct2D'nin doğrusal süzgeci iki kattan fazla küçültmede pikselleri atlıyor
+- [Faz 24] Mini oynatıcı yer tutucusu: `surface` kare, ortada nota glifi — "No album art" yazısı 92 px karede Türkçede sığmaz
+- [Faz 24] Mini oynatıcıda durduruldu görünümü durum çubuğunun metinlerini kullanır, duraklatılmış görünümde ek metin yok (düğme ▶ gösterir) — durum çubuğuyla aynı metinler, çubuk kısalmasın
+- [Faz 24] Mini oynatıcının ilerleme çubuğu araç çubuğunun kaydırıcısı (`toolbar::draw_slider`), bırakınca `shell_media::seek_to` — ana çubukla aynı görünüm ve davranış
+- [Faz 24] Mini oynatıcıda yalnız oynatma kısayolları ve Görünüm › Mini oynatıcı çalışır — Ctrl+O gibi ana pencere komutlarının görünmeyen pencerede çalışması şaşırtır
+- [Faz 24] Mini oynatıcının varsayılan konumu ana pencerenin monitöründe çalışma alanının sağ alt köşesi (24 px boşluk); kendi DPI'ını kullanır — sahipsiz pencere başka monitörde olabilir
+- [Faz 24] Çıkışta mini oynatıcı kapanır ama `[view] mini_player` açık kalır, sonraki açılışta yeniden açılır; yalnız kapatma düğmesi bayrağı kapatır
+- [Faz 26] DSP sırası: grafik EQ → parametrik EQ → crossfeed → hız/yeniden örnekleme; crossfeed yalnızca çalışmanın çıkışı 2 kanalsa — iki EQ de kaynak hızında çalışır, crossfeed kulaklıktaki stereo görüntü içindir; DoP yolu bu aşamaları hiç görmez
+- [Faz 26] Motor aşamaları: `Run` içinde `Option<Box<ParametricEq>>` ve `Option<Crossfeed>`; açılınca decode thread'inde kurulur, kapatılınca 10 ms sönümün ardından düşürülür — kapalıyken maliyet sıfır ve çıkış bit-aynı, ses thread'inde tahsis yok
+- [Faz 26] Bit-perfect: düz olmayan etkin PEQ ya da açık crossfeed mevcut "equalizer is on" gerekçesiyle sayılır — kullanıcı için anlamı aynı
+- [Faz 26] `peq_bands` saklama: `[[dsp.peq_bands]]` tabloları; okunamayan bant atılır, aralık dışı değer sınırlanır, 16'dan fazlası kesilir, her durum uyarı verir — elle düzenlenebilir; README şeması aynen kalır, yeni anahtarlar `BEYOND_README` listesinde
+- [Faz 26] AutoEQ dizini arama kutusu ilk kez odak aldığında worker thread'de uygulamanın HTTP istemcisiyle indirilir, `cache/autoeq/INDEX.md`'de 7 gün tutulur, indirme başarısızsa eski kopya kullanılır — pencere açılırken ağ yok, UI thread'i hiç beklemez
+- [Faz 26] Profil adı `peq_profile` "Ad (kaynak[, ölçüm düzeneği])"; bant düzenlenince korunur, son bant silinince temizlenir; içe aktarılan dosyada " ParametricEQ" eki atılır — profilin nereden geldiği görünür kalır
+- [Faz 26] Sayı girişi: arayüz ondalık için '.' gösterir; alanlar ',' de kabul eder, birim yazılabilir (Hz/kHz/k, dB) — mevcut ekolayzerle tutarlı, Türkçe yazımı da okur
+- [Faz 26] İçe/dışa aktarma dosya işleri pencerede değil uygulamada (`window::defer` + `DialogResult`), içe aktarma 1 MiB ile sınırlı — dönüştürücünün klasör seçicisiyle aynı desen, pencere mantığı test edilebilir kalır
+- [Faz 26] Her değişiklik hemen motora gider, `config.toml` pencere kapanınca (ya da çıkışta) yazılır; Çalma › Kulaklık çapraz beslemesi hemen yazar — gereksiz disk yazımı yok
+- [Faz 26] Crossfeed hazır ayarı seçmek açık/kapalı durumunu değiştirmez; hazır ayara uymayan değerler "Özel (… Hz, … dB)" görünür; özel kaydırıcı yok — değerler `config.toml`'dan ayarlanabilir
+- [Faz 26] Yanıt grafiği 48 kHz için `curve_db`, ±12 dB'den başlayıp gerekirse ±48 dB'ye kadar ızgara, kapalı EQ'da gri eğri; çizim için `Canvas::polyline`, tablo için `LineList::draw_rows` eklendi
+- [Faz 26] Anlık görüntü verisi (AutoEQ sonuçları, HD 650 profili) koda gömülü — anlık görüntü ve testlerde ağ yok
+- [Faz 26] Kulaklık çapraz beslemesinin erişim tuşu birleştirmede EN "cross&feed", TR "Ku&laklık" oldu — Faz 24'ün Bölümler alt menüsü (C&hapters / &Bölümler) aynı harfleri kullanıyordu; erişim tuşu testi iki dilde de geçiyor
