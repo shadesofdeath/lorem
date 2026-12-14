@@ -9,6 +9,7 @@ use super::layout_b;
 use super::layout_c;
 use super::state::{LayoutKind, Pane, UiState};
 use super::vis::VisKind;
+use super::widgets::albumgrid::{self, Part, Place};
 use super::widgets::listview::{self, ListStyle, ListView, ScrollState};
 use super::widgets::toolbar::{self, BtnState, ThumbState, ToolbarView};
 use super::widgets::{controls, facets, menubar, props, statusbar, tabs, tree};
@@ -153,6 +154,43 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         paint_custom(&cx, m, u, r);
     }
 
+    // View › Album grid (Faz 35): the grid in place of the tabs and the list.
+    if let Some(g) = f.grid {
+        if f.a.is_some() {
+            c.fill(g.inset_all(-1), t.line);
+        }
+        paint_grid(&cx, m, u, g, Place::Center);
+    } else {
+        paint_playlist(c, &cx, m, u, f);
+    }
+
+    // Status bar (skipped when this paint does not reach it).
+    let status = f.chrome.status.filter(|r| c.painting(*r));
+    if let (Some(sr), Some(sl)) = (status, &f.status) {
+        let left = match &u.message {
+            Some((msg, _)) => msg.clone(),
+            None => super::fmt::status_left(m),
+        };
+        let right = f.right_status.current(m, u);
+        statusbar::draw(
+            &cx,
+            sr,
+            sl,
+            &statusbar::StatusView {
+                left: &left,
+                right: &right,
+                progress: u.progress.as_deref(),
+                grip: !u.maximized,
+                notice: u.update_notice.as_deref(),
+                notice_hot: u.hover == Hit::UpdateNotice,
+            },
+        );
+    }
+}
+
+/// The tabs, the playlist frame (layout A), the header and the rows.
+fn paint_playlist(c: &Canvas, cx: &Ctx, m: &Model, u: &UiState, f: &Frame) {
+    let t = &u.t;
     // Tabs.
     let tab_style = match u.layout {
         LayoutKind::Classic => tabs::TabStyle::A,
@@ -165,7 +203,7 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
         _ => None,
     };
     tabs::draw(
-        &cx,
+        cx,
         tab_style,
         f.tab_strip,
         &f.tabs,
@@ -256,8 +294,8 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
             header_insert: u.header_insert,
             art: &art,
         };
-        listview::draw_header(&cx, f.header, &v);
-        listview::draw_rows(&cx, f.rows, &v);
+        listview::draw_header(cx, f.header, &v);
+        listview::draw_rows(cx, f.rows, &v);
         let scroll = p.map(|p| p.scroll_y).unwrap_or(0);
         let thumb = listview::thumb_rect(
             f.scrollbar,
@@ -267,31 +305,55 @@ pub fn paint_main(c: &Canvas, m: &Model, u: &UiState, f: &Frame) {
             thin,
             u.scale,
         );
-        listview::draw_scrollbar(&cx, f.scrollbar, thumb, v.scroll);
+        listview::draw_scrollbar(cx, f.scrollbar, thumb, v.scroll);
     }
+}
 
-    // Status bar (skipped when this paint does not reach it).
-    let status = f.chrome.status.filter(|r| c.painting(*r));
-    if let (Some(sr), Some(sl)) = (status, &f.status) {
-        let left = match &u.message {
-            Some((msg, _)) => msg.clone(),
-            None => super::fmt::status_left(m),
-        };
-        let right = f.right_status.current(m, u);
-        statusbar::draw(
-            &cx,
-            sr,
-            sl,
-            &statusbar::StatusView {
-                left: &left,
-                right: &right,
-                progress: u.progress.as_deref(),
-                grip: !u.maximized,
-                notice: u.update_notice.as_deref(),
-                notice_hot: u.hover == Hit::UpdateNotice,
-            },
-        );
+/// The album grid at `place` in `area` (Faz 35).
+fn paint_grid(cx: &Ctx, m: &Model, u: &UiState, area: Rect, place: Place) {
+    let (hover, thumb_hover) = match u.hover {
+        Hit::Grid(p, Part::Tile(i)) if p == place => (Some(i), false),
+        Hit::Grid(p, Part::Thumb) if p == place => (None, true),
+        _ => (None, false),
+    };
+    albumgrid::draw(
+        cx,
+        area,
+        &albumgrid::GridView {
+            grid: &u.grid,
+            place,
+            focused: u.window_focused && u.pane == Pane::Grid && u.grid.place == place,
+            hover,
+            thumb_hover,
+            playing: playing_album(m),
+        },
+    );
+}
+
+/// The album of the playing (or paused) track and whether it is paused: its
+/// grid key (Faz 35).
+pub fn playing_album(m: &Model) -> Option<(u64, bool)> {
+    if m.status == PlayStatus::Stopped {
+        return None;
     }
+    let n = m.now.as_ref()?;
+    let i = &n.info;
+    if i.is_stream() {
+        return None;
+    }
+    let key = if i.album.trim().is_empty() {
+        crate::library::albums::NO_ALBUM
+    } else if i.art_key != 0 {
+        i.art_key
+    } else {
+        let artist = if i.album_artist.trim().is_empty() {
+            &i.artist
+        } else {
+            &i.album_artist
+        };
+        crate::art::cache::key(artist, &i.album)
+    };
+    Some((key, m.status == PlayStatus::Paused))
 }
 
 /// The tracks selected in the active playlist (the Properties panel).
@@ -367,6 +429,9 @@ fn paint_custom(cx: &Ctx, m: &Model, u: &UiState, r: &layout_c::Rects) {
     }
     if !r.filter.is_empty() {
         paint_filter_panel(cx, u, r.filter);
+    }
+    if !r.album_grid.is_empty() {
+        paint_grid(cx, m, u, r.album_grid, Place::Panel);
     }
     paint_vis(cx, u, r);
     cx.c.fill(r.playlist_area, t.surface);

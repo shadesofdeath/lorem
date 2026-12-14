@@ -3,6 +3,7 @@
 use super::frame::{Frame, LibraryRects, LyricsRects};
 use super::hit::Hit;
 use super::state::UiState;
+use super::widgets::albumgrid::{self, Place};
 use super::widgets::{facets, listview, tree};
 use crate::app::model::Model;
 use crate::geom::{px, Rect};
@@ -136,11 +137,23 @@ pub fn hit_test(m: &Model, u: &UiState, f: &Frame, x: i32, y: i32) -> Hit {
         if let Some(h) = filter_hit(u, c.filter, x, y) {
             return h;
         }
+        if let Some(h) = grid_hit(u, c.album_grid, Place::Panel, x, y) {
+            return h;
+        }
         if let Some(k) = crate::ui::vis::VisKind::ALL
             .into_iter()
             .find(|k| k.rect(c).contains(x, y))
         {
             return Hit::Vis(k);
+        }
+    }
+    if let Some(g) = f.grid {
+        // View › Album grid covers the playlist (and layout A's frame round it).
+        if let Some(h) = grid_hit(u, g, Place::Center, x, y) {
+            return h;
+        }
+        if f.a.is_some() && g.inset_all(-1).contains(x, y) {
+            return Hit::None;
         }
     }
     if f.tab_strip.contains(x, y) {
@@ -252,6 +265,15 @@ fn filter_hit(u: &UiState, area: Rect, x: i32, y: i32) -> Option<Hit> {
         }
     }
     Some(Hit::FilterEmpty(u.filter.focus))
+}
+
+/// The part of the album grid at `place` (in `area`) under the pointer.
+fn grid_hit(u: &UiState, area: Rect, place: Place, x: i32, y: i32) -> Option<Hit> {
+    if area.is_empty() || !area.contains(x, y) {
+        return None;
+    }
+    let r = albumgrid::layout(area, u.grid.size, u.scale);
+    albumgrid::part_at(&r, &u.grid, place, x, y, u.scale).map(|p| Hit::Grid(place, p))
 }
 
 /// A lyrics line, or the lyrics panel.

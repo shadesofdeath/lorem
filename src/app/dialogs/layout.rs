@@ -42,8 +42,8 @@ fn button_labels() -> [&'static str; 2] {
     [t!("common.ok"), t!("common.cancel")]
 }
 
-/// Library, Album art, Properties, Lyrics, Filter, then the visualization panels
-/// (the order of [`Panel::ALL`]).
+/// Library, Album art, Properties, Lyrics, Filter, the visualization panels,
+/// then the album grid (the order of [`Panel::ALL`]).
 pub fn panel_label(p: Panel) -> &'static str {
     match p {
         Panel::Library => t!("dialog.layout.library"),
@@ -55,6 +55,7 @@ pub fn panel_label(p: Panel) -> &'static str {
         Panel::PeakMeter => t!("vis.peak_meter"),
         Panel::Spectrogram => t!("vis.spectrogram"),
         Panel::Oscilloscope => t!("vis.oscilloscope"),
+        Panel::AlbumGrid => t!("dialog.layout.album_grid"),
     }
 }
 
@@ -789,8 +790,9 @@ mod tests {
         assert_eq!(spec.slot_of(Panel::Spectrum), Some(Slot::RightTop));
         assert_eq!(spec.panel_at(Slot::LeftBottom), Some(Panel::Properties));
         // The window grows by one row per panel; every row fits above the buttons.
-        // Five since Faz 20: the filter and the four visualization panels.
-        assert_eq!(SIZE.1, 420 + 5 * (BUTTON_H + ROW_GAP));
+        // Six since Faz 20: the filter, the four visualization panels and the
+        // album grid (Faz 35).
+        assert_eq!(SIZE.1, 420 + 6 * (BUTTON_H + ROW_GAP));
         let (_com, gfx) = (crate::sys::com::ComGuard::mta(), Gfx::new().expect("gfx"));
         for s in [1.0, 1.5] {
             let mut buttons = Buttons::new(&button_labels(), Some(0));

@@ -437,6 +437,7 @@ impl Controller {
         self.apply_custom_layout_state(&st.custom_layout);
         self.apply_filter_state(&st.filter_panel);
         self.apply_vis_state(&st.visualization);
+        self.apply_grid_state(&st.album_grid, st.view.album_grid);
         self.converter = converter_from_state(&st.converter);
         self.organizer = organizer_from_state(&st.organizer);
         self.bulk_ops = crate::app::dialogs::bulk_tags::from_state(&st.bulk_tags);
@@ -522,6 +523,8 @@ impl Controller {
         };
         st.filter_panel = self.filter_state();
         st.visualization = self.vis_state_out();
+        st.album_grid = self.grid_state_out();
+        st.view.album_grid = self.u.grid.center;
         st.converter = converter_to_state(&self.converter);
         st.organizer = organizer_to_state(&self.organizer);
         st.bulk_tags = crate::app::dialogs::bulk_tags::to_state(&self.bulk_ops);

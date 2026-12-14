@@ -1,5 +1,6 @@
 //! Self-drawn widgets of the main window.
 
+pub mod albumgrid;
 pub mod controls;
 pub mod facets;
 pub mod linelist;

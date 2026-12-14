@@ -30,6 +30,9 @@ pub struct Frame {
     pub a: Option<layout_a::Rects>,
     pub b: Option<layout_b::Rects>,
     pub c: Option<layout_c::Rects>,
+    /// View › Album grid (Faz 35): the grid's area in place of the playlist
+    /// (tabs and list); layout A draws a 1 px frame just outside it.
+    pub grid: Option<Rect>,
     /// The right part of the status bar as measured for [`Frame::status`].
     pub right_status: RightStatus,
 }
@@ -146,6 +149,23 @@ impl Frame {
         self.c.as_ref().map(|c| c.filter).filter(|r| !r.is_empty())
     }
 
+    /// The custom layout's album grid panel while it is shown (Faz 35).
+    pub fn album_grid(&self) -> Option<Rect> {
+        self.c
+            .as_ref()
+            .map(|c| c.album_grid)
+            .filter(|r| !r.is_empty())
+    }
+
+    /// The area of the album grid at `place` while it shows (Faz 35).
+    pub fn grid_area(&self, place: super::widgets::albumgrid::Place) -> Option<Rect> {
+        use super::widgets::albumgrid::Place;
+        match place {
+            Place::Panel => self.album_grid(),
+            Place::Center => self.grid.filter(|r| !r.is_empty()),
+        }
+    }
+
     /// The flat playlist pane of layout B and the custom layout.
     pub fn playlist_pane(&self) -> Option<Rect> {
         self.b
@@ -238,6 +258,18 @@ pub fn compute(m: &Model, u: &UiState, w: i32, h: i32, measure: Measure) -> Fram
             );
             f.c = Some(r);
         }
+    }
+    if u.grid.center {
+        // The grid takes the playlist's place: tabs, header, rows, scrollbar.
+        f.grid = Some(match (&f.a, &f.b, &f.c) {
+            (Some(a), _, _) => {
+                let lf = a.list_frame;
+                Rect::new(lf.x, a.tabs.y, lf.w, (lf.bottom() - a.tabs.y).max(0)).inset_all(1)
+            }
+            (_, Some(b), _) => b.playlist_area,
+            (_, _, Some(c)) => c.playlist_area,
+            _ => Rect::default(),
+        });
     }
     f.menu_items = menubar::item_rects(f.chrome.menubar, s, &labels, &|t| measure(t, 400));
     let tb = f.chrome.toolbar;

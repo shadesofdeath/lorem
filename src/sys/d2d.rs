@@ -746,6 +746,9 @@ impl<'a> Canvas<'a> {
 
     /// Draws an image scaled into `dst` (high quality when supported).
     pub fn image(&self, img: &PixelImage, dst: Rect) {
+        // The album grid (Faz 35) shows many covers at once; the window drops
+        // the bitmaps of covers it let go (`retain_images`).
+        const MAX_IMAGES: usize = 1024;
         if img.w == 0 || img.h == 0 || dst.is_empty() {
             return;
         }
@@ -755,7 +758,7 @@ impl<'a> Canvas<'a> {
                 let b = self.create_bitmap(img);
                 if let (Some(cache), Some(b)) = (self.images, b.as_ref()) {
                     let mut cache = cache.borrow_mut();
-                    if cache.len() > 80 {
+                    if cache.len() > MAX_IMAGES {
                         cache.clear();
                     }
                     cache.insert(img.id, b.clone());

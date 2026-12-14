@@ -1,5 +1,6 @@
 //! Media library: track metadata, store, database, scanning, queries.
 
+pub mod albums;
 pub mod db;
 pub mod external;
 pub mod facets;

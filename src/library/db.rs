@@ -914,6 +914,49 @@ impl Db {
         Ok(())
     }
 
+    /// Calls `each` with the id and the album grid's values ([`super::albums`],
+    /// Faz 35) of every library track, in library order: a walk of the
+    /// `tracks_library` index reading only those columns.
+    pub fn album_rows(
+        &self,
+        mut each: impl FnMut(i64, &super::albums::AlbumSource<'_>),
+    ) -> Result<(), String> {
+        let sql = format!(
+            "SELECT t.id, t.artist, t.album_artist, t.album, t.year, t.added, t.path \
+             FROM tracks t INDEXED BY tracks_library \
+             WHERE t.in_library = 1 AND t.missing = 0 ORDER BY {LIBRARY_ORDER}"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql).db()?;
+        let mut rows = stmt.query([]).db()?;
+        while let Some(r) = rows.next().db()? {
+            let id: i64 = r.get(0).db()?;
+            let text = |i: usize| -> Result<Cow<'_, str>, String> {
+                Ok(sql_text(r.get_ref(i).db()?).unwrap_or_default())
+            };
+            let (artist, album_artist, album, path) = (text(1)?, text(2)?, text(3)?, text(6)?);
+            let year = match r.get_ref(4).db()? {
+                ValueRef::Integer(n) => Some(n),
+                _ => None,
+            };
+            let added = match r.get_ref(5).db()? {
+                ValueRef::Integer(n) => n,
+                _ => 0,
+            };
+            each(
+                id,
+                &super::albums::AlbumSource {
+                    artist: &artist,
+                    album_artist: &album_artist,
+                    album: &album,
+                    year,
+                    added,
+                    path: &path,
+                },
+            );
+        }
+        Ok(())
+    }
+
     // -- Statistics ---------------------------------------------------------------
 
     /// Statistics of the given `path#subsong` keys; keys without any are absent.

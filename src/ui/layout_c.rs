@@ -41,10 +41,12 @@ pub enum Panel {
     PeakMeter,
     Spectrogram,
     Oscilloscope,
+    /// Faz 35: the library's album covers in rows; opt-in, in no preset.
+    AlbumGrid,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 9] = [
+    pub const ALL: [Panel; 10] = [
         Panel::Library,
         Panel::Art,
         Panel::Properties,
@@ -54,6 +56,7 @@ impl Panel {
         Panel::PeakMeter,
         Panel::Spectrogram,
         Panel::Oscilloscope,
+        Panel::AlbumGrid,
     ];
 
     pub fn key(self) -> &'static str {
@@ -67,6 +70,7 @@ impl Panel {
             Panel::PeakMeter => "peak_meter",
             Panel::Spectrogram => "spectrogram",
             Panel::Oscilloscope => "oscilloscope",
+            Panel::AlbumGrid => "album_grid",
         }
     }
 
@@ -348,6 +352,9 @@ pub struct Rects {
     pub peak_meter: Rect,
     pub spectrogram: Rect,
     pub oscilloscope: Rect,
+    /// The album grid panel (Faz 35; its tiles are placed by
+    /// `widgets::albumgrid::layout`).
+    pub album_grid: Rect,
 }
 
 impl Rects {
@@ -363,6 +370,7 @@ impl Rects {
             Panel::PeakMeter => self.peak_meter,
             Panel::Spectrogram => self.spectrogram,
             Panel::Oscilloscope => self.oscilloscope,
+            Panel::AlbumGrid => self.album_grid,
         }
     }
 }
@@ -463,6 +471,7 @@ fn place_column(r: &mut Rects, col: Rect, panels: &[Panel], top_want: i32, s: f3
             Panel::PeakMeter => r.peak_meter = a,
             Panel::Spectrogram => r.spectrogram = a,
             Panel::Oscilloscope => r.oscilloscope = a,
+            Panel::AlbumGrid => r.album_grid = a,
         }
     }
     hsplit
@@ -815,6 +824,36 @@ mod tests {
     }
 
     #[test]
+    fn the_album_grid_takes_its_place() {
+        // Alone in the narrowest right column (Faz 35); in no preset.
+        let spec = Spec {
+            left: [None, None],
+            right: [Some(Panel::AlbumGrid), None],
+            density: Density::Detailed,
+        };
+        let s = State {
+            spec,
+            right_w: COL_MIN,
+            ..State::default()
+        };
+        let r = compute(1280, 769, &s);
+        assert_eq!(r.album_grid, Rect::new(1100, 50, 180, 697));
+        assert_eq!(r.panel(Panel::AlbumGrid), r.album_grid);
+        // Under the library on the left.
+        let spec = Spec {
+            left: [Some(Panel::Library), Some(Panel::AlbumGrid)],
+            right: [None, None],
+            density: Density::Compact,
+        };
+        let r = compute(1280, 769, &st(spec));
+        assert_eq!(r.album_grid, Rect::new(0, 354, 240, 393));
+        for p in [Spec::default(), Spec::classic(), Spec::advanced()] {
+            assert!(!p.contains(Panel::AlbumGrid));
+            assert!(compute(1280, 769, &st(p)).album_grid.is_empty());
+        }
+    }
+
+    #[test]
     fn visualization_panels_fill_their_place() {
         let spec = Spec {
             left: [Some(Panel::Spectrum), Some(Panel::PeakMeter)],
@@ -864,7 +903,7 @@ mod tests {
         assert_eq!(Panel::parse("tree"), None);
         // The visualization panels come after the Faz 20 ones.
         assert_eq!(
-            Panel::ALL[5..],
+            Panel::ALL[5..9],
             [
                 Panel::Spectrum,
                 Panel::PeakMeter,
@@ -872,6 +911,9 @@ mod tests {
                 Panel::Oscilloscope
             ]
         );
+        // Then the album grid (Faz 35).
+        assert_eq!(Panel::ALL[9], Panel::AlbumGrid);
+        assert_eq!(Panel::parse("Album_Grid"), Some(Panel::AlbumGrid));
         for d in Density::ALL {
             assert_eq!(Density::parse(d.key()), Some(d));
         }

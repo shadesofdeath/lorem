@@ -55,6 +55,12 @@ pub enum Hit {
     FilterSearch,
     /// A visualization panel of the custom layout (Faz 32).
     Vis(crate::ui::vis::VisKind),
+    /// The album grid (Faz 35): the custom layout's panel or the centre view,
+    /// and the part under the pointer.
+    Grid(
+        crate::ui::widgets::albumgrid::Place,
+        crate::ui::widgets::albumgrid::Part,
+    ),
 }
 
 /// Toolbar button identities in drawing order.

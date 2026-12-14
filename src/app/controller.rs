@@ -35,6 +35,7 @@ mod chapters;
 mod edit;
 mod external;
 mod filter;
+mod grid;
 mod library;
 mod lyrics;
 mod modes;
@@ -54,6 +55,7 @@ pub use chapters::APP_CHAPTERS;
 pub use edit::{min_col_width, MIN_COL_W};
 pub use external::{demo_external, with_external, Unwritable};
 pub use filter::{FilterQuery, FILTER_FILL_MS, TIMER_FILTER};
+pub use grid::{store_albums, CoverWant, GridQuery, GRID_FILL_MS, TIMER_GRID};
 pub use library::{SendMode, SMART_PLAYLISTS};
 pub use lyrics::{LyricsJob, PREFETCH_MS, TIMER_LYRICS};
 pub use persist::{Persist, TIMER_AUTOSAVE, TIMER_STATE};
@@ -133,6 +135,8 @@ pub enum MenuSource {
     FilterHeader(usize),
     /// A visualization panel of the custom layout (Faz 32).
     Vis(crate::ui::vis::VisKind),
+    /// The album grid (Faz 35).
+    Grid,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,6 +226,11 @@ pub struct Effects {
     pub tree_tracks: Option<(u64, crate::library::tree::Pick)>,
     /// The filter panel's lists (and tracks) to read from the library (Faz 32b).
     pub filter_query: Option<FilterQuery>,
+    /// The album grid's albums to read from the library (Faz 35).
+    pub grid_query: Option<GridQuery>,
+    /// Tracks of the albums with these keys to read from the library:
+    /// (sequence of the [`crate::app::library::LibEvent::TreeTracks`] answer, keys).
+    pub grid_tracks: Option<(u64, Vec<u64>)>,
     /// Tag edits for the tag writer thread (§11).
     pub tag_writes: Vec<crate::app::tagger::Batch>,
     /// Quick tag presets for the tag writer to plan (it reads the files'
@@ -335,6 +344,11 @@ enum Drag {
         list: usize,
         grab: i32,
     },
+    /// Scrollbar thumb of the album grid at `place` (Faz 35).
+    GridThumb {
+        place: crate::ui::widgets::albumgrid::Place,
+        grab: i32,
+    },
 }
 
 pub struct Controller {
@@ -407,6 +421,16 @@ pub struct Controller {
     filter_menu_list: Option<usize>,
     /// Wheel pixels short of a whole filter row (lists scroll by rows, Faz 32c).
     filter_wheel_rest: i32,
+    /// Album grid requests made (the newest answer counts, Faz 35).
+    grid_seq: u64,
+    /// The filter panel's narrowing the albums were last asked with.
+    grid_filter: grid::GridFilter,
+    /// Keys moved the grid's selection: "Library Selection" fills when they rest.
+    grid_fill_due: bool,
+    /// Wheel pixels short of a whole grid row.
+    grid_wheel_rest: i32,
+    /// Covers the grid keeps at least (those in view and a screen ahead).
+    grid_cover_keep: usize,
     /// Tag writes waiting for their file to stop playing (§11).
     tag_deferred: crate::app::tagger::Batch,
     /// The quick tag presets (Faz 45).
@@ -478,6 +502,11 @@ impl Controller {
             filter_fill_due: false,
             filter_menu_list: None,
             filter_wheel_rest: 0,
+            grid_seq: 0,
+            grid_filter: None,
+            grid_fill_due: false,
+            grid_wheel_rest: 0,
+            grid_cover_keep: 0,
             tag_deferred: Vec::new(),
             quick: quick::QuickTags::default(),
             ext: external::ExternalState::default(),
@@ -515,6 +544,7 @@ impl Controller {
             self.u.lyrics.resized(v.h, s);
         }
         self.filter_after_layout(gfx);
+        self.grid_after_layout(gfx);
     }
 
     fn relayout(&mut self, gfx: &Gfx) {
@@ -595,6 +625,7 @@ impl Controller {
             | Hit::FilterThumb(_)
             | Hit::FilterTrack(_)
             | Hit::FilterSearch => self.f.filter(),
+            Hit::Grid(place, part) => self.grid_hit_rect(place, part),
             Hit::UpdateNotice => self.f.status.as_ref().map(|s| s.notice),
             _ => None,
         }
@@ -832,6 +863,9 @@ impl Controller {
             if self.u.pane == Pane::Filter || p == Pane::Filter {
                 self.dirty_filter();
             }
+            if self.u.pane == Pane::Grid || p == Pane::Grid {
+                self.dirty_grid();
+            }
             self.u.pane = p;
             self.dirty(self.f.rows);
         }
@@ -957,6 +991,10 @@ impl Controller {
             Drag::Track { .. } => return,
             Drag::FilterThumb { list, grab } => {
                 self.filter_thumb_move(list, grab, y);
+                return;
+            }
+            Drag::GridThumb { place, grab } => {
+                self.grid_thumb_move(place, grab, y);
                 return;
             }
             Drag::Seek => {
@@ -1150,6 +1188,7 @@ impl Controller {
             | Hit::FilterThumb(_)
             | Hit::FilterTrack(_)
             | Hit::FilterSearch => self.filter_down(gfx, h, y, mods, double),
+            Hit::Grid(place, part) => self.grid_down(gfx, place, part, y, mods, double),
             Hit::ScrollThumb => {
                 if let Some(t) = scroll_thumb(&self.m, &self.u, &self.f) {
                     self.drag = Drag::Thumb { grab: y - t.y };
@@ -1269,6 +1308,7 @@ impl Controller {
             Hit::FilterHeader(_) | Hit::FilterRow(..) | Hit::FilterEmpty(_) => {
                 self.filter_right_down(gfx, h)
             }
+            Hit::Grid(place, part) => self.grid_right_down(place, part),
             Hit::Row(i) => {
                 if let Some(p) = self.m.active_playlist_mut() {
                     if p.is_selected(i) {
@@ -1344,6 +1384,7 @@ impl Controller {
                 self.fx.timers.push((TIMER_REPEAT, None));
             }
             Drag::FilterThumb { .. } => self.filter_thumb_end(),
+            Drag::GridThumb { .. } => self.grid_thumb_end(),
             Drag::Row { moving: true, .. }
             | Drag::ColumnResize { .. }
             | Drag::Header { .. }
@@ -1406,6 +1447,7 @@ impl Controller {
             | Hit::FilterEmpty(_)
             | Hit::FilterThumb(_)
             | Hit::FilterTrack(_) => self.filter_wheel(h, delta),
+            Hit::Grid(place, _) => self.grid_wheel(place, delta),
             Hit::Lyrics | Hit::LyricsLine(_) => self.lyrics_wheel(delta),
             Hit::Props => {
                 let max = self.props_max_scroll();
@@ -1479,6 +1521,7 @@ impl Controller {
             }
             TIMER_SLEEP => self.sleep_tick(gfx),
             TIMER_FILTER => self.filter_timer(gfx),
+            TIMER_GRID => self.grid_timer(gfx),
             TIMER_LYRICS => self.lyrics_timer_fired(),
             TIMER_VIS => self.vis_tick(),
             TIMER_DRAG_SCROLL => self.drag_scroll_tick(gfx),
@@ -1531,6 +1574,7 @@ impl Controller {
         self.dirty(self.f.rows);
         self.dirty_toolbar();
         self.dirty_filter();
+        self.dirty_grid();
         if !focused {
             self.close_menu();
             self.exit_menu_keyboard();
@@ -1568,6 +1612,7 @@ impl Controller {
             }
             Drag::Track { .. } => self.fx.timers.push((TIMER_REPEAT, None)),
             Drag::FilterThumb { .. } => self.filter_thumb_end(),
+            Drag::GridThumb { .. } => self.grid_thumb_end(),
             d @ (Drag::Row { .. } | Drag::Header { .. } | Drag::ColumnResize { .. }) => {
                 self.edit_drag_cancel(d)
             }
@@ -1718,6 +1763,10 @@ impl Controller {
                 self.filter_context_menu(gfx, h, x, y, keyboard);
                 return;
             }
+            Hit::Grid(..) => {
+                self.grid_context_menu(gfx, x, y, keyboard);
+                return;
+            }
             Hit::Art => {
                 let sel = self
                     .m
@@ -1745,6 +1794,10 @@ impl Controller {
         }
         if self.u.pane == Pane::Filter && self.f.filter().is_some() {
             self.filter_keyboard_menu(gfx);
+            return;
+        }
+        if self.u.pane == Pane::Grid {
+            self.grid_keyboard_menu(gfx);
             return;
         }
         if self.u.pane != Pane::List {
@@ -1983,6 +2036,10 @@ impl Controller {
             // The character handler appends the space to the search.
             return;
         }
+        if self.u.pane == Pane::List && self.f.grid.is_some() {
+            // The centre view stands in for the hidden playlist.
+            self.focus_grid(crate::ui::widgets::albumgrid::Place::Center);
+        }
         if self.u.pane == Pane::List
             && self.u.focused_button.is_none()
             && !self.u.combo_focused
@@ -2007,6 +2064,13 @@ impl Controller {
         {
             return;
         }
+        if self.u.pane == Pane::Grid
+            && self.u.focused_button.is_none()
+            && !self.u.combo_focused
+            && self.grid_key(gfx, vk, mods)
+        {
+            return;
+        }
         let chord = Chord {
             vk: vk as u16,
             ctrl: mods.ctrl,
@@ -2015,8 +2079,17 @@ impl Controller {
             win: false,
         };
         if let Some(cmd) = self.keys.lookup(chord) {
+            if self.grid_center_keys() && grid::on_hidden_rows(cmd) {
+                return;
+            }
             self.exec(gfx, cmd);
         }
+    }
+
+    /// View › Album grid has the keyboard (the playlist is hidden under it).
+    fn grid_center_keys(&self) -> bool {
+        use crate::ui::widgets::albumgrid::Place;
+        self.f.grid.is_some() && self.u.pane == Pane::Grid && self.u.grid.place == Place::Center
     }
 
     pub fn key_up(&mut self, gfx: &Gfx, vk: u32) {
@@ -2090,6 +2163,9 @@ impl Controller {
         if self.u.focused_button.is_some() || self.u.combo_focused {
             return;
         }
+        if self.u.pane == Pane::List && self.f.grid.is_some() {
+            self.focus_grid(crate::ui::widgets::albumgrid::Place::Center);
+        }
         if self.u.pane == Pane::List {
             self.type_to_find(c);
         } else if self.u.pane == Pane::Filter
@@ -2097,6 +2173,8 @@ impl Controller {
             && !self.u.filter.search_focused
         {
             self.filter_find(gfx, c);
+        } else if self.u.pane == Pane::Grid {
+            self.grid_find(gfx, c);
         }
     }
 
@@ -2194,6 +2272,7 @@ impl Controller {
         const TREE: usize = 8;
         const FILTER: usize = 9;
         const FILTER_SEARCH: usize = 10;
+        const GRID: usize = 11;
         let en = button_enabled(&self.m);
         let buttons: Vec<usize> = (0..6)
             .filter(|&i| en.get(i).copied().unwrap_or(false))
@@ -2211,6 +2290,12 @@ impl Controller {
         if filter {
             stops.extend([Some(FILTER_SEARCH), Some(FILTER)]);
         }
+        // The album grid panel (Faz 35); the centre view is the list's stop.
+        use crate::ui::widgets::albumgrid::Place;
+        let grid = self.f.album_grid().is_some();
+        if grid {
+            stops.push(Some(GRID));
+        }
         let cur = if self.u.combo_focused {
             Some(COMBO)
         } else if self.u.focused_button.is_some() {
@@ -2221,6 +2306,8 @@ impl Controller {
             Some(FILTER_SEARCH)
         } else if filter && self.u.pane == Pane::Filter {
             Some(FILTER)
+        } else if grid && self.u.pane == Pane::Grid && self.u.grid.place == Place::Panel {
+            Some(GRID)
         } else {
             None
         };
@@ -2238,7 +2325,9 @@ impl Controller {
             self.leave_filter_search();
         }
         match target {
+            None if self.f.grid.is_some() => self.focus_grid(Place::Center),
             None => self.set_pane(Pane::List),
+            Some(GRID) => self.focus_grid(Place::Panel),
             Some(SEARCH) => {
                 self.set_pane(Pane::Tree);
                 self.fx.search_focus = Some(true);
@@ -2486,6 +2575,18 @@ impl Controller {
         }
         if !self.u.shows(Panel::Filter) && self.u.pane == Pane::Filter {
             self.u.pane = Pane::List;
+        }
+        {
+            use crate::ui::widgets::albumgrid::Place;
+            let panel = self.u.shows(Panel::AlbumGrid);
+            if self.u.pane == Pane::Grid && self.u.grid.place == Place::Panel && !panel {
+                self.u.pane = Pane::List;
+            }
+            if self.u.pane == Pane::List && self.u.grid.center {
+                // The centre view stands in for the list.
+                self.u.grid.place = Place::Center;
+                self.u.pane = Pane::Grid;
+            }
         }
         if self.u.search_focused {
             self.u.search_focused = false;
@@ -2914,6 +3015,12 @@ impl Controller {
             Cmd::FilterField(f) => self.filter_set_field(gfx, f),
             Cmd::FilterAddList => self.filter_add_list(gfx),
             Cmd::FilterRemoveList => self.filter_remove_list(gfx),
+            Cmd::AlbumGrid => self.toggle_album_grid(gfx),
+            Cmd::GridPlay => self.grid_fill(gfx, TreeAction::Play),
+            Cmd::GridAddCurrent => self.grid_fill(gfx, TreeAction::Add),
+            Cmd::GridSendNew => self.grid_fill(gfx, TreeAction::New),
+            Cmd::GridSort(i) => self.grid_set_sort(i),
+            Cmd::GridSize(i) => self.grid_set_size(i),
             Cmd::AlwaysOnTop => {
                 self.env.always_on_top = !self.env.always_on_top;
                 self.fx.platform.push(cmd);
