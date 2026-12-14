@@ -1058,3 +1058,25 @@ Kararlar `- [Faz N] Konu: karar — gerekçe` biçiminde; açık işler `TODO(Fa
 - [Cilalama] Kurulum logosu: uygulama simgesinin 256 px çerçevesinden yüksek kaliteli küçültmeyle 7 PNG (55–138 px, Inno'nun DPI adımları); koyu dinamik stilde koyu kare kaybolmasın diye yarı saydam açık kenar — ayrı tasarım dosyası gerekmez, simge değişirse aynı yolla yeniden üretilir.
 - [Cilalama] Turkish.isl'deki iki hata (SelectDirBrowseLabel "icin", ReadyLabel2a/2b "Sonraki") `lorem.iss` `[Messages]` bölümünde geçersiz kılınıyor — Inno Setup'ın kendi dosyasına dokunulmaz, güncellemede kaybolmaz.
 - [Cilalama] ASIO arabellek süresi Türkçede de "5.3 ms" (nokta) kalıyor — Faz 26 kararı: arayüz ondalık için hep nokta gösterir.
+- [Faz 39] Dal tabanı: çalışma ağacı 054d524'ten main b5d6fdc'ye ileri sarıldı — güncel kodla çatışmasız başlamak için.
+- [Faz 39] Ön boşluklar: pregap önceki parçanın sonuna eklenir, HTOA çalınmaz ve kopyalanmaz — yaygın kopyalayıcıların varsayılanı; parça sınırları TOC ile aynı kalır.
+- [Faz 39] Enhanced CD: ses bitişi sonraki oturumun başı − 11400 sektör; veri parçaları çalınmaz, disk kimliğine girmez — MusicBrainz ve AccurateRip hesabıyla aynı.
+- [Faz 39] AccurateRip: whipper tarzı disk kimlikleri, v1 ve v2 CRC, ilk/son parçada 2940 örnek dışlama — doğrulanmış açık uygulamalarla aynı sonuç.
+- [Faz 39] CD-Text: yalnızca blok 0 okunur, sıfır CRC'li paketler kabul edilir — çok dilli bloklar nadir; bazı sürücüler CRC'yi sıfır döndürüyor.
+- [Faz 39] Kopyalama günlüğü İngilizce ve CRLF — günlük karşılaştırma araçları ve forumlar bu biçimi bekliyor.
+- [Faz 39] Var olan dosyalar: ad çakışmasında "ikisini de tut" (KeepBoth), üzerine yazılmaz — kopyalama hiçbir dosyayı silmemeli.
+- [Faz 39] Kapak: yalnızca MusicBrainz sürümü varsa ve `art.online` açıkken Cover Art Archive'dan; gömülü + `cover.<uzantı>` — çevrim dışı ayarı korunur.
+- [Faz 39] Sürücü erişimi: oturum başına sürücü kilidi (Mutex), kopyalama parça parça kilitler; aynı sürücüden çalma kopyalama başlarken durdurulur — iki okuyucu sürücüyü didiklemesin.
+- [Faz 39] Seçenekler Tercihler'de değil kopyalama penceresinde; değiştirilenler `[cd]`'ye yazılır — tüm kopyalama ayarları tek yerde, Tercihler sayfası gerekmez.
+- [Faz 39] Çalma listesi: "Audio CD" / "Ses CD'si" listesi Radyo gibi yeniden kullanılır — her disk takılışında yeni sekme birikmesin.
+- [Faz 39] CD öğeleri etiket yazımına, dinleme geçmişine, ölü dosya taramasına, dönüştürmeye ve dalga biçimine girmez — dosya değiller, disk çıkınca okunamazlar.
+- [Faz 39] Menüler: Çalma ve Kitaplık menülerinin sonuna, ayraçla; birkaç sürücüde alt menü, sürücü yoksa devre dışı — öbür öğelerin yeri değişmesin (etkileşim testi ve önceki anlık görüntülerin --hover konumları), Dosya / bağlam menüleri ve altın görüntüler değişmesin.
+- [Faz 39] Sürücü listesi açılışta ve WM_DEVICECHANGE'te GetLogicalDrives + GetDriveTypeW ile; medya değişince oturum unutulur — sürücüye komut göndermeden güncel kalmak için.
+- [Faz 39] `LOREM_MOCK_CD` geliştirme kancası: sahte sürücü + hazır MusicBrainz/AccurateRip yanıtları — gerçek sürücü ve ağ olmadan uygulamayı denemek için.
+- [Faz 39] MusicBrainz istekleri toplu etiket düzenleyicisiyle aynı 1 s sınırlayıcıyı paylaşır — oturum başına istek bütçesi tek.
+- [Faz 39] Sürücü kayması `drive_offsets`'e sürücü modeliyle kaydedilir (varsayılandan farklıysa) — aynı sürücü başka harfle bağlansa da doğru kayma.
+- [Faz 39] Kitaplık klasörü dışına kopyalanan dosyalar klasör olarak kitaplığa eklenir (düzenleyicideki gibi) — kopyalanan albüm kitaplıkta görünsün.
+- [Faz 39] Kalite `cd.quality`'den, codec'e göre doğrulanır; pencerede kalite denetimi yok — dönüştürücü ön ayarları yeterli, pencere sade kalsın.
+- [Faz 39] Parça numaraları yalnızca etiket olarak düzenlenir; okunacak disk parçası TOC numarasıdır — etiket düzeltmesi yanlış parçayı okutmasın.
+- [Faz 39] `[cd]` aralıkları: read_offset −3000…3000, passes 2…8, max_rereads 0…50; bilinmeyen biçim ve bozuk sürücü kayması uyarıyla atılır — mevcut uyarılı doğrulama düzeni.
+- [Faz 39] Birleştirmede Türkçe Çalma menüsü erişim tuşları: "Ses &CD'si çal", "DSP &yöneticisi…", "Ç&ıkış aygıtı" (noktasız ı) — menüdeki öbür harflerin hepsi dolu; CD için en doğal harf c, ı Türkçe klavyelerde ayrı tuş.
