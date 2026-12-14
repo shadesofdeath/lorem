@@ -311,6 +311,9 @@ struct WinData {
     rounded: bool,
     /// Size grip in client pixels: reported as `HTBOTTOMRIGHT` (empty = none).
     grip: Rect,
+    /// The height stays at the minimum client height ([`WindowKind::Floating`]):
+    /// the top and bottom edges do not resize.
+    fixed_height: bool,
 }
 
 thread_local! {
@@ -601,6 +604,11 @@ pub enum WindowKind {
     Dialog { resizable: bool },
     /// Owned tool window (small caption).
     Tool,
+    /// Unowned tool window above all others (the mini player): no taskbar
+    /// button, square corners, and it stays on screen while the main window
+    /// is minimized or hidden. Its height stays at the minimum client height
+    /// (it is resized in width only).
+    Floating,
     /// Borderless popup (menus, combo lists, tooltips). Never activates.
     Popup { transparent: bool },
 }
@@ -637,6 +645,11 @@ fn styles(kind: WindowKind) -> (WINDOW_STYLE, WINDOW_EX_STYLE, PCWSTR) {
         WindowKind::Tool => (
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN,
             WS_EX_TOOLWINDOW | WS_EX_CONTROLPARENT,
+            CLASS_WINDOW,
+        ),
+        WindowKind::Floating => (
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN,
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             CLASS_WINDOW,
         ),
         WindowKind::Popup { transparent } => {
@@ -726,10 +739,14 @@ pub fn create(spec: &WindowSpec) -> SysResult<WindowId> {
             WinData {
                 min_client: spec.min_client,
                 popup: matches!(spec.kind, WindowKind::Popup { .. }),
+                fixed_height: spec.kind == WindowKind::Floating,
                 ..Default::default()
             },
         )
     });
+    if spec.kind == WindowKind::Floating {
+        square_corners(hwnd);
+    }
     if let WindowKind::Popup { transparent: true } = spec.kind {
         // SAFETY: layered window must get attributes before it is shown.
         unsafe {
@@ -765,6 +782,22 @@ fn round_popup(hwnd: HWND) -> bool {
             4,
         )
         .is_ok()
+    }
+}
+
+/// Asks DWM for square corners (`DWMWA_WINDOW_CORNER_PREFERENCE` 33 =
+/// `DWMWCP_DONOTROUND`) instead of Windows 11's rounded window corners; where
+/// the attribute is unknown (Windows 10) the corners are square anyway.
+fn square_corners(hwnd: HWND) {
+    let pref: u32 = 1;
+    // SAFETY: the attribute value is a plain 4-byte integer.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(33),
+            &pref as *const u32 as *const core::ffi::c_void,
+            4,
+        );
     }
 }
 
@@ -1596,8 +1629,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_GETMINMAXINFO => {
-            let min = WINDATA.with(|m| m.borrow().get(&id.0).map(|d| d.min_client));
-            if let Some((mw, mh)) = min {
+            let min = WINDATA.with(|m| {
+                m.borrow()
+                    .get(&id.0)
+                    .map(|d| (d.min_client, d.fixed_height))
+            });
+            if let Some(((mw, mh), fixed_height)) = min {
                 if mw > 0 && mh > 0 && lp.0 != 0 {
                     let dpi = id.dpi();
                     let scale = dpi as f32 / 96.0;
@@ -1613,6 +1650,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let mmi = &mut *(lp.0 as *mut MINMAXINFO);
                     mmi.ptMinTrackSize.x = ow;
                     mmi.ptMinTrackSize.y = oh;
+                    if fixed_height {
+                        mmi.ptMaxTrackSize.y = oh;
+                    }
                     return LRESULT(0);
                 }
             }
@@ -1657,8 +1697,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
         }
         WM_NCHITTEST => {
-            let grip = WINDATA.with(|m| m.borrow().get(&id.0).map(|d| d.grip));
-            if let Some(g) = grip.filter(|g| !g.is_empty()) {
+            let (grip, fixed_height) = WINDATA
+                .with(|m| m.borrow().get(&id.0).map(|d| (d.grip, d.fixed_height)))
+                .unwrap_or_default();
+            if fixed_height {
+                // Only the side edges resize; the top edge moves the window
+                // like the caption, the bottom edge does nothing.
+                let r = DefWindowProcW(hwnd, msg, wp, lp);
+                let edge = match u32::try_from(r.0) {
+                    Ok(HTTOP) => HTCAPTION,
+                    Ok(HTBOTTOM) => HTBORDER,
+                    Ok(HTTOPLEFT | HTBOTTOMLEFT) => HTLEFT,
+                    Ok(HTTOPRIGHT | HTBOTTOMRIGHT) => HTRIGHT,
+                    _ => return r,
+                };
+                return LRESULT(edge as isize);
+            }
+            if !grip.is_empty() {
                 let r = DefWindowProcW(hwnd, msg, wp, lp);
                 if r.0 as u32 == HTCLIENT && !IsZoomed(hwnd).as_bool() {
                     let mut pt = POINT {
@@ -1666,7 +1721,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         y: hi_i16(lp.0),
                     };
                     let _ = ScreenToClient(hwnd, &mut pt);
-                    if g.contains(pt.x, pt.y) {
+                    if grip.contains(pt.x, pt.y) {
                         return LRESULT(HTBOTTOMRIGHT as isize);
                     }
                 }

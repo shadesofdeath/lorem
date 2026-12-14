@@ -89,6 +89,9 @@ pub struct UiState {
     pub waveform: Option<std::sync::Arc<crate::audio::waveform::Waveform>>,
     /// View › Waveform seekbar.
     pub waveform_seekbar: bool,
+    /// View › Mini player (Faz 24): the mini player window is open (the window
+    /// layer opens and closes it to match).
+    pub mini_player: bool,
     /// Transient status bar message (text, expiry tick ms).
     pub message: Option<(String, u64)>,
     pub hover: Hit,
@@ -167,6 +170,7 @@ impl UiState {
             art_key: 0,
             waveform: None,
             waveform_seekbar: true,
+            mini_player: false,
             message: None,
             hover: Hit::None,
             pressed: Hit::None,

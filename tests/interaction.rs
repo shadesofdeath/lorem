@@ -571,3 +571,66 @@ fn commands_toggle_view_state() {
     c.exec(&gfx, Cmd::Exit);
     assert_eq!(c.take_effects().platform.last(), Some(&Cmd::Exit));
 }
+
+/// View › Mini player (Faz 24): a checked item whose flag the window layer
+/// follows; the change is saved at once (`[view] mini_player`) and read back.
+#[test]
+fn view_mini_player_toggles_and_is_saved() {
+    use lorem::app::commands::KeyMap;
+    use lorem::app::menus::{self, MenuEnv};
+    use lorem::ui::menu::{Action, Check};
+    let (_com, gfx) = setup(PlayStatus::Playing);
+    let mut c = controller(&gfx, PlayStatus::Playing);
+    assert!(!c.u.mini_player);
+    assert_eq!(Cmd::from_id("view.mini_player"), Some(Cmd::MiniPlayer));
+    assert_eq!(Cmd::MiniPlayer.id(), Some("view.mini_player"));
+    let item_check = |c: &Controller| {
+        let keys = KeyMap::defaults();
+        let env = MenuEnv {
+            m: &c.m,
+            u: &c.u,
+            keys: &keys,
+            always_on_top: false,
+            exclusive: false,
+            devices: &[],
+            device: None,
+            can_undo: false,
+            can_redo: false,
+            lyrics_visible: false,
+        };
+        let view = menus::menubar(2, &env);
+        let item = view
+            .items
+            .iter()
+            .find(|i| i.action == Action::Cmd(Cmd::MiniPlayer))
+            .map(|i| (i.label.clone(), i.check));
+        // Right after View › Lyrics.
+        let pos = view
+            .items
+            .iter()
+            .position(|i| i.action == Action::Cmd(Cmd::MiniPlayer));
+        let lyrics = view
+            .items
+            .iter()
+            .position(|i| i.action == Action::Cmd(Cmd::Lyrics));
+        assert_eq!(pos, lyrics.map(|l| l + 1));
+        item
+    };
+    assert_eq!(
+        item_check(&c),
+        Some(("&Mini player".to_string(), Check::None))
+    );
+    let _ = c.take_effects();
+    c.exec(&gfx, Cmd::MiniPlayer);
+    assert!(c.u.mini_player);
+    assert!(c.take_effects().save_state);
+    assert_eq!(item_check(&c).map(|(_, k)| k), Some(Check::Checked));
+    let st = c.state_out(&lorem::config::state::State::default());
+    assert!(st.view.mini_player);
+    c.exec(&gfx, Cmd::MiniPlayer);
+    assert!(!c.u.mini_player);
+    assert!(!c.state_out(&st).view.mini_player);
+    // Reopened at start-up when it was open.
+    c.apply_state(&st);
+    assert!(c.u.mini_player);
+}

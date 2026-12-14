@@ -465,9 +465,10 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// convert[:opus|running|done] | organize[:rename|nofolder|running|done|undone] |
 /// preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
-/// lyrics-search | lyrics-editor | lyrics | equalizer[:Save] | speed | add-location |
-/// radio | about[:licenses]`: the dialog's client area at its default size
-/// (`lyrics`: layout A's Lyrics window; `equalizer:save`: with the Save preset…
+/// lyrics-search | lyrics-editor | lyrics | mini-player[:width] | equalizer[:Save] |
+/// speed | add-location | radio | about[:licenses]`: the dialog's client area at its
+/// default size (`lyrics`: layout A's Lyrics window; `mini-player`: the mini
+/// player, `:width` in 96-DPI px; `equalizer:save`: with the Save preset…
 /// name box open; `radio`: Top clicks with the demo stations; `preferences`:
 /// General unless a page is named, e.g. `preferences:Playback`,
 /// `preferences:album-art` or `preferences:keyboard-shortcuts:capture`;
@@ -495,6 +496,15 @@ fn render_dialog(
             }
             crate::app::lyrics_window::snapshot(gfx, &u.t, u.scale, &panel)
         }
+        // The mini player (Faz 24) with the art panel's cover.
+        "mini-player" => crate::app::mini_player::snapshot(
+            gfx,
+            &u.t,
+            u.scale,
+            m,
+            u.art.as_ref(),
+            page.trim().parse().ok(),
+        ),
         "library-search" => {
             let tracks = demo_search(m, DEMO_QUERY).map_err(SysError::msg)?;
             search::snapshot(
@@ -1421,6 +1431,25 @@ pub const MATRIX: &[(&str, &str)] = &[
         "--theme light --dialog lyrics",
     ),
     ("dialog-lyrics-window-dark", "--theme dark --dialog lyrics"),
+    // Faz 24: the mini player.
+    ("mini-player-light", "--theme light --dialog mini-player"),
+    ("mini-player-dark", "--theme dark --dialog mini-player"),
+    (
+        "mini-player-paused-dark",
+        "--theme dark --state paused --dialog mini-player",
+    ),
+    (
+        "mini-player-stopped-light",
+        "--theme light --state stopped --dialog mini-player",
+    ),
+    (
+        "mini-player-tr-light",
+        "--theme light --lang tr --state stopped --dialog mini-player",
+    ),
+    (
+        "mini-player-scale-1.5",
+        "--theme light --scale 1.5 --dialog mini-player",
+    ),
     // Faz 11: equalizer.
     ("dialog-equalizer-light", "--theme light --dialog equalizer"),
     ("dialog-equalizer-dark", "--theme dark --dialog equalizer"),

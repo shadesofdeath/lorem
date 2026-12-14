@@ -24,6 +24,8 @@ pub struct State {
     pub resume: ResumeState,
     /// `[lyrics_window]`: layout A's Lyrics window (§7.7), restored rect.
     pub lyrics_window: WindowState,
+    /// `[mini_player]`: the mini player window (Faz 24), restored rect.
+    pub mini_player: WindowState,
     /// `[update]`: the update check (README §16).
     pub update: UpdateState,
     /// `[lastfm]`: the connected Last.fm account (§16); left out while empty.
@@ -305,6 +307,8 @@ pub struct ViewState {
     pub lyrics_panel: bool,
     /// The seekbar shows the playing track's waveform (Faz 25).
     pub waveform_seekbar: bool,
+    /// The mini player window is open (Faz 24).
+    pub mini_player: bool,
 }
 
 impl Default for ViewState {
@@ -315,6 +319,7 @@ impl Default for ViewState {
             lyrics_visible: false,
             lyrics_panel: true,
             waveform_seekbar: true,
+            mini_player: false,
         }
     }
 }
@@ -403,7 +408,9 @@ mod tests {
             lyrics_visible: true,
             lyrics_panel: false,
             waveform_seekbar: false,
+            mini_player: true,
         };
+        s.mini_player.set_rect(Rect::new(1500, 900, 570, 176), 144);
         s.resume = ResumeState {
             playlist: 2,
             item: Some(17),
@@ -573,6 +580,43 @@ mod tests {
         assert_eq!(State::load(&path), s);
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("[organizer]"), "{text}");
+    }
+
+    #[test]
+    fn mini_player_section_round_trips() {
+        let dir = TempDir::new("state-mini-player");
+        let path = dir.path("state.toml");
+        // Never opened: closed, no rect.
+        State::default().save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let doc: toml::Table = toml::from_str(&text).expect("TOML");
+        assert_eq!(doc["view"]["mini_player"].as_bool(), Some(false));
+        assert!(doc["mini_player"].get("x").is_none());
+        let mut s = State::default();
+        s.view.mini_player = true;
+        s.mini_player.set_rect(Rect::new(-300, 40, 456, 141), 120);
+        s.save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("[mini_player]"), "{text}");
+        let back = State::load(&path);
+        assert_eq!(back, s);
+        assert!(back.view.mini_player);
+        assert_eq!(back.mini_player.rect(), Some(Rect::new(-300, 40, 456, 141)));
+        assert_eq!(back.mini_player.dpi, 120);
+        // Files written before Faz 24: closed, placed by the window.
+        std::fs::write(&path, "[view]\nstatus_bar = false\n").expect("write");
+        let old = State::load(&path);
+        assert!(!old.view.mini_player);
+        assert_eq!(old.mini_player, WindowState::default());
+        // A bad value falls back on its own.
+        std::fs::write(
+            &path,
+            "[view]\nmini_player = \"yes\"\n[mini_player]\nx = 10\ny = \"top\"\n",
+        )
+        .expect("write");
+        let bad = State::load(&path);
+        assert!(!bad.view.mini_player);
+        assert_eq!((bad.mini_player.x, bad.mini_player.y), (Some(10), None));
     }
 
     #[test]

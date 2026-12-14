@@ -34,6 +34,10 @@ synced = "synced"
 embedded = "embedded"
 cache = "cache"
 
+# The mini player window (Faz 24).
+[mini_player]
+title = "Mini player"
+
 # Layout B library tree.
 [tree]
 no_matches = "No matches"
@@ -1052,6 +1056,7 @@ theme_system = "Follow &system"
 theme_light = "&Light"
 theme_dark = "&Dark"
 lyrics = "L&yrics"
+mini_player = "&Mini player"
 status_bar = "Status &bar"
 waveform_seekbar = "&Waveform seekbar"
 always_on_top = "Always on t&op"
