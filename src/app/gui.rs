@@ -3,12 +3,14 @@
 
 use super::args::{Args, Command};
 use super::artwork::{ArtEvent, ArtLoader, Reach, APP_ART};
+use super::bulk_mb::APP_BULK_TAGS;
 use super::commands::Cmd;
 use super::config_watch::APP_CONFIG;
 use super::controller::{Controller, Effects, InlineEdit, Persist, Tooltip};
 use super::converter::APP_CONVERT;
 use super::dialogs::about::AboutDialog;
 use super::dialogs::autoplaylist::AutoplaylistDialog;
+use super::dialogs::bulk_tags::BulkTagsDialog;
 use super::dialogs::column::CustomColumnDialog;
 use super::dialogs::convert::ConvertDialog;
 use super::dialogs::equalizer::{EqState, EqualizerDialog};
@@ -293,6 +295,8 @@ pub struct Gui {
     organize_seq: u64,
     /// The listening statistics window (Faz 29).
     stats_dlg: Option<StatsDialog>,
+    /// The bulk tag editor (Faz 28; its tag read request is a `tag_seq`).
+    bulk_dlg: Option<BulkTagsDialog>,
     /// The library folders (for the organizer: never removed, and whether a
     /// destination is in the library).
     lib_folders: Vec<String>,
@@ -400,6 +404,9 @@ enum DialogKind {
     Organize,
     /// The listening statistics window (Faz 29).
     Stats,
+    /// The bulk tag editor (Faz 28) and its lists.
+    BulkTags,
+    BulkTagsPopup,
     Prefs,
     /// The Preferences window's combo lists.
     PrefsPopup,
@@ -1221,6 +1228,9 @@ impl Gui {
         if let Some(w) = self.stats_dlg.as_mut() {
             w.retheme(&env);
         }
+        if let Some(w) = self.bulk_dlg.as_mut() {
+            w.retheme(&env);
+        }
         if let Some(w) = self.prefs.as_mut() {
             w.retheme(&env);
         }
@@ -1767,6 +1777,7 @@ impl Gui {
                 };
                 self.format = FormatDialog::open(self.main, &env, paths, format_dlg::Target::Write);
             }
+            Cmd::BulkTagEditor => self.open_bulk_tags(),
             Cmd::Paste => match clipboard::get(self.main) {
                 Ok(c) => {
                     let data = crate::app::controller::PasteData {
@@ -2015,6 +2026,57 @@ impl Gui {
             ConvertDialog::open(self.main, &env, tracks, self.ctl.converter.clone(), poster);
     }
 
+    /// Bulk tag editor… (Faz 28): the window for the selected files whose tags
+    /// can be written; an open one is replaced (its operations kept).
+    fn open_bulk_tags(&mut self) {
+        let tracks: Vec<crate::library::track::TrackInfo> = self
+            .ctl
+            .tag_selection()
+            .iter()
+            .filter(|t| crate::app::controller::taggable(t))
+            .map(|t| crate::library::track::TrackInfo::clone(t))
+            .collect();
+        if tracks.is_empty() {
+            return;
+        }
+        if let Some(w) = self.bulk_dlg.take() {
+            self.ctl.bulk_ops = w.ops().to_vec();
+            w.win().destroy();
+        }
+        self.tag_seq += 1;
+        let seq = self.tag_seq;
+        let mut seen = HashSet::new();
+        let paths: Vec<String> = tracks
+            .iter()
+            .filter(|t| seen.insert(t.path.as_str()))
+            .map(|t| t.path.clone())
+            .collect();
+        let env = dlg::Env {
+            gfx: &self.gfx,
+            t: &self.ctl.u.t,
+            software: self.software,
+        };
+        let poster = (!self.closing).then(|| self.main.poster());
+        self.bulk_dlg = BulkTagsDialog::open(
+            self.main,
+            &env,
+            tracks,
+            self.ctl.bulk_ops.clone(),
+            seq,
+            self.http.clone(),
+            poster,
+        );
+        match &self.tagger {
+            Some(t) => t.read(seq, paths),
+            // Demo fixture: the library information.
+            None => {
+                if let Some(w) = self.bulk_dlg.as_mut() {
+                    w.set_fields(&env, seq, Vec::new());
+                }
+            }
+        }
+    }
+
     fn open_properties(&mut self) {
         let tracks = self.ctl.tag_selection();
         if tracks.is_empty() {
@@ -2063,7 +2125,11 @@ impl Gui {
                         t: &self.ctl.u.t,
                         software: self.software,
                     };
-                    if let Some(w) = self.props.as_mut() {
+                    if self.bulk_dlg.as_ref().is_some_and(|w| w.wants(seq)) {
+                        if let Some(w) = self.bulk_dlg.as_mut() {
+                            w.set_fields(&env, seq, files);
+                        }
+                    } else if let Some(w) = self.props.as_mut() {
                         w.set_fields(&env, seq, files);
                     }
                 }
@@ -2073,6 +2139,14 @@ impl Gui {
                         .filter(|(_, r)| r.is_ok())
                         .map(|(p, _)| p.clone())
                         .collect();
+                    if let Some(w) = self.bulk_dlg.as_mut() {
+                        let env = dlg::Env {
+                            gfx: &self.gfx,
+                            t: &self.ctl.u.t,
+                            software: self.software,
+                        };
+                        w.written(&env, &results);
+                    }
                     self.ctl.tags_written(results);
                     self.art_files_changed(&written);
                 }
@@ -3224,6 +3298,14 @@ impl Gui {
             Some(DialogKind::Organize)
         } else if self.stats_dlg.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Stats)
+        } else if self.bulk_dlg.as_ref().is_some_and(|w| w.win() == id) {
+            Some(DialogKind::BulkTags)
+        } else if self
+            .bulk_dlg
+            .as_ref()
+            .is_some_and(|w| w.popup() == Some(id))
+        {
+            Some(DialogKind::BulkTagsPopup)
         } else if self.prefs.as_ref().is_some_and(|w| w.win() == id) {
             Some(DialogKind::Prefs)
         } else if self.prefs.as_ref().is_some_and(|w| w.popup() == Some(id)) {
@@ -3321,6 +3403,13 @@ impl Gui {
             }
             return None;
         }
+        if which == DialogKind::BulkTagsPopup {
+            if let (Event::Paint, Some(w)) = (&ev, self.bulk_dlg.as_mut()) {
+                w.paint_popup(&env);
+                return Some(0);
+            }
+            return None;
+        }
         if which == DialogKind::RadioPopup {
             return self.radio.as_mut().and_then(|w| w.popup_event(&env, ev));
         }
@@ -3353,6 +3442,13 @@ impl Gui {
                         self.organize_closed(&w);
                     }
                 }
+                // The operations are kept for the next time (state.toml).
+                DialogKind::BulkTags => {
+                    if let Some(w) = self.bulk_dlg.take() {
+                        self.ctl.bulk_ops = w.ops().to_vec();
+                        self.save_state();
+                    }
+                }
                 DialogKind::Prefs => self.prefs = None,
                 DialogKind::Props => self.props = None,
                 DialogKind::Format => self.format = None,
@@ -3380,6 +3476,7 @@ impl Gui {
                 }
                 DialogKind::PropsPopup
                 | DialogKind::PrefsPopup
+                | DialogKind::BulkTagsPopup
                 | DialogKind::Lyrics
                 | DialogKind::MiniPlayer
                 | DialogKind::EqPopup
@@ -3420,6 +3517,10 @@ impl Gui {
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Stats => self
                 .stats_dlg
+                .as_mut()
+                .and_then(|w| w.on_event(&env, ev, &mut out)),
+            DialogKind::BulkTags => self
+                .bulk_dlg
                 .as_mut()
                 .and_then(|w| w.on_event(&env, ev, &mut out)),
             DialogKind::Prefs => self
@@ -3472,6 +3573,7 @@ impl Gui {
                 .and_then(|w| w.licenses_event(&env, ev, &mut out)),
             DialogKind::PropsPopup
             | DialogKind::PrefsPopup
+            | DialogKind::BulkTagsPopup
             | DialogKind::Lyrics
             | DialogKind::MiniPlayer
             | DialogKind::EqPopup
@@ -4104,6 +4206,19 @@ impl Gui {
                 Some(0)
             }
             Event::App {
+                msg: APP_BULK_TAGS, ..
+            } => {
+                let env = dlg::Env {
+                    gfx: &self.gfx,
+                    t: &self.ctl.u.t,
+                    software: self.software,
+                };
+                if let Some(w) = self.bulk_dlg.as_mut() {
+                    w.poll(&env);
+                }
+                Some(0)
+            }
+            Event::App {
                 msg: APP_HEALTH, ..
             } => {
                 let env = dlg::Env {
@@ -4309,6 +4424,9 @@ impl Gui {
             }
             Event::Destroy => {
                 self.closing = true;
+                if let Some(w) = &self.bulk_dlg {
+                    self.ctl.bulk_ops = w.ops().to_vec();
+                }
                 self.save_all();
                 let dialogs = [
                     self.search.as_ref().map(|w| w.win()),
@@ -4320,6 +4438,7 @@ impl Gui {
                     self.health_dlg.as_ref().map(|w| w.win()),
                     self.organize_dlg.as_ref().map(|w| w.win()),
                     self.stats_dlg.as_ref().map(|w| w.win()),
+                    self.bulk_dlg.as_ref().map(|w| w.win()),
                     self.prefs.as_ref().map(|w| w.win()),
                     self.format.as_ref().map(|w| w.win()),
                     self.props.as_ref().map(|w| w.win()),
@@ -4509,6 +4628,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         organize_dlg: None,
         organize_seq: ORGANIZE_SEQ,
         stats_dlg: None,
+        bulk_dlg: None,
         lib_folders: Vec::new(),
         prefs: None,
         props: None,

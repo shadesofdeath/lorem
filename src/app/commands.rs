@@ -112,6 +112,8 @@ pub enum Cmd {
     RgRemove,
     AutoTrackNumber,
     FormatFromFileName,
+    /// Library › Tagging › Bulk tag editor… (Faz 28).
+    BulkTagEditor,
     /// Properties › Tools › Capitalize (not bindable: it acts on the window's fields).
     Capitalize,
     /// Equalizer window › preset list: preset N of the window's list (not bindable).
@@ -124,6 +126,8 @@ pub enum Cmd {
     RadioMenu(u8),
     /// Preferences › an open combo list: entry N of that list (not bindable).
     PrefsChoice(u16),
+    /// Bulk tag editor › an open combo list: entry N of that list (not bindable).
+    BulkChoice(u16),
     LyricsSearch,
     LyricsSaveLrc,
     LyricsEmbed,
@@ -322,6 +326,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::RgRemove, "library.rg_remove"),
     (Cmd::AutoTrackNumber, "library.auto_track_number"),
     (Cmd::FormatFromFileName, "library.format_from_file_name"),
+    (Cmd::BulkTagEditor, "library.bulk_tag_editor"),
     (Cmd::LyricsSearch, "library.lyrics_search"),
     (Cmd::LyricsSaveLrc, "library.lyrics_save"),
     (Cmd::LyricsEmbed, "library.lyrics_embed"),

@@ -308,6 +308,10 @@ const NAMES: &[(&str, &[&str])] = &[
         &[LIBRARY, TAGGING, "menu.tagging.format_from_file_name"],
     ),
     (
+        "library.bulk_tag_editor",
+        &[LIBRARY, TAGGING, "menu.tagging.bulk_tag_editor"],
+    ),
+    (
         "library.import_tag_stats",
         &[LIBRARY, TAGGING, "menu.tagging.import_stats"],
     ),

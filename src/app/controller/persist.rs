@@ -415,6 +415,7 @@ impl Controller {
         self.apply_custom_layout_state(&st.custom_layout);
         self.converter = converter_from_state(&st.converter);
         self.organizer = organizer_from_state(&st.organizer);
+        self.bulk_ops = crate::app::dialogs::bulk_tags::from_state(&st.bulk_tags);
         self.u.status_visible = st.view.status_bar;
         self.u.waveform_seekbar = st.view.waveform_seekbar;
         self.u.mini_player = st.view.mini_player;
@@ -497,6 +498,7 @@ impl Controller {
         };
         st.converter = converter_to_state(&self.converter);
         st.organizer = organizer_to_state(&self.organizer);
+        st.bulk_tags = crate::app::dialogs::bulk_tags::to_state(&self.bulk_ops);
         st.view.status_bar = self.u.status_visible;
         st.view.waveform_seekbar = self.u.waveform_seekbar;
         st.view.mini_player = self.u.mini_player;

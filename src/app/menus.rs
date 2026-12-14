@@ -423,6 +423,8 @@ fn tagging_menu(e: &MenuEnv, enabled: bool) -> Menu {
             Cmd::FormatFromFileName,
         )
         .enabled(enabled),
+        e.item(tx("menu.tagging.bulk_tag_editor"), Cmd::BulkTagEditor)
+            .enabled(enabled),
         Item::sep(),
         e.item(tx("menu.tagging.import_stats"), Cmd::ImportTagStats)
             .enabled(enabled),
