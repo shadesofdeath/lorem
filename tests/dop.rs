@@ -13,6 +13,8 @@ use lorem::audio::dsp::chain::Effect;
 use lorem::audio::dsp::convert::SampleFormat::{self, I24In32, I24Packed, I32};
 use lorem::audio::dsp::convolver::{ConvolverSettings, ImpulseResponse};
 use lorem::audio::dsp::crossfeed::CrossfeedPreset;
+use lorem::audio::dsp::declick::DeclickSettings;
+use lorem::audio::dsp::dehum::{DehumSettings, Mains};
 use lorem::audio::dsp::eq::BAND_COUNT;
 use lorem::audio::dsp::peq::{Band, BandKind, PeqSettings};
 use lorem::audio::engine::{Backend, Dsp, Engine, Event, Source};
@@ -191,8 +193,8 @@ fn dop_reaches_the_device_bit_perfect_whatever_the_dsp() {
     let path = dsf(&dir, "a.dsf", DSD64, &data);
     let (kind, sink) = sim(vec![(176_400, I24In32), (88_200, I24In32)]);
     let mut e = engine(kind, DsdOutput::Dop);
-    // Volume, ReplayGain, both equalizers, crossfeed, the convolver, the chain's
-    // order, speed and fades do not apply to DoP.
+    // Volume, ReplayGain, both equalizers, crossfeed, the convolver, click and hum
+    // removal, the chain's order, speed and fades do not apply to DoP.
     e.set_volume_db(-12.0);
     let ir =
         ImpulseResponse::new(PathBuf::from("ir.wav"), 44_100, vec![vec![0.5, 0.25]]).expect("ir");
@@ -211,9 +213,20 @@ fn dop_reaches_the_device_bit_perfect_whatever_the_dsp() {
             ir: Some(Arc::new(ir)),
             ..ConvolverSettings::default()
         },
+        declick: DeclickSettings {
+            enabled: true,
+            ..DeclickSettings::default()
+        },
+        dehum: DehumSettings {
+            enabled: true,
+            mains: Mains::Hz50,
+            ..DehumSettings::default()
+        },
         chain: vec![
+            Effect::DeClick,
             Effect::Convolver,
             Effect::Crossfeed,
+            Effect::DeHum,
             Effect::Equalizer,
             Effect::ParametricEq,
         ],

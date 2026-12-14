@@ -510,7 +510,8 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// bulk-tags[:errors|musicbrainz] | preferences[:Page[:variant]] |
 /// properties[:Details] | properties-readonly | format-from-file-name |
 /// lyrics-search | lyrics-editor | lyrics | mini-player[:width] | equalizer[:Save] |
-/// parametric-eq[:profile|search] | dsp-manager[:convolver|error] | speed |
+/// parametric-eq[:profile|search] | dsp-manager[:convolver|error|restoration] |
+/// restoration[:hum|off|manual] | speed |
 /// add-location | radio | restore[:nolibrary] | about[:licenses]`: the dialog's
 /// client area at its default size
 /// (`lyrics`: layout A's Lyrics window; `mini-player`: the mini player, `:width`
@@ -518,7 +519,10 @@ const DEMO_EQ_NAME: &str = "Late night 2";
 /// `parametric-eq:profile`: a headphone profile just loaded,
 /// `parametric-eq:search`: AutoEQ results, both from canned data;
 /// `dsp-manager:convolver`: an impulse response loaded, `dsp-manager:error`: one
-/// the convolver cannot use; `radio`: Top
+/// the convolver cannot use, `dsp-manager:restoration`: click and hum removal in
+/// the chain; `restoration`: the Vinyl restoration window (`:hum` the keyboard in
+/// its hum section, `:off` both effects off, `:manual` 60 Hz and ten harmonics);
+/// `radio`: Top
 /// clicks with the demo stations; `preferences`:
 /// General unless a page is named, e.g. `preferences:Playback`,
 /// `preferences:album-art`, `preferences:keyboard-shortcuts:capture` or
@@ -753,11 +757,20 @@ fn render_dialog(
         "dsp-manager" => {
             use crate::app::dialogs::dsp_manager::{self, Demo};
             let page = page.trim().to_ascii_lowercase();
-            if !matches!(page.as_str(), "" | "convolver" | "error") {
+            if !matches!(page.as_str(), "" | "convolver" | "error" | "restoration") {
                 return Err(SysError::msg(format!("unknown dsp-manager page {page:?}")));
             }
             let demo = Demo::parse((!page.is_empty()).then_some(page.as_str()));
             dsp_manager::snapshot(gfx, &u.t, u.scale, demo)
+        }
+        "restoration" => {
+            use crate::app::dialogs::restoration::{self, Demo};
+            let page = page.trim().to_ascii_lowercase();
+            if !matches!(page.as_str(), "" | "hum" | "off" | "manual") {
+                return Err(SysError::msg(format!("unknown restoration page {page:?}")));
+            }
+            let demo = Demo::parse((!page.is_empty()).then_some(page.as_str()));
+            restoration::snapshot(gfx, &u.t, u.scale, demo)
         }
         "speed" => crate::app::dialogs::speed::snapshot(gfx, &u.t, u.scale, 125),
         "add-location" => crate::app::dialogs::location::snapshot(
@@ -1770,6 +1783,49 @@ pub const MATRIX: &[(&str, &str)] = &[
     (
         "a-dark-menu-playback-dsp-manager-tr",
         "--layout a --theme dark --state playing --lang tr --menu menubar:Playback --hover 260,407",
+    ),
+    // Faz 48: vinyl restoration (click and hum removal in the DSP chain).
+    (
+        "dialog-dsp-manager-restoration-light",
+        "--theme light --dialog dsp-manager:restoration",
+    ),
+    (
+        "dialog-dsp-manager-restoration-dark",
+        "--theme dark --dialog dsp-manager:restoration",
+    ),
+    (
+        "dialog-dsp-manager-restoration-tr-light",
+        "--theme light --lang tr --dialog dsp-manager:restoration",
+    ),
+    (
+        "dialog-dsp-manager-restoration-scale-1.5",
+        "--theme light --scale 1.5 --dialog dsp-manager:restoration",
+    ),
+    ("dialog-restoration-light", "--theme light --dialog restoration"),
+    ("dialog-restoration-dark", "--theme dark --dialog restoration"),
+    (
+        "dialog-restoration-tr-light",
+        "--theme light --lang tr --dialog restoration",
+    ),
+    (
+        "dialog-restoration-hum-tr-dark",
+        "--theme dark --lang tr --dialog restoration:hum",
+    ),
+    (
+        "dialog-restoration-scale-1.5",
+        "--theme light --scale 1.5 --dialog restoration:manual",
+    ),
+    (
+        "dialog-restoration-off-light",
+        "--theme light --dialog restoration:off",
+    ),
+    (
+        "dialog-restoration-off-dark",
+        "--theme dark --dialog restoration:off",
+    ),
+    (
+        "dialog-restoration-manual-dark",
+        "--theme dark --dialog restoration:manual",
     ),
     // Faz 11: playback speed (Speed › Custom…).
     ("dialog-speed-light", "--theme light --dialog speed"),

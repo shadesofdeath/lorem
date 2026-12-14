@@ -55,6 +55,8 @@ use super::dsp::chain::{Chain, Effect, DEFAULT_CHAIN};
 use super::dsp::channels::ChannelMap;
 use super::dsp::convolver::{ConvolverSettings, Kernel, KernelService};
 use super::dsp::crossfeed::CrossfeedSettings;
+use super::dsp::declick::DeclickSettings;
+use super::dsp::dehum::DehumSettings;
 use super::dsp::eq::BAND_COUNT;
 use super::dsp::gain::{FadeState, Fader, VolumeRamp, MAX_FADE_MS, SKIP_FADE_MS, VOLUME_RAMP_MS};
 use super::dsp::peq::PeqSettings;
@@ -114,6 +116,10 @@ pub struct Dsp {
     pub crossfeed: CrossfeedSettings,
     /// Convolver (Faz 33): an impulse response, prepared per source rate.
     pub convolver: ConvolverSettings,
+    /// Click removal (Faz 48): off by default and not in the default chain.
+    pub declick: DeclickSettings,
+    /// Hum and rumble removal (Faz 48): off by default and not in the default chain.
+    pub dehum: DehumSettings,
     /// The effects in processing order (Faz 33); one missing from it does not run
     /// whatever its own settings say.
     pub chain: Vec<Effect>,
@@ -133,6 +139,8 @@ impl Default for Dsp {
             peq: PeqSettings::default(),
             crossfeed: CrossfeedSettings::default(),
             convolver: ConvolverSettings::default(),
+            declick: DeclickSettings::default(),
+            dehum: DehumSettings::default(),
             chain: DEFAULT_CHAIN.to_vec(),
             speed: 1.0,
             fade_ms: 0,
@@ -164,6 +172,16 @@ impl Dsp {
     /// The convolver is on, has an impulse response and is in the chain.
     pub fn convolver_active(&self) -> bool {
         self.convolver.is_active() && self.in_chain(Effect::Convolver)
+    }
+
+    /// Click removal is switched on (it runs if the chain has it).
+    pub fn declick_active(&self) -> bool {
+        self.declick.enabled
+    }
+
+    /// Hum removal is switched on (it runs if the chain has it).
+    pub fn dehum_active(&self) -> bool {
+        self.dehum.enabled
     }
 
     /// Speed on the 0.05 grid within 0.50–2.00 (non-finite → 1.00).
@@ -853,6 +871,10 @@ struct Run {
     res: Option<Resampler>,
     /// Frames fed to the resampler (after the stretcher).
     in_frames: u64,
+    /// Chain output frames still to drop: the chain's delay (click removal's
+    /// look-ahead) at the start of the run or after a seek, so that the first
+    /// output frame is the first input frame.
+    skip: usize,
     /// Ring frame index of the run's first output frame.
     base: u64,
     /// DoP payload samples: copied to the output channels and nothing else (no gain,
@@ -900,9 +922,11 @@ impl Run {
             stretch: None,
             res,
             in_frames: 0,
+            skip: 0,
             base,
             dop,
         };
+        run.skip = run.chain.latency();
         if !dop {
             run.set_speed(dsp);
         }
@@ -930,8 +954,31 @@ impl Run {
         }
     }
 
-    /// Ends the run's output: the stretcher's and the resampler's buffered audio.
+    /// Ends the run's output: the chain's delayed tail (its look-ahead filled with
+    /// silence), the stretcher's and the resampler's buffered audio.
     fn flush_into(&mut self, scratch: &mut Vec<f32>, out: &mut Vec<f32>) {
+        let ch = self.out_channels;
+        let lag = self.chain.latency();
+        if lag > 0 {
+            let mut tail = vec![0.0f32; lag * ch];
+            self.chain.process(&mut tail);
+            let k = self.skip.min(lag);
+            self.skip -= k;
+            let tail = &tail[k * ch..];
+            let data: &[f32] = match self.stretch.as_mut() {
+                Some(ts) => {
+                    scratch.clear();
+                    ts.process(tail, scratch);
+                    scratch
+                }
+                None => tail,
+            };
+            self.in_frames += (data.len() / ch) as u64;
+            match self.res.as_mut() {
+                Some(r) => r.process(data, out),
+                None => out.extend_from_slice(data),
+            }
+        }
         if let Some(ts) = self.stretch.as_mut() {
             scratch.clear();
             ts.flush(scratch);
@@ -979,6 +1026,23 @@ impl Run {
         }
     }
 
+    /// Where the output of the input taken so far ends: [`Run::out_frames`] plus the
+    /// frames the chain still holds (its delay, stretched with the speed). A gapless
+    /// next track's first frame comes out there.
+    fn end_frames(&self) -> u64 {
+        let held = self.chain.latency().saturating_sub(self.skip) as f64;
+        let held = match self.stretch.as_ref() {
+            Some(ts) if !ts.is_bypass() => held / f64::from(ts.speed()),
+            _ => held,
+        };
+        // Float-to-int `as` saturates; the value is small and non-negative.
+        let frames = self.in_frames + held.round() as u64;
+        match &self.res {
+            Some(r) => r.out_frames_for(frames),
+            None => frames,
+        }
+    }
+
     fn reset(&mut self, base: u64) {
         if let Some(r) = self.res.as_mut() {
             r.reset();
@@ -990,6 +1054,7 @@ impl Run {
         self.in_frames = 0;
         self.base = base;
         self.drop_idle();
+        self.skip = self.chain.latency();
     }
 }
 
@@ -1045,6 +1110,14 @@ fn produce(s: &mut Stream, run: &mut Run, b: &mut Bufs, out: &mut Vec<f32>) -> b
     }
     run.chain.process(data);
     run.drop_idle();
+    // The chain's initial delay is not output (click removal's look-ahead).
+    let data: &mut [f32] = if run.skip > 0 {
+        let k = run.skip.min(data.len() / run.out_channels);
+        run.skip -= k;
+        &mut data[k * run.out_channels..]
+    } else {
+        data
+    };
     let data: &[f32] = match run.stretch.as_mut() {
         Some(ts) => {
             b.stretched.clear();
@@ -2135,7 +2208,7 @@ impl DecodeThread {
         let boundary = if continues {
             self.run
                 .as_ref()
-                .map(|r| r.base + r.out_frames())
+                .map(|r| r.base + r.end_frames())
                 .unwrap_or(0)
         } else {
             let end = self.end_run();

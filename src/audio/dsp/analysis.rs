@@ -152,6 +152,80 @@ pub fn max_abs_step(samples: &[f32], channels: usize) -> f32 {
     max
 }
 
+/// A music-like test signal without clicks (Faz 48): `channels` interleaved
+/// channels of `secs` seconds at `rate`. A new note every 0.2–0.45 s from a
+/// pentatonic scale (A2–A5, four harmonics, 15 ms raised-cosine attack, 0.7 s
+/// exponential decay, 5 Hz vibrato of ±0.3 %), each channel with its own pan and
+/// phase, plus white noise at −66 dBFS and a 20 ms fade-out; peaks stay below
+/// about 0.6.
+/// Deterministic for `seed`.
+pub fn music_like(rate: u32, secs: f32, channels: usize, seed: u32) -> Vec<f32> {
+    const SCALE: [i32; 5] = [0, 2, 4, 7, 9];
+    let channels = channels.max(1);
+    let fs = f64::from(rate.max(1));
+    let frames = (f64::from(secs.max(0.0)) * fs).round() as usize;
+    let mut state = seed.wrapping_mul(2_654_435_761).max(1);
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        f64::from(state) / f64::from(u32::MAX)
+    };
+    // (start frame, frequency, level, pan).
+    let mut notes = Vec::new();
+    let mut t = 0.0;
+    while t < f64::from(secs) {
+        let degree = (next() * 15.0) as i32;
+        let midi = 45 + 12 * (degree / 5) + SCALE[(degree % 5) as usize];
+        let freq = 440.0 * 2f64.powf(f64::from(midi - 69) / 12.0);
+        notes.push(((t * fs) as usize, freq, 0.06 + 0.08 * next(), next()));
+        t += 0.2 + 0.25 * next();
+    }
+    let noise = white_noise(frames * channels, 0.0005, seed.wrapping_add(17));
+    let attack = 0.015 * fs;
+    let length = (1.5 * fs) as usize;
+    let mut out = vec![0.0f32; frames * channels];
+    for &(start, freq, level, pan) in &notes {
+        for n in start..(start + length).min(frames) {
+            let k = (n - start) as f64;
+            let tt = k / fs;
+            let env = if k < attack {
+                0.5 - 0.5 * (PI * k / attack).cos()
+            } else {
+                (-(k - attack) / (0.7 * fs)).exp()
+            };
+            let phase = 2.0 * PI * freq * tt - 0.003 * freq / 5.0 * (2.0 * PI * 5.0 * tt).cos();
+            for c in 0..channels {
+                let side = if channels == 1 {
+                    1.0
+                } else {
+                    let p = (pan + c as f64 / channels as f64) % 1.0;
+                    0.6 + 0.4 * p
+                };
+                let shift = c as f64 * 0.7;
+                let v: f64 = [1.0, 0.5, 0.3, 0.15]
+                    .iter()
+                    .enumerate()
+                    .map(|(h, a)| a * ((h + 1) as f64 * phase + shift).sin())
+                    .sum();
+                out[n * channels + c] += (level * env * side * v) as f32;
+            }
+        }
+    }
+    for (o, z) in out.iter_mut().zip(&noise) {
+        *o += z;
+    }
+    // A 20 ms fade-out, as a track ends.
+    let fade = ((0.02 * fs) as usize).min(frames);
+    for k in 0..fade {
+        let g = (0.5 - 0.5 * (PI * k as f64 / fade as f64).cos()) as f32;
+        for c in 0..channels {
+            out[(frames - 1 - k) * channels + c] *= g;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

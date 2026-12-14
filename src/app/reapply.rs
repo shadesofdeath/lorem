@@ -215,6 +215,7 @@ pub fn reset_state(st: &State) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::dsp::dehum::Mains;
     use crate::audio::dsp::peq::{Band, BandKind};
     use crate::config::settings::{
         Language, Layout, LyricsAlign, LyricsFont, PlaybackOrder, Render, ReplayGainMode, Theme,
@@ -495,6 +496,56 @@ mod tests {
         (
             "dsp.convolver_align",
             |s| s.dsp.convolver_align = true,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.declick_enabled",
+            |s| s.dsp.declick_enabled = true,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.declick_sensitivity",
+            |s| s.dsp.declick_sensitivity = 75,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.declick_crackle",
+            |s| s.dsp.declick_crackle = true,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.declick_clicks_only",
+            |s| s.dsp.declick_clicks_only = true,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.dehum_enabled",
+            |s| s.dsp.dehum_enabled = true,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.dehum_mains",
+            |s| s.dsp.dehum_mains = Mains::Hz60,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.dehum_harmonics",
+            |s| s.dsp.dehum_harmonics = 3,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.dehum_q",
+            |s| s.dsp.dehum_q = 12.0,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.dehum_rumble",
+            |s| s.dsp.dehum_rumble = false,
+            &[Reapply::Dsp, Reapply::Equalizer],
+        ),
+        (
+            "dsp.dehum_rumble_hz",
+            |s| s.dsp.dehum_rumble_hz = 30.0,
             &[Reapply::Dsp, Reapply::Equalizer],
         ),
         (

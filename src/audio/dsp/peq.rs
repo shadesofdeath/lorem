@@ -153,12 +153,17 @@ impl Band {
     /// The band with every value in range: frequency 10–24 000 Hz (NaN → 1 kHz),
     /// gain ±24 dB (NaN → 0), Q 0.1–20 (NaN → 1/√2); `-0.0` becomes `0.0`.
     pub fn sanitized(&self) -> Band {
+        self.sanitized_q(MAX_Q)
+    }
+
+    /// [`Band::sanitized`] with another highest Q (the hum notches, Faz 48).
+    pub(crate) fn sanitized_q(&self, max_q: f32) -> Band {
         Band {
             enabled: self.enabled,
             kind: self.kind,
             freq_hz: finite_or(self.freq_hz, DEFAULT_FREQ_HZ).clamp(MIN_FREQ_HZ, MAX_FREQ_HZ),
             gain_db: clamp_db(self.gain_db, MAX_GAIN_DB),
-            q: finite_or(self.q, DEFAULT_Q).clamp(MIN_Q, MAX_Q),
+            q: finite_or(self.q, DEFAULT_Q).clamp(MIN_Q, max_q.max(MIN_Q)),
         }
     }
 
@@ -269,6 +274,8 @@ pub struct ParametricEq {
     /// Channel count the history belongs to.
     channels: usize,
     preamp: GainRamp,
+    /// Highest band Q ([`MAX_Q`] unless a crate stage raised it).
+    max_q: f32,
 }
 
 impl ParametricEq {
@@ -287,6 +294,7 @@ impl ParametricEq {
             input_hist: [[0.0; 2]; MAX_CHANNELS],
             channels: 0,
             preamp: GainRamp::default(),
+            max_q: MAX_Q,
         }
     }
 
@@ -348,6 +356,12 @@ impl ParametricEq {
     /// switches coefficients at once, keeping the filter history (offline use).
     pub fn set_ramp_ms(&mut self, ms: f32) {
         self.ramp_ms = finite_or(ms, RAMP_MS).clamp(0.0, 1000.0);
+    }
+
+    /// Raises (or lowers) the highest band Q above [`MAX_Q`] for a crate stage
+    /// with narrow notches (Faz 48: hum removal); call before `configure`.
+    pub(crate) fn set_max_q(&mut self, q: f32) {
+        self.max_q = finite_or(q, MAX_Q).clamp(MIN_Q, 1000.0);
     }
 
     /// Master switch.
@@ -478,7 +492,9 @@ impl ParametricEq {
 
     fn store_bands(&mut self, bands: &[Band]) {
         for (i, dst) in self.bands.iter_mut().enumerate() {
-            *dst = bands.get(i).map_or_else(Band::default, Band::sanitized);
+            *dst = bands
+                .get(i)
+                .map_or_else(Band::default, |b| b.sanitized_q(self.max_q));
         }
         self.band_count = bands.len().min(MAX_BANDS);
     }
@@ -498,7 +514,9 @@ impl ParametricEq {
         let frames = self.ramp_frames();
         for b in 0..MAX_BANDS {
             let target = match self.bands.get(b) {
-                Some(band) if self.enabled && b < self.band_count => Coeffs::design(band, fs),
+                Some(band) if self.enabled && b < self.band_count => {
+                    Coeffs::design_q(band, fs, self.max_q)
+                }
                 _ => Coeffs::IDENTITY,
             };
             let Some(r) = self.ramps.get_mut(b) else {
@@ -894,7 +912,12 @@ impl Coeffs {
     /// RBJ "Audio EQ Cookbook" design of `band` (clamped first) at `fs`; exactly
     /// [`Coeffs::IDENTITY`] for an identity band.
     fn design(band: &Band, fs: f64) -> Coeffs {
-        let b = band.sanitized();
+        Coeffs::design_q(band, fs, MAX_Q)
+    }
+
+    /// [`Coeffs::design`] with another highest Q.
+    fn design_q(band: &Band, fs: f64, max_q: f32) -> Coeffs {
+        let b = band.sanitized_q(max_q);
         if b.is_identity() {
             return Coeffs::IDENTITY;
         }
