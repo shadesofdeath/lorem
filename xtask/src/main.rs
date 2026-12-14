@@ -2,6 +2,7 @@
 //!
 //! * `gen-fixtures [--many N] [--out DIR]` — test audio files (tagged WAVs for scans).
 //! * `icon` — render the logo with WIC/Direct2D and pack `res/lorem.ico`.
+//! * `icon-sheet [OUT.png]` — every menu icon at 100, 150 and 200 % (Faz 49).
 //! * `snapshots [dir] [filter]` — render the §20.4 snapshot review matrix.
 
 use std::path::PathBuf;
@@ -11,6 +12,7 @@ mod bench;
 mod fixtures;
 mod fixtures_mf;
 mod icon;
+mod icon_sheet;
 mod package;
 mod snapshots;
 
@@ -27,6 +29,7 @@ fn main() -> ExitCode {
         "bench-library" => bench::run(&repo_root(), rest),
         "gen-fixtures" => fixtures::run(&repo_root(), rest),
         "icon" => icon::run(&repo_root(), rest),
+        "icon-sheet" => icon_sheet::run(&repo_root(), rest),
         "package" => package::run(&repo_root(), rest),
         "snapshots" => snapshots::run(&repo_root(), rest),
         _ => {
@@ -35,6 +38,7 @@ fn main() -> ExitCode {
                  \x20 bench-library [TRACKS] [--db FILE] [--folder DIR]... [--no-bench] [--sort-only] [--runs N]\n\
                  \x20 gen-fixtures [--many N | --flac-album] [--out DIR]\n\
                  \x20 icon\n\
+                 \x20 icon-sheet [OUT.png]\n\
                  \x20 package [--arch x64,x86,arm64] [--skip-build] [--no-setup] [--out DIR]\n\
                  \x20 snapshots [DIR] [FILTER | --golden]"
             );

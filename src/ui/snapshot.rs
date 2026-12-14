@@ -2534,6 +2534,79 @@ pub const MATRIX: &[(&str, &str)] = &[
         "faz42-prefs-display-tree",
         "--theme light --dialog preferences:formatting",
     ),
+    // Faz 49: the smaller first window and the menu icons.
+    (
+        "faz49-window-a-light",
+        "--layout a --theme light --state playing --size 1000x600",
+    ),
+    (
+        "faz49-window-a-dark-175",
+        "--layout a --theme dark --state playing --scale 1.75 --size 1750x1050",
+    ),
+    (
+        "faz49-window-b-dark",
+        "--layout b --theme dark --state playing --size 1000x600",
+    ),
+    (
+        "faz49-window-c-light-tr",
+        "--layout c --theme light --lang tr --state playing --size 1000x600",
+    ),
+    (
+        "faz49-menu-file-light",
+        "--layout a --theme light --size 1000x600 --menu menubar:File --hover 60,56",
+    ),
+    (
+        "faz49-menu-file-dark-tr",
+        "--layout a --theme dark --lang tr --size 1000x600 --menu menubar:File",
+    ),
+    (
+        "faz49-menu-edit-light",
+        "--layout a --theme light --state playing --size 1000x600 --menu menubar:Edit",
+    ),
+    (
+        "faz49-menu-view-dark",
+        "--layout a --theme dark --state playing --size 1000x600 --menu menubar:View --hover 120,34",
+    ),
+    (
+        "faz49-menu-playback-light",
+        "--layout a --theme light --state playing --size 1000x600 --menu menubar:Playback --hover 160,173",
+    ),
+    (
+        "faz49-menu-playback-dark-tr",
+        "--layout a --theme dark --lang tr --state playing --size 1000x600 --menu menubar:Playback",
+    ),
+    (
+        "faz49-menu-library-light",
+        "--layout a --theme light --state playing --size 1000x600 --menu menubar:Library",
+    ),
+    (
+        "faz49-menu-help-dark",
+        "--layout a --theme dark --size 1000x600 --menu menubar:Help",
+    ),
+    (
+        "faz49-context-row-light",
+        "--layout a --theme light --size 1000x600 --menu context@600,150 --hover 660,320",
+    ),
+    (
+        "faz49-context-row-dark-tr",
+        "--layout a --theme dark --lang tr --size 1000x600 --menu context@600,150",
+    ),
+    (
+        "faz49-context-row-150",
+        "--layout a --theme light --scale 1.5 --size 1500x900 --menu context@900,220",
+    ),
+    (
+        "faz49-context-tab-light",
+        "--layout a --theme light --size 1000x600 --menu context@365,67",
+    ),
+    (
+        "faz49-context-tree-dark",
+        "--layout b --theme dark --size 1000x600 --menu context@100,192",
+    ),
+    (
+        "faz49-context-vis-light",
+        "--layout c --theme light --state playing --size 1000x600 --custom spectrum,peak_meter,spectrogram,oscilloscope --menu context@120,200",
+    ),
 ];
 
 /// Snapshots kept as golden images in `tests/golden/` (§20.3).

@@ -91,6 +91,25 @@ mod shortcuts;
 mod vst3;
 
 /// `WM_APP` messages from background threads.
+/// The main window's client size on the first start, in DIPs (Faz 49: the
+/// §7.1 window of 1280×800 filled most of a laptop screen at 150–175 %).
+const DEFAULT_CLIENT: (i32, i32) = (1000, 600);
+/// Most of the work area the first window takes, per side.
+const FIRST_MAX: f32 = 0.85;
+
+/// Whether a saved outer rect fits the work area of its monitor.
+fn fits_work_area(r: Rect, work: Rect) -> bool {
+    r.w <= work.w && r.h <= work.h
+}
+
+/// The window of a first start: `win`'s size, at most [`FIRST_MAX`] of
+/// `work` per side, centred in it.
+fn first_rect(win: Rect, work: Rect) -> Rect {
+    let w = win.w.min((work.w as f32 * FIRST_MAX) as i32);
+    let h = win.h.min((work.h as f32 * FIRST_MAX) as i32);
+    Rect::new(work.x + (work.w - w) / 2, work.y + (work.h - h) / 2, w, h)
+}
+
 pub const APP_AUDIO: u32 = 1;
 /// Output device notifications (§8.1).
 pub const APP_DEVICE: u32 = 9;
@@ -5694,7 +5713,7 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
         kind: WindowKind::Main,
         title: t!("app.name"),
         owner: None,
-        client_size: (1280, 769),
+        client_size: DEFAULT_CLIENT,
         min_client: (800, 469),
         popup_rect: None,
     }) {
@@ -5730,11 +5749,23 @@ pub fn run(args: &Args, paths: &Paths) -> i32 {
     } else {
         State::default()
     };
-    if let Some(rect) = state.window.rect() {
-        main.set_placement(window::Placement {
+    // A saved size that no longer fits its screen (0.2.0's default window was
+    // taller than the work area of a 1440p screen at 175 %) gives way to the
+    // first start's window: the default size, centred (Faz 49).
+    let saved = state
+        .window
+        .rect()
+        .filter(|r| fits_work_area(*r, window::work_area_at(r.x + r.w / 2, r.y + r.h / 2)));
+    match saved {
+        Some(rect) => main.set_placement(window::Placement {
             rect,
             maximized: state.window.maximized,
-        });
+        }),
+        None => {
+            let r = main.window_rect();
+            let work = window::work_area_at(r.x + r.w / 2, r.y + r.h / 2);
+            main.set_rect(first_rect(r, work));
+        }
     }
     let m = if args.fixture_demo {
         Model::demo(PlayStatus::Playing)
@@ -6062,5 +6093,32 @@ fn art_request(t: &crate::library::track::TrackInfo, px: u32) -> ArtRequest {
         album_artist: t.album_artist.clone(),
         album: t.album.clone(),
         px,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_window_is_centred_and_fits() {
+        // 1000×600 DIP at 175 % on a 2560×1440 screen (taskbar 84 px).
+        let work = Rect::new(0, 0, 2560, 1356);
+        let r = first_rect(Rect::new(26, 26, 1764, 1112), work);
+        assert_eq!(r, Rect::new(398, 122, 1764, 1112));
+        // A small screen: at most 85 % per side.
+        let small = Rect::new(0, 0, 1366, 728);
+        let r = first_rect(Rect::new(0, 0, 1016, 639), small);
+        assert_eq!((r.w, r.h), (1016, 618));
+        assert_eq!((r.x, r.y), (175, 55));
+    }
+
+    #[test]
+    fn saved_rects_must_fit_their_screen() {
+        let work = Rect::new(0, 0, 2560, 1356);
+        // 0.2.0's default window at 175 % (1280×800 DIP and the frame).
+        assert!(!fits_work_area(Rect::new(-8, 20, 2254, 1407), work));
+        assert!(fits_work_area(Rect::new(100, 80, 1764, 1112), work));
+        assert!(fits_work_area(work, work));
     }
 }

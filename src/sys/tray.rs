@@ -7,7 +7,11 @@
 //! `x`/`y` are the anchor point in screen pixels (`wParam`).
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+    HDC,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
@@ -19,11 +23,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
     FindWindowW, GetSystemMetrics, IsIconic, IsWindowVisible, LoadIconW, LoadImageW, PostMessageW,
-    RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, ShowOwnedPopups, ShowWindow,
-    TrackPopupMenuEx, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_GRAYED, MF_SEPARATOR,
-    MF_STRING, MSGFLT_ALLOW, SM_CXSMICON, SM_MENUDROPALIGNMENT, SW_HIDE, SW_RESTORE, SW_SHOW,
-    TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WM_CONTEXTMENU,
-    WM_LBUTTONDBLCLK, WM_NULL,
+    RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, SetMenuItemInfoW,
+    ShowOwnedPopups, ShowWindow, TrackPopupMenuEx, HICON, IDI_APPLICATION, IMAGE_ICON,
+    LR_DEFAULTCOLOR, MENUITEMINFOW, MF_GRAYED, MF_SEPARATOR, MF_STRING, MIIM_BITMAP, MSGFLT_ALLOW,
+    SM_CXSMICON, SM_MENUDROPALIGNMENT, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_NULL,
 };
 
 use super::window::{WindowId, WM_TRAY};
@@ -312,6 +316,64 @@ pub struct MenuEntry {
     pub enabled: bool,
     /// Drawn bold (the double-click action).
     pub default: bool,
+    /// The item's icon (Faz 49), drawn in the check column.
+    pub icon: Option<MenuIcon>,
+}
+
+/// A square icon for [`MenuEntry`]: `size` × `size` premultiplied BGRA pixels,
+/// top row first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuIcon {
+    pub size: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// A 32-bpp top-down DIB section holding `icon`'s pixels (menus draw its alpha).
+fn icon_bitmap(icon: &MenuIcon) -> Option<HBITMAP> {
+    let n = (icon.size * icon.size * 4) as usize;
+    if icon.size == 0 || icon.bgra.len() < n {
+        return None;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: icon.size as i32,
+            // Negative: top-down rows.
+            biHeight: -(icon.size as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: valid BITMAPINFO for a 32-bpp top-down DIB; `bits` receives the
+    // section's memory, owned by the bitmap until it is deleted.
+    let bmp = unsafe {
+        CreateDIBSection(
+            HDC::default(),
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut bits,
+            HANDLE::default(),
+            0,
+        )
+        .ok()?
+    };
+    if bits.is_null() {
+        // SAFETY: the bitmap was created above and is not selected anywhere.
+        unsafe {
+            let _ = DeleteObject(bmp);
+        }
+        return None;
+    }
+    // SAFETY: the section holds `n` bytes (size × size × 4, stride = size × 4) and
+    // `icon.bgra` at least `n`; both are B, G, R, A per pixel.
+    unsafe {
+        std::ptr::copy_nonoverlapping(icon.bgra.as_ptr(), bits as *mut u8, n);
+    }
+    Some(bmp)
 }
 
 /// Shows a native popup menu at `x`, `y` (screen pixels) and returns the chosen
@@ -325,6 +387,8 @@ pub fn popup_menu(owner: WindowId, x: i32, y: i32, items: &[MenuEntry]) -> Optio
     // buffers outlive the AppendMenuW calls that copy them.
     unsafe {
         let menu = CreatePopupMenu().ok()?;
+        // The items' icons: the menu refers to them, so they go after it.
+        let mut bitmaps = Vec::new();
         for it in items {
             if it.id == 0 {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -340,6 +404,16 @@ pub fn popup_menu(owner: WindowId, x: i32, y: i32, items: &[MenuEntry]) -> Optio
             if it.default {
                 let _ = SetMenuDefaultItem(menu, it.id, 0);
             }
+            if let Some(bmp) = it.icon.as_ref().and_then(icon_bitmap) {
+                let info = MENUITEMINFOW {
+                    cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_BITMAP,
+                    hbmpItem: bmp,
+                    ..Default::default()
+                };
+                let _ = SetMenuItemInfoW(menu, it.id, false, &info);
+                bitmaps.push(bmp);
+            }
         }
         let _ = SetForegroundWindow(hwnd);
         let align = if GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0 {
@@ -351,6 +425,9 @@ pub fn popup_menu(owner: WindowId, x: i32, y: i32, items: &[MenuEntry]) -> Optio
         let chosen = TrackPopupMenuEx(menu, flags.0, x, y, hwnd, None).0;
         let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
+        for bmp in bitmaps {
+            let _ = DeleteObject(bmp);
+        }
         u32::try_from(chosen).ok().filter(|&id| id != 0)
     }
 }

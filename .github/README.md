@@ -51,6 +51,7 @@ Written in Rust on plain Win32 and Direct2D. Compact, plain and fast, with no we
 **Look and feel**
 - Two layouts, **Classic** and **Advanced**, and a **Custom** layout you arrange panel by panel, with spectrum, peak meter, spectrogram and oscilloscope panels.
 - A customizable **toolbar** (items, order, large icons, text labels) and menus, **colour schemes and fonts** of your own, and format strings for the title bar, status bar and tray.
+- Line icons in every menu, drawn sharp at any scale in the theme's text colour.
 - A **waveform seekbar**, custom columns, grouping, tabs, drag and drop, undo and redo.
 - Synced lyrics from tags, `.lrc` files or LRCLIB, with word highlighting, click-to-seek, a search dialog and an editor.
 - A **mini player** that stays on top, and album art from files, folders, MusicBrainz and the Cover Art Archive.

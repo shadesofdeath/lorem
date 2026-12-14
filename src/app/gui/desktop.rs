@@ -8,6 +8,7 @@ use crate::app::commands::{Chord, Cmd};
 use crate::app::hotkeys::{GlobalHotkeys, WindowRegistrar};
 use crate::app::instance;
 use crate::app::tray::{self as logic, ClickFilter, CloseAction, TrayAction, TrayOptions};
+use crate::geom::Color;
 use crate::sys::process;
 use crate::sys::tray::{self, TrayIcon};
 use crate::sys::window::{self, Event, WindowId};
@@ -257,7 +258,20 @@ impl Gui {
     /// choice comes back as an `Event::Custom`.
     fn open_tray_menu(&mut self, x: i32, y: i32) {
         let menu = crate::app::menus::tray(&self.ctl.m);
-        let entries = logic::menu_entries(&menu);
+        let mut entries = logic::menu_entries(&menu);
+        // The items' icons (Faz 49), in the native menu's text colours.
+        let dark = self.ctl.u.t.dark;
+        let scale = self.main.scale();
+        for e in entries.iter_mut().filter(|e| e.id != 0) {
+            let shapes = menu.items.get(e.id as usize - 1).and_then(|it| it.icon);
+            let color = match (dark, e.enabled) {
+                (true, true) => Color::hex(0xFFFFFF),
+                (true, false) => Color::hex(0x787878),
+                (false, true) => Color::hex(0x1A1A1A),
+                (false, false) => Color::hex(0xA0A0A0),
+            };
+            e.icon = shapes.and_then(|s| menu_icon(&self.gfx, s, scale, color));
+        }
         let main = self.main;
         window::defer(Box::new(move || {
             let id = tray::popup_menu(main, x, y, &entries)?;
@@ -327,5 +341,46 @@ impl Gui {
             self.show_from_tray();
         }
         1
+    }
+}
+
+/// `shapes` drawn `16 × scale` pixels square in `color` for a native menu item.
+fn menu_icon(
+    gfx: &crate::sys::d2d::Gfx,
+    shapes: &[crate::sys::d2d::Shape],
+    scale: f32,
+    color: Color,
+) -> Option<tray::MenuIcon> {
+    let size = (16.0 * scale).round().max(1.0) as u32;
+    let target = gfx.bitmap_target(size, size).ok()?;
+    target
+        .draw(gfx, |cv| cv.shapes(shapes, 0.0, 0.0, scale, color))
+        .ok()?;
+    let bgra = target.bgra().ok()?;
+    Some(tray::MenuIcon { size, bgra })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::com::ComGuard;
+    use crate::sys::d2d::Gfx;
+    use crate::ui::menu_icons as mi;
+
+    /// Faz 49: the tray menu's icons are drawn at the window's scale, on a
+    /// transparent background.
+    #[test]
+    fn tray_menu_icons_are_drawn() {
+        let _com = ComGuard::mta();
+        let gfx = Gfx::new().expect("gfx");
+        let icon = menu_icon(&gfx, mi::PLAY, 1.75, Color::hex(0x1A1A1A)).expect("icon");
+        assert_eq!(icon.size, 28);
+        assert_eq!(icon.bgra.len(), 28 * 28 * 4);
+        let inked = icon.bgra.chunks_exact(4).filter(|p| p[3] > 128).count();
+        assert!(inked > 20 && inked < 28 * 28 / 2, "{inked}");
+        // The corners stay transparent.
+        assert_eq!(&icon.bgra[..4], &[0, 0, 0, 0]);
+        let one = menu_icon(&gfx, mi::STOP, 1.0, Color::hex(0xFFFFFF)).expect("icon");
+        assert_eq!(one.size, 16);
     }
 }

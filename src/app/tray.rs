@@ -150,7 +150,8 @@ pub fn tooltip(m: &Model) -> String {
 }
 
 /// Native entries of the icon's menu (`menus::tray`): item `i` gets id `i + 1`,
-/// separators 0; submenus are not used there and are left out.
+/// separators 0; submenus are not used there and are left out. Icons are drawn
+/// by the window glue (they need the graphics device).
 pub fn menu_entries(menu: &Menu) -> Vec<MenuEntry> {
     menu.items
         .iter()
@@ -161,12 +162,14 @@ pub fn menu_entries(menu: &Menu) -> Vec<MenuEntry> {
                 label: it.label.clone(),
                 enabled: it.enabled,
                 default: it.default,
+                icon: None,
             }),
             Action::Separator => Some(MenuEntry {
                 id: 0,
                 label: String::new(),
                 enabled: true,
                 default: false,
+                icon: None,
             }),
             Action::Submenu(_) => None,
         })

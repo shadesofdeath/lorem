@@ -8,6 +8,7 @@ use crate::i18n::Lang;
 use crate::playlist::columns::CustomColumns;
 use crate::plugins::{CommandConfig, CommandMode, ShowIn};
 use crate::ui::menu::{Item, Menu};
+use crate::ui::menu_icons as mi;
 use crate::ui::state::{LayoutKind, UiState};
 use crate::ui::theme::ThemeMode;
 use crate::ui::vis::{Options as VisOptions, VisCmd, VisKind};
@@ -178,8 +179,10 @@ fn edit(e: &MenuEnv) -> Menu {
         e.item(tx("menu.edit.remove_duplicates"), Cmd::RemoveDuplicates)
             .enabled(nonempty && ed),
         Item::sep(),
-        Item::sub(tx("menu.edit.sort"), sort).enabled(nonempty && ed),
-        Item::sub(tx("menu.edit.quick_tags"), quick_tags_menu(e, sel, true)),
+        Item::sub(tx("menu.edit.sort"), sort)
+            .icon(mi::SORT)
+            .enabled(nonempty && ed),
+        Item::sub(tx("menu.edit.quick_tags"), quick_tags_menu(e, sel, true)).icon(mi::TAG),
     ])
 }
 
@@ -230,8 +233,8 @@ fn view(e: &MenuEnv) -> Menu {
             .checked(e.u.theme_mode == ThemeMode::Dark),
     ]);
     Menu::new(vec![
-        Item::sub(tx("menu.view.layout"), layout),
-        Item::sub(tx("menu.view.theme"), theme),
+        Item::sub(tx("menu.view.layout"), layout).icon(mi::LAYOUT),
+        Item::sub(tx("menu.view.theme"), theme).icon(mi::CONTRAST),
         Item::sep(),
         e.item(tx("menu.view.lyrics"), Cmd::Lyrics)
             .checked(e.lyrics_visible),
@@ -317,28 +320,29 @@ fn playback(e: &MenuEnv) -> Menu {
         e.item(tx("menu.playback.random"), Cmd::Random)
             .enabled(!idle_empty),
         Item::sep(),
-        Item::sub(tx("menu.playback.order"), order),
+        Item::sub(tx("menu.playback.order"), order).icon(mi::REPEAT),
         e.item(tx("menu.playback.artist_radio"), Cmd::ArtistRadio)
             .enabled(m.now.as_ref().is_some_and(|n| !n.info.is_stream()) || has_selection(m)),
         Item::sep(),
-        Item::sub(tx("menu.playback.stop_after"), stop_after_menu(e)),
+        Item::sub(tx("menu.playback.stop_after"), stop_after_menu(e)).icon(mi::STOP_AFTER),
         e.item(
             tx("menu.playback.cursor_follows"),
             Cmd::CursorFollowsPlayback,
         )
         .checked(m.cursor_follows_playback),
-        Item::sub(tx("menu.playback.sleep"), sleep_menu(e)),
+        Item::sub(tx("menu.playback.sleep"), sleep_menu(e)).icon(mi::TIMER),
         Item::sub(tx("menu.playback.chapters"), chapters_menu(e))
+            .icon(mi::BOOKMARK)
             .enabled(!e.m.chapters().is_empty()),
         Item::sep(),
-        Item::sub(tx("menu.playback.speed"), Menu::new(speed_items)),
+        Item::sub(tx("menu.playback.speed"), Menu::new(speed_items)).icon(mi::GAUGE),
         e.item(tx("menu.playback.equalizer"), Cmd::Equalizer),
         e.item(tx("menu.playback.parametric_eq"), Cmd::ParametricEq),
         e.item(tx("menu.playback.crossfeed"), Cmd::Crossfeed)
             .checked(e.crossfeed),
         e.item(tx("menu.playback.dsp_manager"), Cmd::DspManager),
         Item::sep(),
-        Item::sub(tx("menu.playback.output_device"), Menu::new(dev_items)),
+        Item::sub(tx("menu.playback.output_device"), Menu::new(dev_items)).icon(mi::SPEAKER),
         // An ASIO driver has no exclusive mode of its own to choose.
         e.item(tx("menu.playback.exclusive"), Cmd::Exclusive)
             .checked(e.exclusive && !asio)
@@ -355,8 +359,9 @@ fn playback(e: &MenuEnv) -> Menu {
                 e.item(tx("menu.playback.intro_scan"), Cmd::IntroScan)
                     .checked(m.extras.intro_scan),
             ]),
-        ),
-        Item::sub(tx("menu.playback.ab_loop"), ab_menu(e)),
+        )
+        .icon(mi::SEEK),
+        Item::sub(tx("menu.playback.ab_loop"), ab_menu(e)).icon(mi::AB_LOOP),
         // Faz 39: last, so the items above keep their places.
         Item::sep(),
         cd_item(
@@ -608,8 +613,8 @@ pub fn lyrics_context(e: &MenuEnv) -> Menu {
             .enabled(text && lyrics_file(e)),
         Item::cmd(tx("menu.copy"), Cmd::LyricsCopy).enabled(text),
         Item::sep(),
-        Item::sub(tx("menu.lyrics.font_size"), font),
-        Item::sub(tx("menu.lyrics.alignment"), align),
+        Item::sub(tx("menu.lyrics.font_size"), font).icon(mi::TEXT_SIZE),
+        Item::sub(tx("menu.lyrics.alignment"), align).icon(mi::ALIGN_LEFT),
         Item::cmd(tx("menu.lyrics.reload"), Cmd::LyricsReload).enabled(track),
     ])
 }
@@ -626,11 +631,11 @@ fn library(e: &MenuEnv) -> Menu {
         e.item(tx("menu.library.health_center"), Cmd::HealthCenter),
         e.item(tx("menu.library.statistics"), Cmd::ListeningStats),
         e.item(tx("menu.library.organize"), Cmd::OrganizeLibrary),
-        Item::sub(tx("menu.library.smart"), smart_menu(e)),
+        Item::sub(tx("menu.library.smart"), smart_menu(e)).icon(mi::WAND),
         Item::sep(),
-        Item::sub(tx("menu.replaygain.title"), rg_menu(e, sel)),
-        Item::sub(tx("menu.tagging.title"), tagging_menu(e, sel)),
-        Item::sub(tx("menu.lyrics.title"), lyrics_menu(e, sel || playing)),
+        Item::sub(tx("menu.replaygain.title"), rg_menu(e, sel)).icon(mi::RG),
+        Item::sub(tx("menu.tagging.title"), tagging_menu(e, sel)).icon(mi::TAG),
+        Item::sub(tx("menu.lyrics.title"), lyrics_menu(e, sel || playing)).icon(mi::LYRICS),
         // Faz 39: last, so the items above keep their places.
         Item::sep(),
         cd_item(
@@ -659,7 +664,8 @@ fn cd_item(e: &MenuEnv, keys: (&'static str, &'static str), cmd: fn(u8) -> Cmd) 
                     .map(|(i, d)| e.item(&format!("&{d}:"), cmd(i as u8)))
                     .collect(),
             ),
-        ),
+        )
+        .icon_opt(crate::ui::menu::cmd_icon(cmd(0))),
     }
 }
 
@@ -717,15 +723,25 @@ pub fn row_context(e: &MenuEnv) -> Menu {
         Item::sep(),
         e.item(tx("menu.context.show_in_explorer"), Cmd::ShowInExplorer)
             .enabled(sel),
-        Item::sub(tx("menu.context.send_to"), Menu::new(send)).enabled(sel),
-        Item::sub(tx("menu.context.rating"), Menu::new(rating)).enabled(sel),
-        Item::sub(tx("menu.replaygain.title"), rg_menu(e, sel)).enabled(sel),
-        Item::sub(tx("menu.tagging.title"), tagging_menu(e, sel)).enabled(sel),
+        Item::sub(tx("menu.context.send_to"), Menu::new(send))
+            .icon(mi::SEND)
+            .enabled(sel),
+        Item::sub(tx("menu.context.rating"), Menu::new(rating))
+            .icon(mi::STAR)
+            .enabled(sel),
+        Item::sub(tx("menu.replaygain.title"), rg_menu(e, sel))
+            .icon(mi::RG)
+            .enabled(sel),
+        Item::sub(tx("menu.tagging.title"), tagging_menu(e, sel))
+            .icon(mi::TAG)
+            .enabled(sel),
     ];
     // Faz 45: only once presets are defined (the default menu stays as it was).
     if !e.quick_tags.is_empty() {
         items.push(
-            Item::sub(tx("menu.context.quick_tag"), quick_tags_menu(e, sel, false)).enabled(sel),
+            Item::sub(tx("menu.context.quick_tag"), quick_tags_menu(e, sel, false))
+                .icon(mi::TAG)
+                .enabled(sel),
         );
     }
     items.extend([
@@ -733,6 +749,7 @@ pub fn row_context(e: &MenuEnv) -> Menu {
             tx("menu.lyrics.title"),
             lyrics_menu(e, sel && focus_is_lyrics(e)),
         )
+        .icon(mi::LYRICS)
         .enabled(sel),
         e.item(tx("menu.context.convert"), Cmd::Convert)
             .enabled(sel),
@@ -826,7 +843,11 @@ pub fn tree_context(library: bool, quick: &[String]) -> Menu {
             })
             .collect();
         items.push(Item::sep());
-        items.push(Item::sub(tx("menu.context.quick_tag"), Menu::new(presets)).enabled(library));
+        items.push(
+            Item::sub(tx("menu.context.quick_tag"), Menu::new(presets))
+                .icon(mi::TAG)
+                .enabled(library),
+        );
     }
     Menu::new(items)
 }
@@ -887,8 +908,8 @@ pub fn grid_context(
         Item::cmd(tx("menu.context.tree_send_new"), Cmd::GridSendNew).enabled(albums),
         Item::cmd(tx("menu.context.show_in_explorer"), Cmd::GridShowInExplorer).enabled(albums),
         Item::sep(),
-        Item::sub(tx("grid.menu_sort"), Menu::new(sorts)),
-        Item::sub(tx("grid.menu_size"), Menu::new(sizes)),
+        Item::sub(tx("grid.menu_sort"), Menu::new(sorts)).icon(mi::SORT),
+        Item::sub(tx("grid.menu_size"), Menu::new(sizes)).icon(mi::TILE_SIZE),
     ])
 }
 
@@ -925,12 +946,14 @@ pub fn manager_context(e: &MenuEnv, sort: crate::ui::widgets::plman::Sort) -> Me
         Item::cmd(tx("plman.menu_duplicate"), Cmd::DuplicatePlaylist),
         Item::cmd(tx("plman.menu_edit_query"), Cmd::EditAutoplaylist).enabled(auto),
         // The manager's own Delete key (not the rows' Remove binding).
-        Item::cmd(tx("plman.menu_delete"), Cmd::ClosePlaylist).key("Del"),
+        Item::cmd(tx("plman.menu_delete"), Cmd::ClosePlaylist)
+            .key("Del")
+            .icon(mi::TRASH),
         Item::sep(),
         e.item(tx("plman.menu_load"), Cmd::LoadPlaylist),
         e.item(tx("menu.context.save_as"), Cmd::SavePlaylistAs),
         Item::sep(),
-        Item::sub(tx("plman.menu_sort"), Menu::new(sorts)),
+        Item::sub(tx("plman.menu_sort"), Menu::new(sorts)).icon(mi::SORT),
     ])
 }
 
@@ -1062,24 +1085,26 @@ pub fn vis_context(kind: VisKind, o: &VisOptions) -> Menu {
                 })
                 .collect();
             vec![
-                Item::sub(tx("vis.menu_bars"), Menu::new(bars)),
+                Item::sub(tx("vis.menu_bars"), Menu::new(bars)).icon(mi::CHART),
                 Item::cmd(tx("vis.menu_peak_hold"), Cmd::Vis(VisCmd::SpectrumPeaks))
                     .checked(o.spectrum_peaks),
                 Item::sub(
                     tx("vis.menu_range"),
                     range(o.spectrum_range, &RANGE_CHOICES),
-                ),
+                )
+                .icon(mi::RANGE),
             ]
         }
         VisKind::PeakMeter => vec![
             Item::cmd(tx("vis.menu_peak_hold"), Cmd::Vis(VisCmd::MeterPeaks))
                 .checked(o.meter_peaks),
-            Item::sub(tx("vis.menu_range"), range(o.meter_range, &METER_RANGES)),
+            Item::sub(tx("vis.menu_range"), range(o.meter_range, &METER_RANGES)).icon(mi::RANGE),
         ],
         VisKind::Spectrogram => vec![Item::sub(
             tx("vis.menu_range"),
             range(o.spectrogram_range, &RANGE_CHOICES),
-        )],
+        )
+        .icon(mi::RANGE)],
         VisKind::Oscilloscope => {
             let spans = SCOPE_SPANS
                 .iter()
@@ -1094,7 +1119,7 @@ pub fn vis_context(kind: VisKind, o: &VisOptions) -> Menu {
                 Item::cmd(tx("vis.menu_stereo"), Cmd::Vis(VisCmd::ScopeStereo(true)))
                     .checked(o.scope_stereo),
                 Item::sep(),
-                Item::sub(tx("vis.menu_span"), Menu::new(spans)),
+                Item::sub(tx("vis.menu_span"), Menu::new(spans)).icon(mi::TIMER),
             ]
         }
     };
@@ -1116,7 +1141,9 @@ pub fn tray(m: &Model) -> Menu {
         tx("menu.play")
     };
     Menu::new(vec![
-        Item::cmd(play, Cmd::PlayPause).enabled(!idle_empty),
+        Item::cmd(play, Cmd::PlayPause)
+            .icon(if playing { mi::PAUSE } else { mi::PLAY })
+            .enabled(!idle_empty),
         Item::cmd(tx("menu.next"), Cmd::Next).enabled(!idle_empty),
         Item::cmd(tx("menu.previous"), Cmd::Previous).enabled(!idle_empty),
         Item::cmd(tx("menu.stop"), Cmd::Stop).enabled(!stopped),
@@ -1674,6 +1701,23 @@ pub(crate) mod tests {
             }
             if let Action::Submenu(sub) = &item.action {
                 check_unique(sub, lang, &format!("{path} \u{203A} {}", item.label));
+            }
+        }
+    }
+
+    /// Faz 49: every item of the menu bar's menus, the context menus and the
+    /// tray menu has an icon. Menus of values (the column list, the tree's
+    /// views, the panels' bars, ranges and spans) keep the check mark.
+    #[test]
+    fn menu_items_have_icons() {
+        for lang in [Lang::En, Lang::Tr] {
+            for (name, menu) in all_menus(lang) {
+                if name == "header" || name == "tree view" || name.starts_with("vis ") {
+                    continue;
+                }
+                for it in menu.items.iter().filter(|i| !i.is_separator()) {
+                    assert!(it.icon.is_some(), "{lang:?} {name}: {:?}", it.label);
+                }
             }
         }
     }

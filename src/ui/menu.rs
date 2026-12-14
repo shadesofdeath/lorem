@@ -2,10 +2,12 @@
 //! keyboard navigation. Used by the menu bar, context menus and combos.
 
 use crate::app::commands::Cmd;
+use crate::app::model::Order;
 use crate::geom::{px, Rect};
-use crate::sys::d2d::Align;
+use crate::sys::d2d::{Align, Shape};
 use crate::ui::draw::{Ctx, W_REGULAR, W_SEMIBOLD};
 use crate::ui::icons;
+use crate::ui::menu_icons as mi;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum Check {
@@ -31,6 +33,9 @@ pub struct Item {
     pub check: Check,
     /// Default item (Semibold).
     pub default: bool,
+    /// Icon in the check column (Faz 49), framed while the item is checked;
+    /// [`Item::cmd`] takes its command's ([`cmd_icon`]).
+    pub icon: Option<&'static [Shape]>,
 }
 
 impl Item {
@@ -42,6 +47,7 @@ impl Item {
             enabled: true,
             check: Check::None,
             default: false,
+            icon: cmd_icon(cmd),
         }
     }
 
@@ -53,6 +59,7 @@ impl Item {
             enabled: true,
             check: Check::None,
             default: false,
+            icon: None,
         }
     }
 
@@ -64,6 +71,7 @@ impl Item {
             enabled: true,
             check: Check::None,
             default: false,
+            icon: None,
         }
     }
 
@@ -84,6 +92,18 @@ impl Item {
 
     pub fn bold(mut self) -> Item {
         self.default = true;
+        self
+    }
+
+    /// Shows `icon` (submenus, or another icon than the command's).
+    pub fn icon(mut self, icon: &'static [Shape]) -> Item {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Shows `icon`, or none.
+    pub fn icon_opt(mut self, icon: Option<&'static [Shape]>) -> Item {
+        self.icon = icon;
         self
     }
 
@@ -352,9 +372,24 @@ pub fn draw(cx: &Ctx, menu: &Menu, l: &MenuLayout, hot: Option<usize>, mnemonics
         } else {
             t.text
         };
-        if it.check == Check::Checked {
-            let box_r = Rect::new(r.x, r.y, m.text_x, r.h);
-            cx.icon(icons::CHECK, box_r, text_c);
+        let gutter = Rect::new(r.x, r.y, m.text_x, r.h);
+        match it.icon {
+            Some(icon) => {
+                if it.check == Check::Checked {
+                    // Checked with an icon: the icon in a framed box (Faz 49).
+                    let s = px(20, cx.s).min(r.h);
+                    let b = Rect::new(
+                        gutter.x + (gutter.w - s) / 2,
+                        gutter.y + (gutter.h - s) / 2,
+                        s,
+                        s,
+                    );
+                    cx.round_box(b, cx.radius(), t.selection, t.accent);
+                }
+                cx.icon(icon, gutter, text_c);
+            }
+            None if it.check == Check::Checked => cx.icon(icons::CHECK, gutter, text_c),
+            None => {}
         }
         let (text, mn, _) = parse_label(&it.label);
         let weight = if it.default { W_SEMIBOLD } else { W_REGULAR };
@@ -383,6 +418,144 @@ pub fn draw(cx: &Ctx, menu: &Menu, l: &MenuLayout, hot: Option<usize>, mnemonics
             cx.icon(icons::CHEVRON_RIGHT, ar, text_c);
         }
     }
+}
+
+/// The icon of a command's menu item (Faz 49); `None` for the items of value
+/// lists (speeds, devices, durations, playlists, columns, presets…), which
+/// keep the check mark.
+pub fn cmd_icon(cmd: Cmd) -> Option<&'static [Shape]> {
+    use crate::ui::vis::VisCmd;
+    Some(match cmd {
+        Cmd::Open => mi::FOLDER_OPEN,
+        Cmd::AddFiles => mi::FILE_ADD,
+        Cmd::AddFolder => mi::FOLDER_ADD,
+        Cmd::AddLocation => mi::GLOBE,
+        Cmd::NewPlaylist | Cmd::SendToNew => mi::LIST_ADD,
+        Cmd::LoadPlaylist => mi::FILE_LIST,
+        Cmd::SavePlaylist | Cmd::SavePlaylistAs | Cmd::LyricsSaveLrc | Cmd::SaveCover => mi::SAVE,
+        Cmd::Backup => mi::EXPORT,
+        Cmd::Restore => mi::IMPORT,
+        Cmd::Preferences => mi::GEAR,
+        Cmd::Exit => mi::EXIT,
+        Cmd::Undo => mi::UNDO,
+        Cmd::Redo => mi::REDO,
+        Cmd::Cut => mi::CUT,
+        Cmd::Copy | Cmd::LyricsCopy | Cmd::CopyCover | Cmd::DuplicatePlaylist => mi::COPY,
+        Cmd::Paste => mi::PASTE,
+        Cmd::SelectAll => mi::SELECT_ALL,
+        Cmd::InvertSelection => mi::INVERT,
+        Cmd::Remove | Cmd::DeleteCustomColumn(_) => mi::TRASH,
+        Cmd::Crop => mi::CROP,
+        Cmd::RemoveDead => mi::FILE_X,
+        Cmd::RemoveDuplicates => mi::COPY_MINUS,
+        Cmd::SortArtist => mi::PERSON,
+        Cmd::SortAlbum => mi::DISC,
+        Cmd::SortTitle => mi::TEXT,
+        Cmd::SortTrackNumber | Cmd::AutoTrackNumber => mi::HASH,
+        Cmd::SortPath => mi::FOLDER,
+        Cmd::SortRandomize => mi::SHUFFLE,
+        Cmd::SortReverse => mi::SWAP,
+        Cmd::LayoutClassic => mi::LAYOUT_CLASSIC,
+        Cmd::LayoutAdvanced => mi::LAYOUT_ADVANCED,
+        Cmd::LayoutCustom => mi::LAYOUT_CUSTOM,
+        Cmd::CustomizeLayout | Cmd::CustomizeToolbar => mi::SLIDERS,
+        Cmd::ThemeSystem => mi::MONITOR,
+        Cmd::ThemeLight => mi::SUN,
+        Cmd::ThemeDark => mi::MOON,
+        Cmd::Lyrics => mi::LYRICS,
+        Cmd::MiniPlayer => mi::MINI_PLAYER,
+        Cmd::ToolbarVisible => mi::TOOLBAR,
+        Cmd::StatusBar => mi::STATUS_BAR,
+        Cmd::WaveformSeekbar => mi::WAVEFORM,
+        Cmd::AlbumGrid => mi::GRID,
+        Cmd::PlaylistManager => mi::PLAYLISTS,
+        Cmd::AlwaysOnTop => mi::PIN,
+        Cmd::Play
+        | Cmd::PlayFocused
+        | Cmd::TreePlay
+        | Cmd::FilterPlay
+        | Cmd::GridPlay
+        | Cmd::ManagerPlay => mi::PLAY,
+        Cmd::Pause => mi::PAUSE,
+        Cmd::PlayPause => mi::PLAY_PAUSE,
+        Cmd::Stop => mi::STOP,
+        Cmd::Previous => mi::PREVIOUS,
+        Cmd::Next => mi::NEXT,
+        Cmd::Random => mi::DICE,
+        Cmd::SetOrder(o) => match o {
+            Order::Default => mi::ARROW_RIGHT,
+            Order::RepeatPlaylist => mi::REPEAT,
+            Order::RepeatTrack => mi::REPEAT_ONE,
+            Order::Shuffle => mi::SHUFFLE,
+            Order::SmartShuffle => mi::SMART_SHUFFLE,
+        },
+        Cmd::StopAfterCurrent => mi::NOTE,
+        Cmd::StopAfterAlbum => mi::DISC,
+        Cmd::StopAfterQueue | Cmd::AddToQueue => mi::QUEUE,
+        Cmd::StopOnError => mi::WARNING,
+        Cmd::AbSetA => mi::AB_A,
+        Cmd::AbSetB => mi::AB_B,
+        Cmd::AbClear => mi::AB_CLEAR,
+        Cmd::IntroScan => mi::INTRO_SCAN,
+        Cmd::ImportTagStats => mi::IMPORT,
+        Cmd::ExportTagStats | Cmd::ExportExternalTags => mi::EXPORT,
+        Cmd::ClearExternalTags | Cmd::RgRemove => mi::ERASER,
+        Cmd::NextChapter => mi::CHAPTER_NEXT,
+        Cmd::PreviousChapter => mi::CHAPTER_PREV,
+        Cmd::ArtistRadio | Cmd::ArtistRadioSelection => mi::BROADCAST,
+        Cmd::CursorFollowsPlayback => mi::LOCATE,
+        Cmd::Equalizer => mi::EQUALIZER,
+        Cmd::ParametricEq => mi::PEQ,
+        Cmd::Crossfeed => mi::HEADPHONES,
+        Cmd::DspManager => mi::CHAIN,
+        Cmd::Exclusive => mi::LOCK,
+        Cmd::SeekBack => mi::REWIND,
+        Cmd::SeekForward => mi::FAST_FORWARD,
+        Cmd::LibrarySearch | Cmd::LyricsSearch => mi::SEARCH,
+        Cmd::RadioBrowser => mi::RADIO,
+        Cmd::Rescan | Cmd::LyricsReload => mi::REFRESH,
+        Cmd::ConfigureFolders => mi::FOLDER_LIST,
+        Cmd::HealthCenter => mi::HEALTH,
+        Cmd::OrganizeLibrary | Cmd::Organize => mi::FOLDER_MOVE,
+        Cmd::ListeningStats => mi::CHART,
+        Cmd::PlayCd(_) => mi::DISC,
+        Cmd::RipCd(_) => mi::DISC_RIP,
+        Cmd::RgScanTracks => mi::NOTE,
+        Cmd::RgScanAlbums => mi::DISC,
+        Cmd::FormatFromFileName => mi::FILE_TEXT,
+        Cmd::BulkTagEditor => mi::TAGS,
+        // The "no presets yet" line has no command behind it.
+        Cmd::QuickTag(u8::MAX) => return None,
+        Cmd::QuickTag(_) | Cmd::TreeQuickTag(_) => mi::TAG,
+        Cmd::EditQuickTags | Cmd::LyricsEdit | Cmd::EditCustomColumn(_) | Cmd::EditAutoplaylist => {
+            mi::PENCIL
+        }
+        Cmd::AnalyzeBpmKey => mi::METRONOME,
+        Cmd::LyricsEmbed | Cmd::EmbedCover => mi::IMPORT,
+        Cmd::LyricsOffsetUp => mi::ARROW_UP,
+        Cmd::LyricsOffsetDown => mi::ARROW_DOWN,
+        Cmd::LyricsOffsetReset | Cmd::ResetColumns => mi::RESET,
+        Cmd::LyricsAlign(0) => mi::ALIGN_LEFT,
+        Cmd::LyricsAlign(_) => mi::ALIGN_CENTER,
+        Cmd::Vis(VisCmd::SpectrumPeaks | VisCmd::MeterPeaks) => mi::PEAK,
+        Cmd::CheckUpdates => mi::DOWNLOAD,
+        Cmd::About => mi::INFO,
+        Cmd::UpdatePage => mi::GLOBE,
+        Cmd::ShowInExplorer | Cmd::GridShowInExplorer => mi::FOLDER,
+        Cmd::TreeSendCurrent | Cmd::FilterSendCurrent => mi::SEND,
+        Cmd::TreeAddCurrent | Cmd::FilterAddCurrent | Cmd::GridAddCurrent => mi::PLUS,
+        Cmd::TreeSendNew | Cmd::FilterSendNew | Cmd::GridSendNew => mi::LIST_ADD,
+        Cmd::Properties => mi::PROPERTIES,
+        Cmd::Convert => mi::CONVERT,
+        Cmd::RenamePlaylist => mi::RENAME,
+        Cmd::ClosePlaylist => mi::CLOSE,
+        Cmd::NewAutoplaylist => mi::WAND,
+        Cmd::NewCustomColumn | Cmd::FilterAddList => mi::COLUMN_ADD,
+        Cmd::FilterRemoveList => mi::COLUMN_REMOVE,
+        Cmd::ShowWindow => mi::WINDOW,
+        Cmd::CustomCommand(..) => mi::TERMINAL,
+        _ => return None,
+    })
 }
 
 impl MenuLayout {
@@ -930,5 +1103,61 @@ mod tests {
             &measure6,
         );
         assert_eq!(below.levels[0].layout.rect.bottom(), 280);
+    }
+
+    /// Faz 49: every menu icon stays inside the 16×16 design box, strokes
+    /// included.
+    #[test]
+    fn menu_icons_fit_their_box() {
+        use crate::sys::d2d::PathCmd;
+        for (name, shapes) in mi::ALL {
+            assert!(!shapes.is_empty(), "{name}");
+            for s in shapes {
+                let (pts, pad): (Vec<(f32, f32)>, f32) = match *s {
+                    Shape::Line { cmds, stroke } | Shape::Path { cmds, stroke } => (
+                        cmds.iter()
+                            .flat_map(|c| match *c {
+                                PathCmd::Move(x, y) | PathCmd::Line(x, y) => vec![(x, y)],
+                                PathCmd::Cubic(ax, ay, bx, by, x, y) => {
+                                    vec![(ax, ay), (bx, by), (x, y)]
+                                }
+                                PathCmd::Close => vec![],
+                            })
+                            .collect(),
+                        stroke / 2.0,
+                    ),
+                    Shape::Circle { cx, cy, r, stroke } => {
+                        (vec![(cx - r, cy - r), (cx + r, cy + r)], stroke / 2.0)
+                    }
+                    Shape::Rect { x, y, w, h } => (vec![(x, y), (x + w, y + h)], 0.0),
+                    Shape::RectOutline { x, y, w, h, stroke } => {
+                        (vec![(x, y), (x + w, y + h)], stroke / 2.0)
+                    }
+                };
+                for (x, y) in pts {
+                    let inside = |v: f32| v - pad >= -0.01 && v + pad <= 16.01;
+                    assert!(inside(x) && inside(y), "{name}: ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    /// Faz 49: commands carry their icon, separators and submenus none until
+    /// given one; value items (speeds, devices…) have none.
+    #[test]
+    fn items_take_their_commands_icon() {
+        assert_eq!(Item::cmd("&Open…", Cmd::Open).icon, Some(mi::FOLDER_OPEN));
+        assert_eq!(Item::cmd("1.25×", Cmd::Speed(125)).icon, None);
+        assert_eq!(Item::cmd("Speakers", Cmd::OutputDevice(0)).icon, None);
+        assert_eq!(Item::cmd("—", Cmd::QuickTag(u8::MAX)).icon, None);
+        assert_eq!(Item::cmd("Calm", Cmd::QuickTag(0)).icon, Some(mi::TAG));
+        assert_eq!(Item::sep().icon, None);
+        let sub = Item::sub("&Order", Menu::default());
+        assert_eq!(sub.icon, None);
+        assert_eq!(sub.icon(mi::REPEAT).icon, Some(mi::REPEAT));
+        assert_eq!(
+            Item::cmd("&Play", Cmd::PlayPause).icon(mi::PAUSE).icon,
+            Some(mi::PAUSE)
+        );
     }
 }

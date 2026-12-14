@@ -15,6 +15,7 @@ pub mod layout_b;
 pub mod layout_c;
 pub mod lyrics;
 pub mod menu;
+pub mod menu_icons;
 pub mod paint;
 pub mod snapshot;
 pub mod state;

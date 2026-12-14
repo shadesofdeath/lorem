@@ -408,6 +408,13 @@ pub enum Shape {
         h: f32,
         stroke: f32,
     },
+    /// Line art (the menu icons, Faz 49): the path stroked `stroke` wide with
+    /// round caps and joins; figures ended by `Close` stay closed, the others
+    /// open.
+    Line {
+        cmds: &'static [PathCmd],
+        stroke: f32,
+    },
 }
 
 /// A drawing call recorded by a banded window target (window pixels), replayed once
@@ -720,6 +727,13 @@ impl<'a> Canvas<'a> {
                             }
                         }
                     }
+                    Shape::Line { cmds, stroke } => {
+                        if let Ok(geo) = build_path(&self.gfx.d2d, cmds, false) {
+                            let style = round_line(&self.gfx.d2d);
+                            self.rt
+                                .DrawGeometry(&geo, self.brush, stroke, style.as_ref());
+                        }
+                    }
                 }
             }
             self.rt.SetTransform(&identity);
@@ -977,7 +991,7 @@ fn shapes_bounds(shapes: &[Shape], x: f32, y: f32, scale: f32) -> Rect {
             Shape::Rect { x, y, w, h } => add(x, y, x + w, y + h, 0.0),
             Shape::RectOutline { x, y, w, h, stroke } => add(x, y, x + w, y + h, stroke),
             Shape::Circle { cx, cy, r, stroke } => add(cx - r, cy - r, cx + r, cy + r, stroke),
-            Shape::Path { cmds, stroke } => {
+            Shape::Path { cmds, stroke } | Shape::Line { cmds, stroke } => {
                 // A cubic segment stays inside its control points' box.
                 let pad = 5.0 * stroke;
                 for c in cmds {
@@ -1031,6 +1045,21 @@ fn round_stroke(f: &ID2D1Factory) -> Option<ID2D1StrokeStyle> {
         endCap: D2D1_CAP_STYLE_FLAT,
         dashCap: D2D1_CAP_STYLE_FLAT,
         lineJoin: D2D1_LINE_JOIN_MITER,
+        miterLimit: 10.0,
+        dashStyle: D2D1_DASH_STYLE_SOLID,
+        dashOffset: 0.0,
+    };
+    // SAFETY: valid property struct.
+    unsafe { f.CreateStrokeStyle(&props, None).ok() }
+}
+
+/// Round caps and joins ([`Shape::Line`]).
+fn round_line(f: &ID2D1Factory) -> Option<ID2D1StrokeStyle> {
+    let props = D2D1_STROKE_STYLE_PROPERTIES {
+        startCap: D2D1_CAP_STYLE_ROUND,
+        endCap: D2D1_CAP_STYLE_ROUND,
+        dashCap: D2D1_CAP_STYLE_ROUND,
+        lineJoin: D2D1_LINE_JOIN_ROUND,
         miterLimit: 10.0,
         dashStyle: D2D1_DASH_STYLE_SOLID,
         dashOffset: 0.0,
