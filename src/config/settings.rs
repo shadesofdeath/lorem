@@ -65,6 +65,15 @@ pub mod limits {
     pub const CONVOLVER_GAIN_DB: (f32, f32) = (convolver::MIN_GAIN_DB, convolver::MAX_GAIN_DB);
     /// `dsp.convolver_mix` (percent wet).
     pub const CONVOLVER_MIX: (u32, u32) = (0, 100);
+    /// `cd.read_offset` (Faz 39), samples.
+    pub const CD_OFFSET: (f64, f64) = (
+        -(crate::cd::access::MAX_OFFSET as f64),
+        crate::cd::access::MAX_OFFSET as f64,
+    );
+    /// `cd.passes`: reads per sector in secure mode.
+    pub const CD_PASSES: (u32, u32) = (2, 8);
+    /// `cd.max_rereads`.
+    pub const CD_REREADS: (u32, u32) = (0, 50);
 }
 
 /// Declares a closed set of string values: the enum plus `ALL`, `KEYS`,
@@ -292,6 +301,8 @@ pub struct Settings {
     pub library: LibrarySettings,
     pub lyrics: LyricsSettings,
     pub art: ArtSettings,
+    /// `[cd]` (Faz 39): audio CD playback and ripping.
+    pub cd: CdSettings,
     pub lastfm: LastFmSettings,
     pub listenbrainz: ListenBrainzSettings,
     pub discord: DiscordSettings,
@@ -846,6 +857,73 @@ impl Default for ArtSettings {
     }
 }
 
+/// `[cd]` (Faz 39, beyond README): reading and ripping audio CDs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CdSettings {
+    /// Read offset correction in samples ([`limits::CD_OFFSET`]) for drives
+    /// without a `drive_offsets` entry.
+    pub read_offset: i32,
+    /// Per drive: `"<vendor and product>=<offset>"` or `"E:=<offset>"`.
+    pub drive_offsets: Vec<String>,
+    /// Secure mode: every sector read `passes` times and compared.
+    pub secure: bool,
+    /// Reads per sector in secure mode ([`limits::CD_PASSES`]).
+    pub passes: u32,
+    /// Further reads of a sector whose copies disagree ([`limits::CD_REREADS`]).
+    pub max_rereads: u32,
+    /// Ask the drive for C2 error pointers.
+    pub c2: bool,
+    /// Output format: a converter format key (`flac`, `wav`, `alac`, …).
+    pub format: String,
+    /// The format's quality (a converter value; another one is the format's
+    /// default).
+    pub quality: u32,
+    /// File names: a title format, `\` between folders.
+    pub naming: String,
+    /// Destination folder; empty: the first library folder, else Music.
+    pub folder: String,
+    /// Write a rip log next to the files.
+    pub write_log: bool,
+    /// Check the rips against AccurateRip.
+    pub accuraterip: bool,
+    /// Look discs up on MusicBrainz by disc ID.
+    pub musicbrainz: bool,
+}
+
+impl Default for CdSettings {
+    fn default() -> CdSettings {
+        CdSettings {
+            read_offset: 0,
+            drive_offsets: Vec::new(),
+            secure: true,
+            passes: 2,
+            max_rereads: 10,
+            c2: false,
+            format: "flac".to_owned(),
+            quality: 5,
+            naming: crate::library::naming::DEFAULT_TEMPLATE.to_owned(),
+            folder: String::new(),
+            write_log: true,
+            accuraterip: true,
+            musicbrainz: true,
+        }
+    }
+}
+
+impl CdSettings {
+    /// The output format (FLAC when the key is unknown).
+    pub fn codec(&self) -> crate::transcode::convert::Codec {
+        crate::transcode::convert::Codec::parse(&self.format)
+            .unwrap_or(crate::transcode::convert::Codec::Flac)
+    }
+
+    /// The read offsets for [`crate::cd::access::CdAccess::set_offsets`].
+    pub fn offsets(&self) -> crate::cd::access::Offsets {
+        crate::cd::access::Offsets::from_settings(self.read_offset, &self.drive_offsets)
+    }
+}
+
 /// `[lastfm]` (README §16)
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1207,6 +1285,24 @@ impl Settings {
             }
             ok
         });
+        // Faz 39: a known output format, drive offsets that parse.
+        if crate::transcode::convert::Codec::parse(&settings.cd.format).is_none() {
+            warnings.push(Warning::new(
+                "config_load.value_ignored",
+                &[("setting", &"cd.format")],
+            ));
+            settings.cd.format = CdSettings::default().format;
+        }
+        settings.cd.drive_offsets.retain(|entry| {
+            let ok = crate::cd::access::parse_entry(entry).is_some();
+            if !ok {
+                warnings.push(Warning::new(
+                    "config_load.bad_drive_offset",
+                    &[("entry", entry)],
+                ));
+            }
+            ok
+        });
         // Faz 34: `asio:` needs a driver name.
         if settings.output.asio_like() && settings.output.asio_driver().is_none() {
             warnings.push(Warning::new(
@@ -1243,7 +1339,7 @@ const fn int_range(r: (u32, u32)) -> (f64, f64) {
 
 /// The clamped numeric keys (`dsp.eq_bands_db` and `dsp.peq_bands` have their own
 /// passes).
-const RANGES: [Rule; 15] = [
+const RANGES: [Rule; 18] = [
     ("playback", "volume_db", float_range(limits::VOLUME_DB)),
     (
         "playback",
@@ -1283,6 +1379,9 @@ const RANGES: [Rule; 15] = [
     ),
     ("dsp", "convolver_mix", int_range(limits::CONVOLVER_MIX)),
     ("art", "cache_mb", int_range((0, u32::MAX))),
+    ("cd", "read_offset", limits::CD_OFFSET),
+    ("cd", "passes", int_range(limits::CD_PASSES)),
+    ("cd", "max_rereads", int_range(limits::CD_REREADS)),
 ];
 
 /// Clamps a numeric `section.key` into its range, keeping the TOML type of
@@ -1785,7 +1884,7 @@ client_id = ""
 # "Ctrl+O" = "file.open"  … bütün komut kimlikleri; global = ["Ctrl+Alt+P:playback.playpause"]
 "##;
 
-    const SECTIONS: [&str; 13] = [
+    const SECTIONS: [&str; 14] = [
         "general",
         "display",
         "playback",
@@ -1794,6 +1893,7 @@ client_id = ""
         "library",
         "lyrics",
         "art",
+        "cd",
         "lastfm",
         "listenbrainz",
         "discord",
@@ -1832,9 +1932,26 @@ client_id = ""
         assert_eq!(r.needs_write, !BEYOND_README.is_empty());
     }
 
-    /// Keys added after README §17.1 by the user-requested phases (Faz 19–36):
+    /// Keys added after README §17.1 by the user-requested phases (Faz 19–39):
     /// (the README line they follow, the line).
-    const BEYOND_README: [(&str, &str); 26] = [
+    const BEYOND_README: [(&str, &str); 39] = [
+        // Faz 39: audio CDs.
+        ("cache_mb = 200\n", "\n[cd]\nread_offset = 0\n"),
+        ("read_offset = 0\n", "drive_offsets = []\n"),
+        ("drive_offsets = []\n", "secure = true\n"),
+        ("secure = true\n", "passes = 2\n"),
+        ("passes = 2\n", "max_rereads = 10\n"),
+        ("max_rereads = 10\n", "c2 = false\n"),
+        ("c2 = false\n", "format = \"flac\"\n"),
+        ("format = \"flac\"\n", "quality = 5\n"),
+        (
+            "quality = 5\n",
+            "naming = '%album artist%\\%album%\\[{tracknumber:pad(2)} ]%title%'\n",
+        ),
+        ("]%title%'\n", "folder = \"\"\n"),
+        ("]%title%'\nfolder = \"\"\n", "write_log = true\n"),
+        ("write_log = true\n", "accuraterip = true\n"),
+        ("accuraterip = true\n", "musicbrainz = true\n"),
         // Faz 36: the window title, status bar, tray and mini player formats.
         (
             "year_album | folder\n",
@@ -2399,6 +2516,21 @@ client_id = ""
                 online: false,
                 cache_mb: 0,
             },
+            cd: CdSettings {
+                read_offset: -30,
+                drive_offsets: vec!["PLEXTOR DVDR PX-716A=+30".into(), "E:=+6".into()],
+                secure: false,
+                passes: 3,
+                max_rereads: 20,
+                c2: true,
+                format: "wavpack".into(),
+                quality: 2,
+                naming: r"%artist%\%title%".into(),
+                folder: r"D:\Rips".into(),
+                write_log: false,
+                accuraterip: false,
+                musicbrainz: false,
+            },
             lastfm: LastFmSettings {
                 enabled: true,
                 api_key: "key".to_owned(),
@@ -2674,6 +2806,33 @@ program = "b.exe"
         assert!(texts(&r)[0].starts_with("config.toml could not be read"));
         assert!(!r.needs_write);
         assert!(path.is_dir() && !dir.path("config.toml.bak").exists());
+    }
+
+    /// Faz 39: `[cd]` numbers are clamped, an unknown format and drive offsets
+    /// that do not parse are dropped, each with a warning.
+    #[test]
+    fn cd_settings_are_checked() {
+        let r = from_text(
+            "[cd]\nread_offset = 4000\npasses = 1\nmax_rereads = 99\nformat = 'mp4'\n\
+             drive_offsets = ['PLEXTOR PX-716A=+30', 'nonsense', 'E:=+6']\n",
+        );
+        let cd = &r.settings.cd;
+        assert_eq!((cd.read_offset, cd.passes, cd.max_rereads), (3000, 2, 50));
+        assert_eq!(cd.format, "flac");
+        assert_eq!(cd.drive_offsets, ["PLEXTOR PX-716A=+30", "E:=+6"]);
+        for key in ["cd.read_offset", "cd.passes", "cd.max_rereads"] {
+            assert!(
+                has_warning(&r, key, " clamped to "),
+                "{key}: {:?}",
+                r.warnings
+            );
+        }
+        assert!(has_warning(&r, "cd.format", "invalid value ignored"));
+        assert!(has_warning(&r, "cd.drive_offsets", "\"nonsense\""));
+        assert_eq!(r.warnings.len(), 5, "{:?}", r.warnings);
+        assert_eq!(cd.offsets().for_drive('D', "plextor  px-716a"), 30);
+        assert_eq!(cd.offsets().for_drive('E', "Other"), 6);
+        assert_eq!(cd.offsets().for_drive('F', "Other"), 3000);
     }
 
     #[test]

@@ -222,6 +222,9 @@ pub enum Event {
         dpi: u32,
     },
     SettingChange(String),
+    /// A disc was inserted or removed, or a drive came or went
+    /// (`WM_DEVICECHANGE` for volumes, Faz 39).
+    VolumeChange(crate::sys::cdrom::VolumeChange),
     ThemeChanged,
     Close,
     Destroy,
@@ -1571,6 +1574,9 @@ fn translate(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<Event> {
                 String::new()
             };
             Event::SettingChange(s)
+        }
+        crate::sys::cdrom::WM_DEVICECHANGE => {
+            Event::VolumeChange(crate::sys::cdrom::volume_change(wp.0, lp.0)?)
         }
         WM_THEMECHANGED => Event::ThemeChanged,
         WM_CLOSE => Event::Close,

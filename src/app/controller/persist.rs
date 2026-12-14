@@ -190,7 +190,8 @@ impl Controller {
                         .iter()
                         .map(|e| {
                             let t = store::stub_track(e);
-                            if seen.insert(t.path.to_lowercase()) && !t.is_stream() {
+                            if seen.insert(t.path.to_lowercase()) && !t.is_stream() && !t.is_cdda()
+                            {
                                 refresh.push(t.path.clone());
                             }
                             match self.m.store.find(&t.path, t.subsong) {

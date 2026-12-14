@@ -11,6 +11,7 @@ pub mod app;
 pub mod art;
 pub mod audio;
 pub mod build_info;
+pub mod cd;
 pub mod config;
 pub mod geom;
 pub mod health;

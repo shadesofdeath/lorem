@@ -69,6 +69,9 @@ pub enum Reapply {
     ArtOnline,
     /// `art.cache_mb`: the disk cache keeps to the new size.
     ArtCache,
+    /// `[cd]` (Faz 39): the drives' read offsets; the other keys are read
+    /// when a disc is played or ripped.
+    Cd,
     /// `[lastfm]` / `[listenbrainz]`: the scrobbler and the Integrations page.
     Scrobbler,
     /// `[discord]`: Rich Presence.
@@ -137,6 +140,7 @@ pub fn reapply(old: &Settings, new: &Settings) -> Vec<Reapply> {
         (old.lyrics != new.lyrics, Reapply::Lyrics),
         (old.art.online != new.art.online, Reapply::ArtOnline),
         (old.art.cache_mb != new.art.cache_mb, Reapply::ArtCache),
+        (old.cd != new.cd, Reapply::Cd),
         (
             old.lastfm != new.lastfm || old.listenbrainz != new.listenbrainz,
             Reapply::Scrobbler,
@@ -534,6 +538,39 @@ mod tests {
             "art.cache_mb",
             |s| s.art.cache_mb = 50,
             &[Reapply::ArtCache],
+        ),
+        ("cd.read_offset", |s| s.cd.read_offset = 6, &[Reapply::Cd]),
+        (
+            "cd.drive_offsets",
+            |s| s.cd.drive_offsets = vec!["E:=+48".into()],
+            &[Reapply::Cd],
+        ),
+        ("cd.secure", |s| s.cd.secure = false, &[Reapply::Cd]),
+        ("cd.passes", |s| s.cd.passes = 3, &[Reapply::Cd]),
+        ("cd.max_rereads", |s| s.cd.max_rereads = 2, &[Reapply::Cd]),
+        ("cd.c2", |s| s.cd.c2 = true, &[Reapply::Cd]),
+        ("cd.format", |s| s.cd.format = "wav".into(), &[Reapply::Cd]),
+        ("cd.quality", |s| s.cd.quality = 8, &[Reapply::Cd]),
+        (
+            "cd.naming",
+            |s| s.cd.naming = "%title%".into(),
+            &[Reapply::Cd],
+        ),
+        (
+            "cd.folder",
+            |s| s.cd.folder = r"D:\Rips".into(),
+            &[Reapply::Cd],
+        ),
+        ("cd.write_log", |s| s.cd.write_log = false, &[Reapply::Cd]),
+        (
+            "cd.accuraterip",
+            |s| s.cd.accuraterip = false,
+            &[Reapply::Cd],
+        ),
+        (
+            "cd.musicbrainz",
+            |s| s.cd.musicbrainz = false,
+            &[Reapply::Cd],
         ),
         (
             "lastfm.enabled",

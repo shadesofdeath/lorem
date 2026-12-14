@@ -150,6 +150,9 @@ pub struct UiState {
     pub filter: super::widgets::facets::FilterPanel,
     /// The visualization panels of the custom layout (Faz 32).
     pub vis: crate::ui::vis::VisState,
+    /// The CD drives' letters (Faz 39): Playback › Play audio CD and Library ›
+    /// Rip audio CD….
+    pub cd_drives: Vec<char>,
 }
 
 /// Cover thumbnails kept for layout B group headers.
@@ -208,6 +211,7 @@ impl UiState {
             lyrics: crate::ui::lyrics::LyricsPanel::default(),
             filter: Default::default(),
             vis: crate::ui::vis::VisState::default(),
+            cd_drives: Vec::new(),
         }
     }
 

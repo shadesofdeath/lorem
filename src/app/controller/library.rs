@@ -304,7 +304,8 @@ impl Controller {
                 key: n.info.key(),
                 started: now_unix(),
                 duration_ms: n.duration_ms,
-                stream: n.info.is_stream(),
+                // Audio CD tracks are not library files: no history either.
+                stream: n.info.is_stream() || n.info.is_cdda(),
             };
             self.end_listen(if finished {
                 Ending::Finished
@@ -321,7 +322,7 @@ impl Controller {
             self.listen.listened += step;
         }
         self.listen.last_pos = pos;
-        if self.listen.counted || n.info.is_stream() {
+        if self.listen.counted || n.info.is_stream() || n.info.is_cdda() {
             return;
         }
         let need = if n.duration_ms > 0 {

@@ -1,9 +1,10 @@
 //! Hashes through Windows CNG (BCrypt): MD5 for Last.fm request signatures (§16) and,
-//! incrementally ([`Md5`]), for checksums of whole audio streams (FLAC STREAMINFO).
+//! incrementally ([`Md5`]), for checksums of whole audio streams (FLAC STREAMINFO);
+//! SHA-1 for MusicBrainz disc IDs (Faz 39).
 
 use windows::Win32::Security::Cryptography::{
     BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash, BCryptHash, BCryptHashData,
-    BCRYPT_HASH_HANDLE, BCRYPT_MD5_ALG_HANDLE,
+    BCRYPT_HASH_HANDLE, BCRYPT_MD5_ALG_HANDLE, BCRYPT_SHA1_ALG_HANDLE,
 };
 
 use super::{SysError, SysResult};
@@ -17,6 +18,18 @@ pub fn md5(data: &[u8]) -> SysResult<[u8; 16]> {
     let status = unsafe { BCryptHash(BCRYPT_MD5_ALG_HANDLE, None, data, &mut out) };
     if status.is_err() {
         return Err(SysError::new(status.0, "MD5 hash failed"));
+    }
+    Ok(out)
+}
+
+/// SHA-1 digest of `data` (FIPS 180-4), through the SHA-1 pseudo-handle of BCrypt.
+pub fn sha1(data: &[u8]) -> SysResult<[u8; 20]> {
+    let mut out = [0u8; 20];
+    // SAFETY: the pseudo-handle needs no setup; `data` is only read and `out` is
+    // exactly the 20-byte digest size of SHA-1. Both slices outlive the call.
+    let status = unsafe { BCryptHash(BCRYPT_SHA1_ALG_HANDLE, None, data, &mut out) };
+    if status.is_err() {
+        return Err(SysError::new(status.0, "SHA-1 hash failed"));
     }
     Ok(out)
 }
@@ -92,6 +105,19 @@ impl Drop for Md5 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sha1_matches_the_fips_examples() {
+        let hex = |d: [u8; 20]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(
+            hex(sha1(b"abc").unwrap()),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+        assert_eq!(
+            hex(sha1(b"").unwrap()),
+            "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+        );
+    }
 
     #[test]
     fn incremental_digest_matches_the_one_shot_digest() {

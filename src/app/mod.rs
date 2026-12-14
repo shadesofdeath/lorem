@@ -33,6 +33,7 @@ pub mod presence;
 pub mod radio;
 pub mod reapply;
 pub mod rgscan;
+pub mod ripper;
 pub mod saver;
 pub mod scrobbler;
 pub mod shell_media;

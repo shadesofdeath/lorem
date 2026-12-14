@@ -7,6 +7,7 @@
 pub mod alloc;
 pub mod ape;
 pub mod asio;
+pub mod cdrom;
 pub mod clipboard;
 pub mod com;
 pub mod d2d;

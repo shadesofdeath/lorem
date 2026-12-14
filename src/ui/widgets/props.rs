@@ -94,13 +94,21 @@ pub fn rows(tracks: &[&TrackInfo]) -> Vec<PropRow> {
         out.push(PropRow::Field(name, same_or_multiple(tracks, f)));
     }
     out.push(PropRow::Group(t!("props.location")));
+    // An audio CD track (Faz 39) is a drive and a track number, not a file.
+    let cd = |t: &TrackInfo| crate::cd::uri::parse(&t.path).filter(|_| t.is_cdda());
     out.push(PropRow::Field(
         t!("props.file_name"),
-        same_or_multiple(tracks, |t| t.file_name().to_string()),
+        same_or_multiple(tracks, |t| match cd(t) {
+            Some(u) => format!("cdda://{}:/{}", u.drive, u.track),
+            None => t.file_name().to_string(),
+        }),
     ));
     out.push(PropRow::Field(
         t!("props.folder"),
-        same_or_multiple(tracks, |t| t.folder().to_string()),
+        same_or_multiple(tracks, |t| match cd(t) {
+            Some(u) => format!("{}:", u.drive),
+            None => t.folder().to_string(),
+        }),
     ));
     let size: u64 = tracks.iter().map(|t| t.size).sum();
     let count_suffix = if multi {

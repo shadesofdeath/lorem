@@ -114,6 +114,11 @@ pub enum Cmd {
     OrganizeLibrary,
     /// Library › Listening statistics… (Faz 29).
     ListeningStats,
+    /// Playback › Play audio CD (Faz 39): the disc in drive n of the CD drive
+    /// list.
+    PlayCd(u8),
+    /// Library › Rip audio CD… (Faz 39): the disc in drive n.
+    RipCd(u8),
     RgScanTracks,
     RgScanAlbums,
     RgRemove,
@@ -295,6 +300,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::Previous, "playback.previous"),
     (Cmd::Next, "playback.next"),
     (Cmd::Random, "playback.random"),
+    (Cmd::PlayCd(0), "playback.play_cd"),
     (Cmd::SetOrder(Order::Default), "playback.order_default"),
     (
         Cmd::SetOrder(Order::RepeatPlaylist),
@@ -350,6 +356,7 @@ pub const BINDABLE: &[(Cmd, &str)] = &[
     (Cmd::HealthCenter, "library.health_center"),
     (Cmd::OrganizeLibrary, "library.organize"),
     (Cmd::ListeningStats, "library.statistics"),
+    (Cmd::RipCd(0), "library.rip_cd"),
     (Cmd::RgScanTracks, "library.rg_scan_tracks"),
     (Cmd::RgScanAlbums, "library.rg_scan_albums"),
     (Cmd::RgRemove, "library.rg_remove"),

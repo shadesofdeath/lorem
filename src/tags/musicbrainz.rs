@@ -529,6 +529,104 @@ pub fn fetch_release(http: &dyn Http, mbid: &str) -> Result<Release, MbError> {
 /// recording's.
 pub fn parse_release(json: &str) -> Result<Release, MbError> {
     let raw: RawRelease = serde_json::from_str(json).map_err(parse_error)?;
+    release_from_raw(raw)
+}
+
+/// Includes of a disc ID lookup (Faz 39): the tracks with their artists and
+/// ISRCs, labels and release groups.
+pub const DISC_INC: &str = "recordings+artist-credits+labels+release-groups+isrcs";
+
+/// Disc ID lookup URL (Faz 39):
+/// `…/ws/2/discid/<id>?toc=<toc>&cdstubs=no&inc=<DISC_INC>&fmt=json`. With a
+/// `toc` (`first last leadout offset…`), MusicBrainz also answers an unknown
+/// disc ID with the releases whose TOC is close.
+pub fn discid_url(disc_id: &str, toc: &str) -> String {
+    let mut params = Vec::new();
+    if !toc.trim().is_empty() {
+        params.push(("toc", toc.trim()));
+    }
+    params.push(("cdstubs", "no"));
+    format!(
+        "{API_ROOT}/discid/{}?{}&inc={DISC_INC}&fmt=json",
+        url::encode(disc_id.trim()),
+        url::query(&params)
+    )
+}
+
+/// A release found by disc ID and the index (into [`Release::media`]) of the
+/// medium that is the disc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscRelease {
+    pub release: Release,
+    pub medium: usize,
+}
+
+/// Looks a disc up by its MusicBrainz disc ID (and TOC, see [`discid_url`]):
+/// the releases with the disc, best first ([`parse_disc`]). A 404 (unknown
+/// disc) is no releases.
+pub fn lookup_disc(
+    http: &dyn Http,
+    disc_id: &str,
+    toc: &str,
+    audio_tracks: usize,
+) -> Result<Vec<DiscRelease>, MbError> {
+    match get_json(http, &discid_url(disc_id, toc)) {
+        Ok(json) => parse_disc(&json, disc_id, audio_tracks),
+        Err(MbError::NotFound) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Parses a disc ID lookup response. The disc's medium is the one that lists
+/// `disc_id`, else a CD with `audio_tracks` tracks, else any medium with that
+/// many tracks, else the first. Releases whose medium lists the disc ID come
+/// first; the order is otherwise MusicBrainz's.
+pub fn parse_disc(
+    json: &str,
+    disc_id: &str,
+    audio_tracks: usize,
+) -> Result<Vec<DiscRelease>, MbError> {
+    let raw: RawDiscResponse = serde_json::from_str(json).map_err(parse_error)?;
+    let mut out: Vec<(bool, DiscRelease)> = Vec::new();
+    for r in raw.releases {
+        let positions: Vec<(u32, bool, bool, usize)> = r
+            .media
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let tracks = if m.tracks.is_empty() {
+                    m.track_count as usize
+                } else {
+                    m.tracks.len()
+                };
+                (
+                    position_or(m.position, i),
+                    m.discs.iter().any(|d| d.id.trim() == disc_id.trim()),
+                    m.format.to_ascii_uppercase().contains("CD"),
+                    tracks,
+                )
+            })
+            .collect();
+        let exact = positions.iter().find(|p| p.1);
+        let pick = exact
+            .or_else(|| positions.iter().find(|p| p.2 && p.3 == audio_tracks))
+            .or_else(|| positions.iter().find(|p| p.3 == audio_tracks))
+            .or(positions.first())
+            .map(|p| p.0);
+        let Ok(release) = release_from_raw(r) else {
+            continue;
+        };
+        let medium = pick
+            .and_then(|pos| release.media.iter().position(|m| m.position == pos))
+            .unwrap_or(0);
+        out.push((exact.is_some(), DiscRelease { release, medium }));
+    }
+    out.sort_by_key(|(exact, _)| !*exact);
+    Ok(out.into_iter().map(|(_, d)| d).collect())
+}
+
+/// A release from its JSON (the release needs a valid MBID).
+fn release_from_raw(raw: RawRelease) -> Result<Release, MbError> {
     let id = raw.id.trim().to_ascii_lowercase();
     if !is_mbid(&id) {
         return Err(MbError::Parse("release without a valid id".into()));
@@ -773,9 +871,25 @@ struct RawLabel {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
+struct RawDiscResponse {
+    #[serde(deserialize_with = "de_list")]
+    releases: Vec<RawRelease>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawDisc {
+    #[serde(deserialize_with = "de_string")]
+    id: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct RawMedium {
     #[serde(deserialize_with = "de_u32")]
     position: u32,
+    #[serde(deserialize_with = "de_list")]
+    discs: Vec<RawDisc>,
     #[serde(deserialize_with = "de_string")]
     title: String,
     #[serde(deserialize_with = "de_string")]

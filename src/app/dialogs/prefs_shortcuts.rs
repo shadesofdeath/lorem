@@ -163,6 +163,10 @@ const NAMES: &[(&str, &[&str])] = &[
     ("playback.next", &[PLAYBACK, "menu.next"]),
     ("playback.random", &[PLAYBACK, "menu.playback.random"]),
     (
+        "playback.play_cd",
+        &[PLAYBACK, "menu.playback.play_cd_menu"],
+    ),
+    (
         "playback.order_default",
         &[PLAYBACK, ORDER, "menu.playback.order_default"],
     ),
@@ -269,6 +273,7 @@ const NAMES: &[(&str, &[&str])] = &[
     ),
     ("library.organize", &[LIBRARY, "menu.library.organize"]),
     ("library.statistics", &[LIBRARY, "menu.library.statistics"]),
+    ("library.rip_cd", &[LIBRARY, "menu.library.rip_cd_menu"]),
     (
         "library.smart_most_played",
         &[LIBRARY, SMART, "menu.smart.most_played"],
