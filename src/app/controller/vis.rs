@@ -7,6 +7,12 @@
 //! timer of 30 (or 60) ticks per second runs only while a panel is on screen,
 //! the track plays (not paused) and the window is neither minimized nor hidden,
 //! and each tick repaints only the panels' rectangles.
+//!
+//! TODO(Faz 32): with software rendering at 175 % one spectrum panel costs about
+//! 2–2.4 % of a core and all four panels about 17–21 %: the cost follows the
+//! pixels the panels repaint (fill, raster, copy). Scrolling the spectrogram's
+//! picture instead of redrawing it, and filling the bars as one geometry, would
+//! lower it; hardware rendering was not measured.
 
 use super::Controller;
 use crate::app::model::PlayStatus;
